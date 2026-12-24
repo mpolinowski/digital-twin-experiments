@@ -1,0 +1,12 @@
+# artifacts, not source
+run/
+*.rrd
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+
+# misc
+*.log
+.DS_Store
