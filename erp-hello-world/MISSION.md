@@ -109,22 +109,35 @@ seams drawn as the paths they travel. Built inside erp-hello-world —
 same twin, same rrd, same Blender floor. Real ERP connectors +
 fast-start snapshots and the BarChart/flow views stay out of P2 (P2.5/P3).
 
-- [ ] `motion.py`: position(t) per unit — dwell at the zone anchor
+- [x] `motion.py`: position(t) per unit — dwell at the zone anchor
       between events, linear interpolation along the seam path in
       transit; derived only from canonical ERP events, no fabricated
       motion data
-- [ ] Connector seams: `world/conveyors/<conv_id>` LineStrips3D
+- [x] Connector seams: `world/conveyors/<conv_id>` LineStrips3D
       centerlines joining the zone anchors (receiving → cold_store →
       process → pack → ship); unit paths follow them
-- [ ] Viewer logs interpolated positions on the `shift` timeline
+- [x] Viewer logs interpolated positions on the `shift` timeline
       (sampled between events, not just at them); shipped units leave
       the floor, parked units stay at their last anchor
-- [ ] `uv run pytest` green — interpolation math: exact anchor
+- [x] `uv run pytest` green — interpolation math: exact anchor
       positions at event times, midpoint in transit, monotonic
-      progress, dwell + shipped behavior covered
-- [ ] `run/erp.rrd` re-recorded, `rerun rrd verify` passes
-- [ ] Mike's screenshot: totes visibly on the seams mid-path, panels
+      progress, dwell + shipped behavior covered (26/26, ten of them
+      new motion tests)
+- [x] `run/erp.rrd` re-recorded, `rerun rrd verify` passes
+- [x] Mike's screenshot: totes visibly on the seams mid-path, panels
       still populated — vision-verified against explicit criteria
+
+Verification (2026-12-24 18:31 shot, `assets/erp-hello-world_03.png`):
+Floor tab, cursor 09:12:15 — all four seam centerlines visible, three
+tote dots strung along the receiving→cold_store seam at ~47% / ~17% /
+~7% progress, matching the `motion.position_at` dump at 09:12 (00417
+mid-seam, 00418/00419 clustered at the receiving end); orders table
+populated (SO-88123, SO-88124 in production); no glitches. A zoomed
+crop confirms three dots on the seam and that the pale boxes "on pads"
+in the full frame are machine primitives, not totes. Mike confirmed
+live: totes "are moving when running through the timeline". ERP panels
+stay populated after the motion change (`assets/erp-hello-world_04.png`:
+WIP five-zone legend, cursor 10:53, throughput flat at 3).
 
 ## Out of scope (later steps)
 
