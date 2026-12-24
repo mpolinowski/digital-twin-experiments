@@ -6,7 +6,9 @@
 Everything operational lives on the ``shift`` timeline so the 3D floor,
 order table, throughput and WIP scrub together. The static Blender mesh
 (from ../blender-hello-world/run/mesh.npz, if built) is the floor the
-units move over.
+units move over: totes dwell on zone anchors and interpolate along the
+seam centerlines between events (motion.py), derived only from the
+canonical ERP log.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import numpy as np
 import rerun as rr
 import rerun.blueprint as rrb
 
+from . import motion
 from .adapter import read_events
 from .zones import ZONES, unit_anchor, zone_rgb
 
@@ -28,6 +31,10 @@ APP_ID = "erp_hello_world"
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 EVENTS_PATH = REPO_ROOT / "run" / "events.jsonl"
 MESH_PATH = REPO_ROOT.parent / "blender-hello-world" / "run" / "mesh.npz"
+# Interpolation sampling rate between ERP events (seconds): fine enough
+# that a 4-minute transit shows ~4 in-between positions, coarse enough
+# to keep the rrd small.
+SAMPLE_DT_SECONDS = 60
 
 
 class State:
@@ -193,11 +200,42 @@ def log_units(state: State) -> None:
         show_labels=False))
 
 
+def log_units_at(paths: dict, t: datetime) -> None:
+    """Tote cloud from interpolated motion paths — logged between
+    events so totes visibly travel instead of teleporting."""
+    positions, colors, labels = [], [], []
+    for unit_id in sorted(paths):
+        pos = motion.position_at(paths[unit_id], t)
+        if pos is None:
+            continue  # pre-intake or shipped: not on the floor
+        positions.append(pos)
+        colors.append(zone_rgb(motion.zone_at(paths[unit_id], t)))
+        labels.append(unit_id)
+    rr.log("world/floor/units", rr.Points3D(
+        positions=np.array(positions, dtype=np.float32).reshape(-1, 3),
+        colors=np.array(colors, dtype=np.uint8).reshape(-1, 3),
+        labels=labels,
+        radii=rr.Radius.ui_points(7),
+        show_labels=False))
+
+
+def log_conveyors() -> None:
+    """Static seam centerlines joining the zones (world/conveyors/*)."""
+    for conv_id, endpoints in motion.conveyor_centerlines():
+        rr.log(f"world/conveyors/{conv_id}",
+               rr.LineStrips3D([np.array(endpoints, dtype=np.float32)],
+                               colors=(150, 155, 165),
+                               radii=rr.Radius.ui_points(3)),
+               static=True)
+
+
 def replay(events_path: pathlib.Path) -> State:
     """Log every event in order on the ``shift`` timeline; return final
     state (for tests and the summary line)."""
     state = State()
-    for ev in read_events(events_path):
+    events = list(read_events(events_path))
+    paths = motion.build_paths(events)
+    for i, ev in enumerate(events):
         rr.set_time("shift", timestamp=datetime.fromisoformat(ev["ts"]))
 
         # apply first: the logged throughput must include the exit that
@@ -222,6 +260,16 @@ def replay(events_path: pathlib.Path) -> State:
                    rr.Scalars([wip.get(zone_id, 0)]))
         log_units(state)
 
+        # Between events: sample interpolated positions so totes travel
+        # along the seams instead of teleporting between anchors.
+        if i + 1 < len(events):
+            t_now = datetime.fromisoformat(ev["ts"])
+            t_next = datetime.fromisoformat(events[i + 1]["ts"])
+            for ts in motion.sample_times(t_now, t_next,
+                                          SAMPLE_DT_SECONDS):
+                rr.set_time("shift", timestamp=ts)
+                log_units_at(paths, ts)
+
     return state
 
 
@@ -244,6 +292,7 @@ def main(argv: list[str] | None = None) -> None:
         # ignores it. Force the layout active so the panels always show.
         rr.send_blueprint(bp)
     log_scene()
+    log_conveyors()
     state = replay(EVENTS_PATH)
     print(f"[view] orders={len(state.orders)} "
           f"units_in_flight={len(state.units)} "
