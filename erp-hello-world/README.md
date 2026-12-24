@@ -26,6 +26,8 @@ The adapter is idempotent: re-running it against an unchanged export
 adds nothing (byte-offset cursor in `run/cursor.json`). Replaced the
 export file? `uv run erp-adapter --fresh`.
 
+![ERP Hello World](./assets/erp-hello-world.png)
+
 ## The loop
 
 ```

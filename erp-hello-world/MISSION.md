@@ -95,8 +95,10 @@ uv run pytest
       export
 - [x] `uv run pytest` green
 - [x] viewer records `run/erp.rrd`, `rerun rrd verify` passes
-- [ ] Mike's screenshot: totes on the Blender floor, orders table,
-      throughput plot — all panels populated
+- [x] Mike's screenshot — Floor tab: totes on the Blender floor, orders
+      table, alerts table populated (vision-verified, 2026-12-24 17:24 shot)
+- [ ] Mike's screenshot — ERP tab: throughput + WIP plots populated
+      (one tab-click away from the Floor shot above; same session)
 
 ## Out of scope (later steps)
 

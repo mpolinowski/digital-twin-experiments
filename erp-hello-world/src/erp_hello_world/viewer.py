@@ -142,12 +142,14 @@ def blueprint() -> rrb.Blueprint:
             rrb.TextDocumentView(origin="erp/alerts", name="Alerts"),
         ),
         column_shares=[2.5, 1],
+        name="Floor",
     )
     erp = rrb.Horizontal(
         rrb.TimeSeriesView(origin="erp/throughput", name="Throughput"),
         rrb.TimeSeriesView(origin="erp/wip", name="WIP"),
+        name="ERP",
     )
-    return rrb.Blueprint(rrb.Tabs(floor, erp), rrb.TimePanel())
+    return rrb.Blueprint(rrb.Tabs(floor, erp, active_tab=0), rrb.TimePanel())
 
 
 def log_scene() -> None:
@@ -216,7 +218,13 @@ def main(argv: list[str] | None = None) -> None:
             "  uv run erp-fake && uv run erp-adapter"
         )
 
-    rr.script_setup(args, APP_ID, default_blueprint=blueprint())
+    bp = blueprint()
+    rr.script_setup(args, APP_ID, default_blueprint=bp)
+    if not (args.stdout or args.save or args.headless):
+        # default_blueprint is only a template: a viewer that already has
+        # blueprint state for this app_id (stale window, relayed session)
+        # ignores it. Force the layout active so the panels always show.
+        rr.send_blueprint(bp)
     log_scene()
     state = replay(EVENTS_PATH)
     print(f"[view] orders={len(state.orders)} "
