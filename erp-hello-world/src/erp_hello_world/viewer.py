@@ -2,6 +2,7 @@
 
     uv run erp-hello-world                    # spawns the viewer
     uv run erp-hello-world --save run/erp.rrd # record only
+    uv run erp-hello-world --from-snapshot    # fast start: tail replay
 
 Everything operational lives on the ``shift`` timeline so the 3D floor,
 order table, throughput and WIP scrub together. The static Blender mesh
@@ -15,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import pathlib
-from collections import defaultdict
 from datetime import datetime
 
 import numpy as np
@@ -25,11 +25,14 @@ import rerun.blueprint as rrb
 
 from . import motion
 from .adapter import read_events
+from .snapshot import load_snapshot, restore as restore_snapshot
+from .state import State  # re-exported: snapshot builder + tests use it
 from .zones import ZONES, unit_anchor, zone_rgb
 
 APP_ID = "erp_hello_world"
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 EVENTS_PATH = REPO_ROOT / "run" / "events.jsonl"
+SNAPSHOT_PATH = REPO_ROOT / "run" / "snapshot.json"
 MESH_PATH = REPO_ROOT.parent / "blender-hello-world" / "run" / "mesh.npz"
 # Interpolation sampling rate between ERP events (seconds): fine enough
 # that a 4-minute transit shows ~4 in-between positions, coarse enough
@@ -37,83 +40,9 @@ MESH_PATH = REPO_ROOT.parent / "blender-hello-world" / "run" / "mesh.npz"
 SAMPLE_DT_SECONDS = 60
 
 
-class State:
-    """Projection of the event log: orders, units in flight, throughput.
-
-    Pure data — the viewer logs it, tests assert on it. ERP stays the
-    system of record; this is a read-only projection.
-    """
-
-    def __init__(self) -> None:
-        self.orders: dict[str, dict] = {}   # order_id -> row
-        self.units: dict[str, dict] = {}    # unit_id -> {"zone", "order"}
-        self.throughput: dict[str, int] = defaultdict(int)  # zone -> exits
-        self.alerts: list[dict] = []
-
-    def apply(self, ev: dict) -> None:
-        event = ev.get("event")
-        meta = ev.get("meta") or {}
-
-        if event == "order.received":
-            self.orders[ev["order_id"]] = {
-                "status": "received",
-                "units": set(),
-                "packed": set(),
-                "due": meta.get("due", "-"),
-                "customer": meta.get("customer", "-"),
-            }
-            return
-
-        if event == "material.intake":
-            row = self.orders.setdefault(
-                ev["order_id"],
-                {"status": "received", "units": set(), "packed": set(),
-                 "due": "-", "customer": "-"},
-            )
-            row["units"].add(ev["unit_id"])
-            row["status"] = "in production"
-            self.units[ev["unit_id"]] = {"zone": ev["zone"],
-                                         "order": ev["order_id"]}
-            return
-
-        if event == "unit.stage.enter":
-            if ev["unit_id"] in self.units:
-                self.units[ev["unit_id"]]["zone"] = ev["zone"]
-            return
-
-        if event == "unit.stage.exit":
-            self.throughput[ev["zone"]] += 1
-            return
-
-        if event == "order.packed":
-            row = self.orders.get(ev["order_id"])
-            if row is not None:
-                row["packed"].add(ev["unit_id"])
-                if row["units"] and row["packed"] >= row["units"]:
-                    row["status"] = "packed"
-            self.units[ev["unit_id"]] = {"zone": "pack",
-                                         "order": ev["order_id"]}
-            return
-
-        if event == "order.shipped":
-            row = self.orders.get(ev["order_id"])
-            if row is not None:
-                row["status"] = "shipped"
-                for unit_id in row["units"]:
-                    self.units.pop(unit_id, None)
-            return
-
-        if event == "alert.raised":
-            self.alerts.append(ev)
-            return
-        # Unknown canonical events: ignored by the projection (the
-        # adapter already turned raw junk into alerts).
-
-    def wip(self) -> dict[str, int]:
-        counts: dict[str, int] = defaultdict(int)
-        for info in self.units.values():
-            counts[info["zone"]] += 1
-        return dict(counts)
+# State (the projection itself) lives in state.py — shared verbatim
+# with the snapshot builder. Re-exported at the top of this module so
+# ``from erp_hello_world.viewer import State`` keeps working.
 
 
 def orders_markdown(state: State) -> str:
@@ -229,12 +158,56 @@ def log_conveyors() -> None:
                static=True)
 
 
-def replay(events_path: pathlib.Path) -> State:
+def _log_restored_state(state: State, paths: dict,
+                        snap_ts: str | None) -> None:
+    """Log the projected state once at the snapshot ts — the fast-start
+    picture: order + alert tables, WIP for every zone, throughput for
+    zones that exited, and the floor (interpolated tote positions) at
+    snap_ts. Mirrors what a full replay would have logged by then."""
+    if snap_ts is None:
+        return  # empty snapshot: the tail is the whole history
+    t = datetime.fromisoformat(snap_ts)
+    rr.set_time("shift", timestamp=t)
+    rr.log("erp/orders", rr.TextDocument(
+        orders_markdown(state), media_type=rr.MediaType.MARKDOWN))
+    rr.log("erp/alerts", rr.TextDocument(
+        alerts_markdown(state), media_type=rr.MediaType.MARKDOWN))
+    wip = state.wip()
+    for zone_id in sorted(ZONES):
+        rr.log(f"erp/wip/{zone_id}",
+               rr.Scalars([wip.get(zone_id, 0)]))
+    for zone_id, value in sorted(state.throughput.items()):
+        rr.log(f"erp/throughput/{zone_id}",
+               rr.Scalars([value]))
+    log_units_at(paths, t)
+
+
+def replay(events_path: pathlib.Path,
+           snapshot_path: pathlib.Path | None = None) -> State:
     """Log every event in order on the ``shift`` timeline; return final
-    state (for tests and the summary line)."""
+    state (for tests and the summary line).
+
+    With ``snapshot_path`` (P2.5 fast start): restore the projected
+    state from a snapshot, log it once at the snapshot ts, then replay
+    only the tail events. Motion paths always come from the FULL
+    history — a unit mid-floor at the snapshot ts needs its whole
+    journey to position correctly.
+    """
     state = State()
     events = list(read_events(events_path))
     paths = motion.build_paths(events)
+
+    if snapshot_path is not None:
+        try:
+            snapshot = load_snapshot(snapshot_path, events_path)
+            state, line_count = restore_snapshot(snapshot, len(events))
+        except ValueError as err:
+            raise SystemExit(f"snapshot: {err}") from None
+        events = events[line_count:]
+        _log_restored_state(state, paths, snapshot.get("last_ts"))
+        print(f"[view] snapshot at {snapshot.get('last_ts')}: state "
+              f"restored, replaying tail of {len(events)} events")
+
     for i, ev in enumerate(events):
         rr.set_time("shift", timestamp=datetime.fromisoformat(ev["ts"]))
 
@@ -276,6 +249,11 @@ def replay(events_path: pathlib.Path) -> State:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     rr.script_add_args(parser)
+    parser.add_argument(
+        "--from-snapshot", nargs="?", const=str(SNAPSHOT_PATH),
+        default=None, metavar="PATH",
+        help="fast start: restore a snapshot (default: run/snapshot.json) "
+             "and replay only the tail events")
     args = parser.parse_args(argv)
 
     if not EVENTS_PATH.exists():
@@ -293,7 +271,9 @@ def main(argv: list[str] | None = None) -> None:
         rr.send_blueprint(bp)
     log_scene()
     log_conveyors()
-    state = replay(EVENTS_PATH)
+    snapshot_path = (pathlib.Path(args.from_snapshot)
+                     if args.from_snapshot else None)
+    state = replay(EVENTS_PATH, snapshot_path)
     print(f"[view] orders={len(state.orders)} "
           f"units_in_flight={len(state.units)} "
           f"alerts={len(state.alerts)} "

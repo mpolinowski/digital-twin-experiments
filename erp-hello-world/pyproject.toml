@@ -16,6 +16,7 @@ dependencies = [
 erp-hello-world = "erp_hello_world.viewer:main"
 erp-adapter = "erp_hello_world.adapter:main"
 erp-fake = "erp_hello_world.fake_erp:main"
+erp-snapshot = "erp_hello_world.snapshot:main"
 
 [dependency-groups]
 dev = [

@@ -1,18 +1,27 @@
-"""Simulated ERP export drop — the file the adapter polls.
+"""Simulated ERP feed — the source the adapter polls.
 
-Raw records are pipe-delimited (`ts|TYPE|id|key=value...`), deliberately
-a DIFFERENT shape than the canonical event log: normalizing that shape
-is the adapter's job. The scenario includes one unknown type and one
-garbage line so the alert path gets exercised end to end.
+Two target shapes prove the adapter's source seam (P2.5):
+
+* ``--target file`` (default): the original pipe-delimited file drop
+  (``ts|TYPE|id|key=value...``).
+* ``--target sqlite``: the same raw lines in an ``erp_raw`` table —
+  the stand-in for a real ERP's DB view / API poll.
+
+Raw records are deliberately a DIFFERENT shape than the canonical event
+log: normalizing that shape is the adapter's job. The scenario includes
+one unknown type and one garbage line so the alert path gets exercised
+end to end.
 """
 
 from __future__ import annotations
 
 import argparse
 import pathlib
+import sqlite3
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXPORT_PATH = REPO_ROOT / "run" / "erp-export.txt"
+DB_PATH = REPO_ROOT / "run" / "erp.db"
 
 # One simulated shift: two orders, three totes through
 # receiving -> cold_store -> process -> pack -> ship, a temperature
@@ -51,13 +60,48 @@ def write_export(path: pathlib.Path, lines: list[str] = SCENARIO) -> int:
     return len(lines)
 
 
+def write_db(path: pathlib.Path, lines: list[str] = SCENARIO,
+             table: str = "erp_raw") -> int:
+    """Populate the DB-view stand-in: one raw line per row, source order.
+
+    DROP + CREATE + INSERT with explicit rowids — a full replace, so a
+    re-run with the same scenario is a no-op for the rowid cursor, and
+    a shorter scenario trips the connector's replacement guard.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+        conn.execute(
+            f"CREATE TABLE {table} (rowid INTEGER PRIMARY KEY, "
+            f"raw TEXT NOT NULL)")
+        conn.executemany(
+            f"INSERT INTO {table} (rowid, raw) VALUES (?, ?)",
+            enumerate(lines, 1))
+        conn.commit()
+    finally:
+        conn.close()
+    return len(lines)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=pathlib.Path, default=EXPORT_PATH)
+    parser.add_argument("--target", choices=("file", "sqlite"),
+                        default="file",
+                        help="write a file drop (default) or populate "
+                             "the sqlite DB stand-in")
+    parser.add_argument("--out", type=pathlib.Path, default=EXPORT_PATH,
+                        help="file-drop path (--target file)")
+    parser.add_argument("--db", type=pathlib.Path, default=DB_PATH,
+                        help="sqlite path (--target sqlite)")
     args = parser.parse_args(argv)
 
-    count = write_export(args.out)
-    print(f"[fake-erp] wrote {count} raw lines to {args.out}")
+    if args.target == "sqlite":
+        count = write_db(args.db)
+        print(f"[fake-erp] wrote {count} raw rows to {args.db}")
+    else:
+        count = write_export(args.out)
+        print(f"[fake-erp] wrote {count} raw lines to {args.out}")
 
 
 if __name__ == "__main__":

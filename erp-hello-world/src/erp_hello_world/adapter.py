@@ -1,9 +1,12 @@
-"""Normalize the raw ERP export into the canonical event log.
+"""Normalize the raw ERP feed into the canonical event log.
 
-Reads the ERP file drop (pipe-delimited lines), appends canonical JSONL
-events to ``run/events.jsonl``, and keeps a byte-offset cursor so
-re-running against an unchanged export adds nothing (idempotent
-replay — the contract the twin's state projection relies on).
+Reads the ERP source through a connector — a file drop or the sqlite
+DB stand-in (P2.5: ``fake_erp.py`` is the stand-in for a real ERP
+poller) — appends canonical JSONL events to ``run/events.jsonl``, and
+keeps a cursor so re-running against an unchanged source adds nothing
+(idempotent replay — the contract the twin's state projection relies
+on). The cursor records its source kind; a kind mismatch refuses with
+the ``--fresh`` hint instead of double-counting.
 
 Unknown or malformed lines become ``alert.raised`` events with the raw
 line in ``meta`` — never dropped silently, never crash the adapter.
@@ -16,9 +19,13 @@ import json
 import pathlib
 from datetime import datetime
 
+from .connectors import FileDropConnector, SqliteDbConnector, SourceReplaced
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXPORT_PATH = REPO_ROOT / "run" / "erp-export.txt"
+DB_PATH = REPO_ROOT / "run" / "erp.db"
 EVENTS_PATH = REPO_ROOT / "run" / "events.jsonl"
+EVENTS_DB_PATH = REPO_ROOT / "run" / "events-db.jsonl"
 CURSOR_PATH = REPO_ROOT / "run" / "cursor.json"
 
 # Raw ERP type -> canonical event name (the small vocabulary from
@@ -142,37 +149,64 @@ def alert_event(reason: str, raw: str, ts: str | None = None) -> dict:
             "meta": {"reason": reason, "raw": raw}}
 
 
-def run_adapter(export_path: pathlib.Path, events_path: pathlib.Path,
+def _load_cursor(cursor_path: pathlib.Path, kind: str) -> int | None:
+    """Stored cursor position for ``kind``, or None on first run.
+
+    P2.5 cursors record their source kind. A legacy P1 ``{"offset": N}``
+    cursor (no kind) predates connectors and migrates as ``file_drop``.
+    A cursor from a different source kind refuses with the ``--fresh``
+    hint instead of silently double-counting.
+    """
+    if not cursor_path.exists():
+        return None
+    data = json.loads(cursor_path.read_text())
+    if "kind" in data:
+        if data["kind"] != kind:
+            raise SystemExit(
+                f"cursor belongs to source kind '{data['kind']}', this "
+                f"run uses '{kind}' — switch sources with --fresh")
+        return data["position"]
+    if kind != "file_drop":
+        raise SystemExit(
+            "legacy cursor predates source kinds (file drop only) — "
+            "switch sources with --fresh")
+    return data["offset"]
+
+
+def run_adapter(connector, events_path: pathlib.Path,
                 cursor_path: pathlib.Path, fresh: bool = False) -> dict:
-    """Process new raw lines into the event log. Returns counts."""
+    """Process new raw lines from ``connector`` into the event log.
+
+    Source-agnostic since P2.5: the connector supplies raw lines + a
+    new cursor position; normalization is untouched. Returns counts.
+    """
     if fresh:
         events_path.write_text("", encoding="utf-8")
-        offset = 0
-    elif cursor_path.exists():
-        offset = json.loads(cursor_path.read_text())["offset"]
+        position: int | None = 0
     else:
-        offset = 0
+        position = _load_cursor(cursor_path, connector.kind)
 
-    size = export_path.stat().st_size
-    if size < offset:
-        raise SystemExit(
-            f"{export_path} shrank since the last run (cursor={offset}, "
-            f"file={size}) — the export was replaced. Re-run with --fresh."
-        )
+    try:
+        fetch = connector.fetch(position)
+    except SourceReplaced as err:
+        raise SystemExit(f"{err} — the source was replaced. "
+                         f"Re-run with --fresh.") from None
 
-    data = export_path.read_bytes()[offset:].decode("utf-8")
     events: list[dict] = []
     last_ts: str | None = None
     alerts = 0
-    for line in data.splitlines():
-        if not line.strip():
-            continue
+    for line in fetch.lines:
         try:
             event = normalize_line(line)
-            last_ts = event["ts"]
         except LineError as err:
+            # No usable ts: fall back to the last EMITTED ts so the
+            # canonical log never runs backwards. (P2.5 fix: the
+            # fallback used to ride the last *successful* ts, which can
+            # be older than an alert already emitted — the malformed
+            # line landing before the 11:20 FOO alert.)
             event = alert_event(err.reason, line, ts=err.ts or last_ts)
             alerts += 1
+        last_ts = event["ts"]
         events.append(event)
 
     with events_path.open("a", encoding="utf-8") as f:
@@ -180,7 +214,8 @@ def run_adapter(export_path: pathlib.Path, events_path: pathlib.Path,
             f.write(json.dumps(event) + "\n")
 
     cursor_path.parent.mkdir(parents=True, exist_ok=True)
-    cursor_path.write_text(json.dumps({"offset": size}))
+    cursor_path.write_text(json.dumps(
+        {"kind": connector.kind, "position": fetch.cursor}))
 
     return {"added": len(events), "alerts": alerts}
 
@@ -196,20 +231,32 @@ def read_events(events_path: pathlib.Path) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--export", type=pathlib.Path, default=EXPORT_PATH)
-    parser.add_argument("--events", type=pathlib.Path, default=EVENTS_PATH)
+    parser.add_argument("--source", choices=("file", "sqlite"),
+                        default="file",
+                        help="source connector (default: file drop)")
+    parser.add_argument("--export", type=pathlib.Path, default=EXPORT_PATH,
+                        help="file-drop source (--source file)")
+    parser.add_argument("--db", type=pathlib.Path, default=DB_PATH,
+                        help="sqlite source (--source sqlite)")
+    parser.add_argument("--events", type=pathlib.Path, default=None,
+                        help="canonical log (default: run/events.jsonl "
+                             "for file, run/events-db.jsonl for sqlite)")
     parser.add_argument("--cursor", type=pathlib.Path, default=CURSOR_PATH)
     parser.add_argument("--fresh", action="store_true",
                         help="truncate the event log and rescan from 0")
     args = parser.parse_args(argv)
 
-    if not args.export.exists():
-        raise SystemExit(f"missing {args.export} — run: uv run erp-fake")
+    if args.source == "file":
+        connector = FileDropConnector(args.export)
+        events_path = args.events or EVENTS_PATH
+    else:
+        connector = SqliteDbConnector(args.db)
+        events_path = args.events or EVENTS_DB_PATH
 
-    counts = run_adapter(args.export, args.events, args.cursor,
+    counts = run_adapter(connector, events_path, args.cursor,
                          fresh=args.fresh)
-    print(f"[adapter] added={counts['added']} alerts={counts['alerts']} "
-          f"-> {args.events}")
+    print(f"[adapter] source={args.source} added={counts['added']} "
+          f"alerts={counts['alerts']} -> {events_path}")
 
 
 if __name__ == "__main__":

@@ -18,8 +18,9 @@ from erp_hello_world.adapter import (
     read_events,
     run_adapter,
 )
+from erp_hello_world.connectors import FileDropConnector
 from erp_hello_world.fake_erp import SCENARIO, write_export
-from erp_hello_world.viewer import State
+from erp_hello_world.viewer import State  # re-exported from state.py
 
 
 # --- normalization -------------------------------------------------------
@@ -110,11 +111,12 @@ def test_adapter_replaying_unchanged_export_adds_nothing(tmp_path):
     write_export(export)
 
     # GIVEN the export was already fully processed:
-    first = run_adapter(export, events, cursor)
+    connector = FileDropConnector(export)
+    first = run_adapter(connector, events, cursor)
     before = read_events(events)
 
     # WHEN the adapter runs again against the same file:
-    second = run_adapter(export, events, cursor)
+    second = run_adapter(connector, events, cursor)
 
     # THEN nothing is appended (byte-offset cursor):
     assert first["added"] == len(SCENARIO)
@@ -126,12 +128,13 @@ def test_adapter_processes_only_lines_appended_after_cursor(tmp_path):
     export = tmp_path / "erp-export.txt"
     events = tmp_path / "events.jsonl"
     cursor = tmp_path / "cursor.json"
+    connector = FileDropConnector(export)
     write_export(export, SCENARIO[:5])
-    run_adapter(export, events, cursor)
+    run_adapter(connector, events, cursor)
 
     # GIVEN five lines already processed, WHEN the ERP appends more:
     write_export(export, SCENARIO)
-    result = run_adapter(export, events, cursor)
+    result = run_adapter(connector, events, cursor)
 
     # THEN only the new tail is appended:
     assert result["added"] == len(SCENARIO) - 5
@@ -144,7 +147,7 @@ def test_adapter_bad_lines_become_alerts_never_dropped(tmp_path):
     cursor = tmp_path / "cursor.json"
     write_export(export, SCENARIO)
 
-    result = run_adapter(export, events, cursor)
+    result = run_adapter(FileDropConnector(export), events, cursor)
     logged = read_events(events)
 
     # GIVEN a scenario containing an unknown type and garbage:
@@ -162,11 +165,12 @@ def test_adapter_fresh_flag_truncates_and_rescans(tmp_path):
     export = tmp_path / "erp-export.txt"
     events = tmp_path / "events.jsonl"
     cursor = tmp_path / "cursor.json"
+    connector = FileDropConnector(export)
     write_export(export, SCENARIO[:3])
-    run_adapter(export, events, cursor)
+    run_adapter(connector, events, cursor)
 
     # GIVEN a stale event log from an earlier shift:
-    result = run_adapter(export, events, cursor, fresh=True)
+    result = run_adapter(connector, events, cursor, fresh=True)
 
     # THEN --fresh truncates and rebuilds from zero:
     assert result["added"] == 3
@@ -177,15 +181,16 @@ def test_adapter_refuses_to_rescan_when_export_shrank(tmp_path):
     export = tmp_path / "erp-export.txt"
     events = tmp_path / "events.jsonl"
     cursor = tmp_path / "cursor.json"
+    connector = FileDropConnector(export)
     write_export(export, SCENARIO)
-    run_adapter(export, events, cursor)
+    run_adapter(connector, events, cursor)
 
     # GIVEN the export file was replaced by a shorter one (new shift):
     write_export(export, SCENARIO[:2])
 
     # THEN the adapter refuses instead of silently duplicating state:
     with pytest.raises(SystemExit, match="--fresh"):
-        run_adapter(export, events, cursor)
+        run_adapter(connector, events, cursor)
 
 
 # --- state projection ----------------------------------------------------
