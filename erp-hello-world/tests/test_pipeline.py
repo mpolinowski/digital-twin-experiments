@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 
 import pytest
+import rerun as rr
 
+from erp_hello_world import viewer
 from erp_hello_world.adapter import (
     LineError,
     alert_event,
@@ -227,3 +229,67 @@ def test_projection_wip_tracks_units_by_current_zone():
     state = _final_state()
 
     assert state.wip() == {"process": 1}
+
+
+# --- replay logging (data-quality regressions) -----------------------------
+
+
+def _replay_with_capture(monkeypatch, tmp_path, lines: list[str]) -> list:
+    """Replay a jsonl event log with rerun.log captured.
+
+    Returns the (entity_path, args) pairs replay() logged; set_time is
+    stubbed because tests run without a recording stream.
+    """
+    events = tmp_path / "events.jsonl"
+    events.write_text("\n".join(lines) + "\n")
+
+    calls: list[tuple[str, tuple]] = []
+    monkeypatch.setattr(rr, "set_time", lambda *a, **k: None)
+    monkeypatch.setattr(
+        rr, "log", lambda path, *a, **k: calls.append((path, a)))
+    viewer.replay(events)
+    return calls
+
+
+def test_replay_logs_throughput_including_the_exit_that_triggered_it(
+        monkeypatch, tmp_path):
+    # GIVEN a tote taken into cold_store and later exiting it:
+    calls = _replay_with_capture(monkeypatch, tmp_path, [
+        json.dumps({"ts": "2026-12-24T09:00:00+00:00",
+                    "event": "material.intake", "order_id": "SO-1",
+                    "unit_id": "T-1", "zone": "cold_store"}),
+        json.dumps({"ts": "2026-12-24T09:30:00+00:00",
+                    "event": "unit.stage.exit", "unit_id": "T-1",
+                    "zone": "cold_store"}),
+    ])
+
+    # WHEN the replay logs the shift:
+    logged = [obj for path, (obj,) in calls
+              if path == "erp/throughput/cold_store"]
+
+    # THEN the exit is logged as cumulative throughput 1, not 0 — the
+    # pre-fix replay logged before apply() and undercounted every zone
+    # by one for the whole shift.
+    assert logged == [rr.Scalars([1])]
+
+
+def test_replay_logs_zero_wip_so_emptied_zones_leave_the_plot(
+        monkeypatch, tmp_path):
+    # GIVEN a tote that enters cold_store, then moves on to process:
+    calls = _replay_with_capture(monkeypatch, tmp_path, [
+        json.dumps({"ts": "2026-12-24T09:00:00+00:00",
+                    "event": "material.intake", "order_id": "SO-1",
+                    "unit_id": "T-1", "zone": "cold_store"}),
+        json.dumps({"ts": "2026-12-24T09:30:00+00:00",
+                    "event": "unit.stage.enter", "unit_id": "T-1",
+                    "zone": "process"}),
+    ])
+
+    # WHEN the replay logs each event:
+    cold_store_wip = [obj for path, (obj,) in calls
+                      if path == "erp/wip/cold_store"]
+
+    # THEN cold_store's final logged value is 0 — every zone is logged
+    # on every event, so an emptied zone drops off the WIP plot instead
+    # of hanging at its stale count forever.
+    assert cold_store_wip == [rr.Scalars([1]), rr.Scalars([0])]

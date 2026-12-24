@@ -189,19 +189,26 @@ def replay(events_path: pathlib.Path) -> State:
     for ev in read_events(events_path):
         rr.set_time("shift", timestamp=datetime.fromisoformat(ev["ts"]))
 
+        # apply first: the logged throughput must include the exit that
+        # triggered it (logging pre-apply undercounts every zone by 1).
+        state.apply(ev)
+
         if ev.get("event") == "unit.stage.exit":
             zone = ev["zone"]
             rr.log(f"erp/throughput/{zone}",
                    rr.Scalars([state.throughput[zone]]))
 
-        state.apply(ev)
-
         rr.log("erp/orders", rr.TextDocument(
             orders_markdown(state), media_type=rr.MediaType.MARKDOWN))
         rr.log("erp/alerts", rr.TextDocument(
             alerts_markdown(state), media_type=rr.MediaType.MARKDOWN))
-        for zone_id, count in sorted(state.wip().items()):
-            rr.log(f"erp/wip/{zone_id}", rr.Scalars([count]))
+        # Log every zone on every event: a zone that empties must log
+        # its 0, or its last non-zero value hangs on the plot forever
+        # (same "always log the empty set" pattern as log_units).
+        wip = state.wip()
+        for zone_id in sorted(ZONES):
+            rr.log(f"erp/wip/{zone_id}",
+                   rr.Scalars([wip.get(zone_id, 0)]))
         log_units(state)
 
     return state
