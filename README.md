@@ -30,7 +30,7 @@
 > projection** that shows you *where* the flow struggles, so you can ask
 > *why* before a due date slips.
 
-![Three totes mid-seam at 09:12:15 — receiving→cold_store](erp-hello-world/assets/erp-hello-world_03.png)
+![Three totes mid-seam at 09:12:15 — receiving→cold_store](erp-hello-world/assets/erp-hello-world_03.jpg)
 
 ---
 
@@ -44,7 +44,7 @@ technologies do the work:
 | :-- | :-- |
 | **Rerun SDK** 📡 | Timeline-native logger + viewer: log any entity (3D points, meshes, images, scalars, tables) with timestamps, and one `shift` timeline scrubs 3D, plots and tables in sync. Recorded `.rrd` files are self-contained — any shift can be replayed later, no server needed. |
 | **Blender (`bpy`)** 🧊 | Scene authoring in meters, Z-up: build the factory headless and export `mesh.npz` (float32 triangle soup + uint8 sRGB vertex colors, Lambertian shade baked in) — the bridge contract the full twin reuses. |
-| **ERP export + adapter** 🔌 | The system-of-record seam: file drops (today; DB/API later) normalize into a canonical event log — `order.received`, `material.intake`, `unit.stage.enter/exit`, `order.packed`, `order.shipped`, `alert.raised`. Idempotent byte-offset cursor; unknown or malformed lines become `alert.raised` — never dropped silently, never crash the adapter. |
+| **ERP export + adapter** 🔌 | The system-of-record seam: connectors (file drop today, SQLite stand-in; a real DB/API poller plugs into the same seam) normalize into a canonical event log — `order.received`, `material.intake`, `unit.stage.enter/exit`, `order.packed`, `order.shipped`, `alert.raised`. Kind-aware idempotent cursor (byte offset or rowid; a mismatch refuses); unknown or malformed lines become `alert.raised` — never dropped silently, never crash the adapter. |
 | **Motion model** 🚚 | `position(t)` derived from events only: dwell at a zone anchor between arrivals, straight-line seams between anchors in transit. No fabricated paths — the twin doesn't make up data. |
 
 ---
@@ -56,7 +56,7 @@ technologies do the work:
 ```
 📡 rerun-hello-world      H0–H3: log → view → record → replay; one timeline moves 3D + feed + plots + tables    (hello timeline)
 🧊 blender-hello-world    P0:   headless bpy scene → mesh.npz → Rerun Mesh3D bridge                             (hello geometry)
-🏭 erp-hello-world        P1+2: ERP export → canonical events → totes moving over the real Blender floor        (hello twin)
+🏭 erp-hello-world        P1–P2.5: ERP export → canonical events → totes moving over the real Blender floor; snapshot fast start   (hello twin)
 ```
 
 ### 📁 [rerun-hello-world](rerun-hello-world/)
@@ -116,12 +116,19 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 
 | Phase | What's inside | 🎯 Takeaway |
 | :-- | :-- | :-- |
-| **P1 — the loop** | `erp-fake` writes a realistic export (2 orders, 3 totes, a cold_store temperature alarm, 2 bad lines — 22 raw rows → 22 canonical events); `erp-adapter` normalizes with an idempotent byte-offset cursor; the viewer replays orders, totes, throughput, WIP and alerts on the shared `shift` timeline | A realistic shift survives normalization; malformed lines become `alert.raised`, never dropped silently |
+| **P1 — the loop** | `erp-fake` writes a realistic export (2 orders, 3 totes, a cold_store temperature alarm, 2 bad lines — 22 raw rows → 22 canonical events); `erp-adapter` normalizes with an idempotent cursor; the viewer replays orders, totes, throughput, WIP and alerts on the shared `shift` timeline | A realistic shift survives normalization; malformed lines become `alert.raised`, never dropped silently |
 | **P2 — motion** | `motion.py`: `position(t)` from events only — dwell at zone anchors, straight-line seams in transit, shipped units leave the floor, parked units stay. Conveyor centerlines (`world/conveyors/<conv_id>`) join the anchors; units are sampled every 60 s between events. 26 tests | Totes visibly ride the seams mid-path (screenshot gate, crop-verified against the data dump) — and no motion is fabricated |
+| **P2.5 — source seam + fast start** | `connectors.py`: file-drop + SQLite stand-in behind one seam — a real DB/API poller plugs in the same way; kind-aware cursor with replacement guards; alert-fallback ts fix; `erp-snapshot` + `--from-snapshot` restore state and replay only the tail. 36 tests | Swapping the ERP source never touches normalization; the viewer opens at current state instead of replaying the whole shift |
 
 ![ERP Hello World — floor](erp-hello-world/assets/erp-hello-world_01.jpg)
 
 ![ERP Hello World — ERP tab](erp-hello-world/assets/erp-hello-world_02.jpg)
+
+![P2 gate — three totes on the receiving→cold_store seam at 09:12:15](erp-hello-world/assets/erp-hello-world_03.jpg)
+
+![P2 gate — ERP panels still populated after the motion change](erp-hello-world/assets/erp-hello-world_04.jpg)
+
+![P2.5 gate — snapshot-started viewer at 11:20: orders, alerts (ts fix visible), TOTE-00419 at process](erp-hello-world/assets/erp-hello-world_05.jpg)
 
 → [README](erp-hello-world/README.md) · [MISSION](erp-hello-world/MISSION.md)
 
@@ -135,7 +142,7 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 | P0 | Blender scene → `mesh.npz` → `Mesh3D` bridge | ✅ done |
 | P1 | ERP export → canonical events → replay | ✅ done |
 | P2 | Motion interpolation + conveyor seams | ✅ done |
-| **P2.5** | Real ERP connectors (DB view / API polling behind the same adapter seam) + fast-start snapshots | next |
+| **P2.5** | Connector seam (file-drop + SQLite stand-in), ts monotonicity fix, fast-start snapshots | ✅ done |
 | P1′ | Vision-derived unit ids + detection overlays on camera feeds | planned |
 | P3 | BarChart WIP views + flow graph | planned |
 
@@ -185,5 +192,11 @@ uv run erp-hello-world  # 3. replay into the Rerun viewer on :9876 (blocks — r
 
 uv run erp-hello-world --save run/erp.rrd       # …or record headless
 uv run rerun rrd verify run/erp.rrd             # integrity check
-uv run pytest                                   # 26 tests
+uv run pytest                                   # 36 tests
+
+# P2.5 — alternate source + fast start
+uv run erp-fake --target sqlite                 # populate run/erp.db (SQLite stand-in)
+uv run erp-adapter --source sqlite --cursor run/cursor-sqlite.json   # canonical log from the DB
+uv run erp-snapshot                             # run/snapshot.json (state + last ts)
+uv run erp-hello-world --from-snapshot          # viewer starts at current state, replays only the tail
 ```

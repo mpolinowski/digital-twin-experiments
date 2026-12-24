@@ -127,7 +127,7 @@ fast-start snapshots and the BarChart/flow views stay out of P2 (P2.5/P3).
 - [x] Mike's screenshot: totes visibly on the seams mid-path, panels
       still populated — vision-verified against explicit criteria
 
-Verification (2026-12-24 18:31 shot, `assets/erp-hello-world_03.png`):
+Verification (2026-12-24 18:31 shot, `assets/erp-hello-world_03.jpg`):
 Floor tab, cursor 09:12:15 — all four seam centerlines visible, three
 tote dots strung along the receiving→cold_store seam at ~47% / ~17% /
 ~7% progress, matching the `motion.position_at` dump at 09:12 (00417
@@ -136,7 +136,7 @@ populated (SO-88123, SO-88124 in production); no glitches. A zoomed
 crop confirms three dots on the seam and that the pale boxes "on pads"
 in the full frame are machine primitives, not totes. Mike confirmed
 live: totes "are moving when running through the timeline". ERP panels
-stay populated after the motion change (`assets/erp-hello-world_04.png`:
+stay populated after the motion change (`assets/erp-hello-world_04.jpg`:
 WIP five-zone legend, cursor 10:53, throughput flat at 3).
 
 ## P2.5 — real source + fast start (committed gate: 2026-12-24, pre-code)
@@ -148,38 +148,56 @@ fallback ts running backwards, and add a fast-start snapshot so the
 viewer shows current state without replaying the whole shift.
 BarChart/flow stays P3.
 
-- [ ] `connectors.py`: `FileDropConnector` (byte-offset cursor, today's
+- [x] `connectors.py`: `FileDropConnector` (byte-offset cursor, today's
       behavior verbatim) + `SqliteDbConnector` (rowid cursor over an
       `erp_raw` stand-in table) behind one seam; the adapter core takes
       a connector, not a path — normalization logic untouched
-- [ ] `erp-fake --target sqlite` populates the DB stand-in
+- [x] `erp-fake --target sqlite` populates the DB stand-in
       (`run/erp.db`); `erp-adapter --source sqlite` produces the
       canonical log from it
-- [ ] equivalence: same scenario via file vs sqlite → identical
+- [x] equivalence: same scenario via file vs sqlite → identical
       canonical events (test)
-- [ ] idempotency + replacement guards on both connectors; the cursor
+- [x] idempotency + replacement guards on both connectors; the cursor
       records its kind and a kind mismatch refuses with the `--fresh`
       hint; legacy P1 `{"offset"}` cursors migrate (tests)
-- [ ] ts fix: the alert-fallback ts rides the last *emitted* ts, not the
+- [x] ts fix: the alert-fallback ts rides the last *emitted* ts, not the
       last successful one — the full-scenario canonical log is
       non-decreasing (the 11:05 fallback after the 11:20 FOO alert is
       the bug); regression test
-- [ ] `erp-snapshot`: State projection + consumed line count + last ts
+- [x] `erp-snapshot`: State projection + consumed line count + last ts
       → `run/snapshot.json`; `erp-hello-world --from-snapshot` restores
       the state, logs it at the snapshot ts, replays only the tail;
       restored state == full-replay state at the same ts (test); motion
       paths are still built from the FULL history; the timeline starts
       at the snapshot ts — scrubbing before it shows nothing
       (documented limit)
-- [ ] `uv run pytest` green; full `run/erp.rrd` re-recorded (the
+- [x] `uv run pytest` green; full `run/erp.rrd` re-recorded (the
       malformed alert now sits at 11:20) + `rerun rrd verify` clean
-- [ ] Mike's gate: the snapshot-started viewer shows current state
+- [x] Mike's gate: the snapshot-started viewer shows current state
       immediately — TOTE-00419 at process, SO-88123 shipped, 3 alerts,
       throughput 3/2 — and its `[view]` summary equals the full
       replay's
 
+Verification (2026-12-24, gate shot `assets/erp-hello-world_05.jpg` +
+terminal): automated — 36/36 pytest; file-drop vs sqlite canonical logs
+byte-identical; sqlite re-run added 0 (rowid idempotency); the kind
+guard refused the sqlite source against the file cursor (exit 1,
+`--fresh` hint); legacy `{"offset"}` migrated to `{"kind": "file_drop",
+"position": 1523}`; the malformed fallback alert rides 11:20 (log
+monotonic, 3 `alert.raised`); the snapshot-start `[view]` summary is
+identical to the full replay (`orders=2 units_in_flight=1 alerts=3
+throughput={'cold_store': 3, 'process': 2}`); both `.rrd`s pass
+`rerun rrd verify`. Visual — snapshot-started viewer, playhead 11:20:
+SO-88123 shipped (2/2, due 2026-12-25), SO-88124 in production; all
+three alerts listed (09:50 excursion 6.2 vs 4.0, 11:20 unknown type,
+11:20 malformed — the ts fix visible); throughput entities present in
+the stream tree; the single floor tote (TOTE-00419, process anchor
+4.60/0.57/0.65 per the motion dump) renders as the small orange dot
+half-hidden behind the process equipment cube — confirmed at pixel
+level (a semicircular arc of the exact tote hue at the cube's left
+edge, full-res crop).
+
 ## Out of scope (later steps)
 
-- real ERP connectors, snapshots for fast start (P2.5)
 - vision unit ids / detection overlays (P1')
 - BarChart WIP view, flow graph (P3)
