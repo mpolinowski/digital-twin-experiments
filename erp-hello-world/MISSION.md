@@ -197,7 +197,58 @@ half-hidden behind the process equipment cube — confirmed at pixel
 level (a semicircular arc of the exact tote hue at the cube's left
 edge, full-res crop).
 
+## P3 — BarChart WIP + flow graph (committed gate: 2026-12-24, pre-code)
+
+Scope: visualize what `state.py` already counts — no new ERP data, no
+new deps. API facts confirmed against the installed 0.47 BEFORE this
+gate: `rr.BarChart(values, *, color, abscissa, widths)` — NO per-bar
+label field; `rr.GraphNodes(node_ids, *, positions, colors, labels,
+show_labels, radii)`; `rr.GraphEdges(edges, *, graph_type)`;
+`rrb.BarChartView` + `rrb.GraphView` both present (GraphView exposes
+force-layout params — only tune them if the fixed positions drift).
+
+- [ ] **Flow topology** at `erp/flow` (the map's reserved path, recipe
+      6): 5 zone nodes — `node_ids` in ZONES order, `positions` =
+      floor-plan (x, depth) from ZONES, `labels` = zone ids with
+      `show_labels=True`, `colors` = zone_rgb; one directed edge per
+      `motion.SEAMS` (receiving→cold_store→process→pack→ship); nodes
+      + edges in ONE `rr.log` call; `static=True` (topology is
+      structure, not operational data — it must not scrub)
+- [ ] **WIP bar chart** at `erp/wip_bars`: one `rr.BarChart` per event
+      tick (same always-log-all-zones discipline as the `erp/wip`
+      scalars), `values = state.wip()` in ZONES order. 0.47 BarChart
+      has no per-bar labels (verified above), so bar ORDER is the
+      identity — receiving, cold_store, process, pack, ship — and
+      that order goes in the view name. Values come ONLY from
+      `state.wip()`; no fabricated counts (the motion-honesty rule
+      extends to every P3 visual)
+- [ ] **ERP tab = 2×2**: top row Throughput + WIP (time series);
+      bottom row WIP (bars) + Flow. Containers named (blank-tab
+      pitfall), Floor tab unchanged, `send_blueprint` still
+      force-applied
+- [ ] **Snapshot fast-start**: `_log_restored_state` logs the BarChart
+      at the snapshot ts (the flow graph is static — logged once in
+      `main()`); `--from-snapshot` shows current bars + flow
+- [ ] **Map extension**: `erp/wip_bars` added to the entity map in
+      the food-factory-twin skill's `references/rerun-viewer.md`
+      (never improvise paths mid-project); `erp/stages/<unit_id>`
+      stays unused
+- [ ] **Tests**: flow components = 5 nodes / 4 directed edges matching
+      `motion.SEAMS` (build+assert via extracted helpers, no mocks);
+      bar values == `state.wip()` in ZONES order at every event of
+      the fixture log; existing suite (36) green; no new deps
+- [ ] **Live proof**: full re-record + `rerun rrd verify` clean;
+      `[view]` summary UNCHANGED (P3 adds views, not state);
+      snapshot-start summary == full replay summary
+- [ ] Mike's visual gate: ERP tab 2×2 renders — Flow shows the 5
+      labeled zone nodes at floor-plan positions joined by the 4
+      directed seams; at 11:20 the bars show process = 1 (TOTE-00419
+      parked), every other zone 0. Screenshot to `assets/` (Mike's
+      workflow — his files are never regenerated or renamed by me)
+
 ## Out of scope (later steps)
 
 - vision unit ids / detection overlays (P1')
-- BarChart WIP view, flow graph (P3)
+- edge weights / flow counts on the seams (`rr.GraphEdgeWeights` —
+  0.47 signature unverified per the skill map), `erp/stages/<unit_id>`
+  stage spans, animated/interactive flow
