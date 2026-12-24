@@ -26,7 +26,8 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE.parent / "run"
 
-# Same layout as rerun-hello-world: zone -> (x, z, sRGB) in meters.
+# Same layout as rerun-hello-world: zone -> (x, plan-depth, sRGB) in
+# meters. This is a Z-up scene: plan-depth maps to Blender's Y.
 ZONES = {
     "receiving": (-8.0, 0.0, (90, 140, 200)),
     "cold_store": (-2.0, 5.0, (120, 190, 230)),
@@ -38,8 +39,9 @@ ZONES = {
 FLOOR_RGB = (110, 112, 118)
 
 # One simple machine per zone: shape, offset from zone center (dx, dz),
-# size params, sRGB color. Boxes sit on the pad (top at y=0.1); the
-# cylinder params are (radius, depth).
+# size params, sRGB color. Box params are (width, height, depth) in
+# meters and sit on the pad (top at z=0.1); cylinder params are
+# (radius, depth) and stand upright (Blender's Z is up).
 MACHINES = {
     "receiving": ("box", -0.5, -0.8, (1.6, 0.30, 1.2), (90, 110, 150)),
     "cold_store": ("cyl", -0.6, 0.6, (0.70, 1.80), (170, 175, 185)),
@@ -84,28 +86,30 @@ def add_cylinder(name, center, radius, depth, rgb):
 def build_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
-    # Floor: 20 x 16 m, thin slab, top at y=0.
-    add_box("Floor", (0.0, -0.05, 0.0), (20.0, 0.1, 16.0), FLOOR_RGB)
+    # Floor: 20 x 16 m, thin slab, top at z=0 (Blender is Z-up).
+    add_box("Floor", (0.0, 0.0, -0.05), (20.0, 16.0, 0.1), FLOOR_RGB)
 
     for zone_id, (x, z, rgb) in ZONES.items():
-        # Zone pad: 5 x 5 m, top at y=0.1.
-        add_box(f"pad_{zone_id}", (x, 0.05, z), (5.0, 0.1, 5.0), rgb)
+        # Zone pad: 5 x 5 m, top at z=0.1. Plan-depth z -> Blender Y.
+        add_box(f"pad_{zone_id}", (x, z, 0.05), (5.0, 5.0, 0.1), rgb)
 
         # Station platform: far corner of the pad (same layout as the
-        # rerun hello-world), top at y=0.4.
+        # rerun hello-world), top at z=0.4.
         lighter = tuple(min(c + 60, 255) for c in rgb)
         add_box(
-            f"station_{zone_id}", (x + 1.4, 0.2, z + 1.4), (1.0, 0.4, 1.0), lighter
+            f"station_{zone_id}", (x + 1.4, z + 1.4, 0.2), (1.0, 1.0, 0.4), lighter
         )
 
         # One machine per zone, standing on the pad.
         shape, dx, dz, params, mrgb = MACHINES[zone_id]
         if shape == "cyl":
             radius, depth = params
-            add_cylinder(f"machine_{zone_id}", (x + dx, 0.1 + depth / 2, z + dz), radius, depth, mrgb)
+            add_cylinder(f"machine_{zone_id}", (x + dx, z + dz, 0.1 + depth / 2), radius, depth, mrgb)
         else:
+            # params are (width, height, depth); Blender scale is (x, y, z)
+            # = (width, depth, height) in this Z-up scene.
             sx, sy, sz = params
-            add_box(f"machine_{zone_id}", (x + dx, 0.1 + sy / 2, z + dz), params, mrgb)
+            add_box(f"machine_{zone_id}", (x + dx, z + dz, 0.1 + sy / 2), (sx, sz, sy), mrgb)
 
 
 def export_mesh_npz(path):
@@ -146,8 +150,10 @@ def export_mesh_npz(path):
         normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
         normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-10)
 
-        # World-space transform (row-major form of matrix_world).
-        m = np.array(obj.matrix_world).T
+        # World-space transform (row-major form of matrix_world). Use the
+        # EVALUATED object's matrix: obj.matrix_world can be stale right
+        # after creation (scale silently missing -> unit-cube export bug).
+        m = np.array(obj_eval.matrix_world).T
         verts = tri.reshape(-1, 3)
         world = (verts @ m[:3, :3] + m[3, :3]).astype("f4")
         n_world = normals @ np.linalg.inv(m[:3, :3]).T

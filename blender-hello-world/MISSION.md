@@ -50,7 +50,8 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin \
 ## Verified 2026-12-24
 
 - Build: 16 objects, 816 verts, 272 tris; bounds x[−10.5, 10.0]
-  y[−0.1, 1.7] z[−8.5, 8.0] (meters, Z-up).
+  y[−8.5, 8.0] z[−0.1, 1.9] (meters; plan on XY, height on Z — the
+  scene is genuinely Z-up).
 - `mesh.npz`: xyz (816, 3) float32 + colors (816, 3) uint8; color range
   41–241 (the shade bake works — colors are not flat 255).
 - `twin.rrd`: `rerun rrd verify` → *1 file verified without error.*
