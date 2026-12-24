@@ -22,7 +22,7 @@ uv run rerun run/hello.rrd                    # replay (streams into an open vie
 Useful flags (from `rr.script_add_args`): `--headless` (log only, no GUI),
 `--serve` (host web viewer), `--connect` (attach to external viewer).
 
-![Rerun Hello World](./assets/rerun-hellow-world_01.png)
+![Rerun Hello World](./assets/rerun-hellow-world_01.jpg)
 
 ## What to look at
 
