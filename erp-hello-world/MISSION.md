@@ -100,9 +100,32 @@ uv run pytest
 - [ ] Mike's screenshot — ERP tab: throughput + WIP plots populated
       (one tab-click away from the Floor shot above; same session)
 
+## P2 — motion interpolation + connector seams
+
+Scope: totes move between zone anchors instead of teleporting; conveyor
+seams drawn as the paths they travel. Built inside erp-hello-world —
+same twin, same rrd, same Blender floor. Real ERP connectors +
+fast-start snapshots and the BarChart/flow views stay out of P2 (P2.5/P3).
+
+- [ ] `motion.py`: position(t) per unit — dwell at the zone anchor
+      between events, linear interpolation along the seam path in
+      transit; derived only from canonical ERP events, no fabricated
+      motion data
+- [ ] Connector seams: `world/conveyors/<conv_id>` LineStrips3D
+      centerlines joining the zone anchors (receiving → cold_store →
+      process → pack → ship); unit paths follow them
+- [ ] Viewer logs interpolated positions on the `shift` timeline
+      (sampled between events, not just at them); shipped units leave
+      the floor, parked units stay at their last anchor
+- [ ] `uv run pytest` green — interpolation math: exact anchor
+      positions at event times, midpoint in transit, monotonic
+      progress, dwell + shipped behavior covered
+- [ ] `run/erp.rrd` re-recorded, `rerun rrd verify` passes
+- [ ] Mike's screenshot: totes visibly on the seams mid-path, panels
+      still populated — vision-verified against explicit criteria
+
 ## Out of scope (later steps)
 
-- motion interpolation between anchors (P2)
-- real ERP connectors, snapshots for fast start (P2)
+- real ERP connectors, snapshots for fast start (P2.5)
 - vision unit ids / detection overlays (P1')
-- BarChart WIP view, flow graph (P2/P3)
+- BarChart WIP view, flow graph (P3)
