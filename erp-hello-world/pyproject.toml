@@ -1,16 +1,26 @@
 [project]
 name = "erp-hello-world"
 version = "0.1.0"
-description = "Add your description here"
+description = "P1: ERP export -> canonical event log -> Rerun twin projection"
 readme = "README.md"
 authors = [
     { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "numpy>=2.5.5",
+    "rerun-sdk==0.47.*",
+]
 
 [project.scripts]
-erp-hello-world = "erp_hello_world:main"
+erp-hello-world = "erp_hello_world.viewer:main"
+erp-adapter = "erp_hello_world.adapter:main"
+erp-fake = "erp_hello_world.fake_erp:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]

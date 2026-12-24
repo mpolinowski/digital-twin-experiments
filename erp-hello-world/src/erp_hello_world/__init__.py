@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from erp-hello-world!")
+"""ERP hello-world (P1): raw ERP export -> canonical events -> Rerun."""

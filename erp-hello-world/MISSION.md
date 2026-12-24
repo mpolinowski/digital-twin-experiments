@@ -1,0 +1,106 @@
+# MISSION — erp-hello-world (P1)
+
+**Goal:** prove the ERP → canonical events → Rerun loop in isolation:
+a simulated export drop, a normalizing adapter with an idempotent
+cursor, and a viewer that replays the log as orders, moving totes and
+throughput on one `shift` timeline — over the P0 Blender mesh when
+available.
+
+## Contracts
+
+### Raw ERP export (`run/erp-export.txt`) — the seam
+
+Pipe-delimited, one record per line, deliberately NOT the canonical
+schema:
+
+```
+ts|TYPE|id|key=value...
+```
+
+Types: `ORDER`, `INTAKE`, `STAGE_IN`, `STAGE_OUT`, `PACKED`,
+`SHIPPED`, `ALARM`. Positional id = order id for ORDER/SHIPPED,
+unit id otherwise; `order=` kv links units to orders. `fake_erp.py`
+is the placeholder for a real ERP poller (DB view / API / file drop);
+swapping it must not touch the adapter.
+
+### Canonical event log (`run/events.jsonl`) — append-only JSONL
+
+The small vocabulary from `references/erp-events.md`:
+`order.received`, `material.intake`, `unit.stage.enter`,
+`unit.stage.exit`, `order.packed`, `order.shipped`, `alert.raised`.
+Fields: `ts` (UTC ISO-8601), `event`, `unit_id`/`order_id`, `zone`,
+`station`, `sku`, `meta`.
+
+Rules enforced by the adapter:
+
+- **Idempotent replay** — byte-offset cursor (`run/cursor.json`);
+  re-running against an unchanged export adds nothing. Export file
+  replaced by a shorter one → refuse with a `--fresh` hint (never
+  silently duplicate).
+- **Nothing dropped silently** — unknown type or malformed line →
+  `alert.raised` with `meta.reason` + `meta.raw`.
+- **ERP is the system of record** — the twin is a read-only
+  projection; no write-back anywhere in this repo.
+
+### Rerun entity map (viewer)
+
+```
+world/                    static: Z-up frame + Blender mesh (P0)
+  floor/units             Points3D: every tote in flight (one entity,
+                          re-logged per event; empty set = shipped totes
+                          disappear — no Clear() needed)
+erp/orders                TextDocument markdown, full refresh per event
+erp/alerts                TextDocument markdown (adapter alerts + ALARM)
+erp/throughput/<zone>     Scalars per stage.exit
+erp/wip/<zone>            Scalars, units currently parked per zone
+```
+
+All operational entities on the `shift` timeline. Zone anchors come
+from `zones.py` — same layout as the Blender scene, units park
+opposite the machine (opaque-box pitfall) with deterministic jitter.
+
+## Commands
+
+```bash
+uv sync
+uv run erp-fake                              # write the export
+uv run erp-adapter [--fresh]                 # normalize -> events.jsonl
+uv run erp-hello-world                       # viewer
+uv run erp-hello-world --save run/erp.rrd    # record only
+uv run rerun run/erp.rrd                     # replay
+uv run pytest
+```
+
+## Verified 2026-12-24
+
+- `erp-fake` writes 22 raw lines; `erp-adapter` → 22 canonical events:
+  19 operational + 3 `alert.raised` (1 ALARM, 1 unknown type,
+  1 malformed; both bad lines keep `meta.raw`).
+- Idempotent: second adapter run adds 0 (byte-offset cursor);
+  shrunken export refuses with the `--fresh` hint (test-covered).
+- `uv run pytest`: **14 passed**.
+- Headless record `run/erp.rrd` (loads P0 `mesh.npz` as floor):
+  orders=2, units_in_flight=1 (TOTE-00419 at process — end of shift),
+  throughput={cold_store: 3, process: 2};
+  `rerun rrd verify` → *1 file verified without error.*
+- Projection matches the scenario: SO-88123 shipped (both totes gone
+  from the floor), SO-88124 in production.
+
+## Success criteria
+
+- [x] `erp-fake` + `erp-adapter` produce a canonical log for the full
+      scenario: all 22 lines accounted for — 19 operational events +
+      3 alerts (1 ALARM, 1 unknown type, 1 malformed)
+- [x] adapter is idempotent (second run adds 0) and refuses a shrunken
+      export
+- [x] `uv run pytest` green
+- [x] viewer records `run/erp.rrd`, `rerun rrd verify` passes
+- [ ] Mike's screenshot: totes on the Blender floor, orders table,
+      throughput plot — all panels populated
+
+## Out of scope (later steps)
+
+- motion interpolation between anchors (P2)
+- real ERP connectors, snapshots for fast start (P2)
+- vision unit ids / detection overlays (P1')
+- BarChart WIP view, flow graph (P2/P3)
