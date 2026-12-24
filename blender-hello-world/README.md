@@ -1,4 +1,4 @@
-# blender-hello-world (P0)
+# Blender Hello World (P0)
 
 The Blender → Rerun bridge, proven at hello-world scale.
 
@@ -24,6 +24,8 @@ Under a Hermes agent terminal, run Blender with a clean environment
 env -i HOME="$HOME" PATH=/usr/bin:/bin \
   blender --background --python blender/build_scene.py
 ```
+
+![Blender Hello World](./assets/blender-hello-world.jpg)
 
 ## What this proves
 
