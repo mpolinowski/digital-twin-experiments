@@ -144,9 +144,20 @@ def blueprint() -> rrb.Blueprint:
         column_shares=[2.5, 1],
         name="Floor",
     )
+    # Pin both time-series views to the full shift: without an explicit
+    # range the viewer opens on a ~1-minute window around the time
+    # cursor, which hides the entire step history (found via Mike's
+    # ERP-tab screenshot).
+    full_shift = rrb.VisibleTimeRange(
+        "shift",
+        start=rrb.TimeRangeBoundary(None, kind="infinite"),
+        end=rrb.TimeRangeBoundary(None, kind="infinite"),
+    )
     erp = rrb.Horizontal(
-        rrb.TimeSeriesView(origin="erp/throughput", name="Throughput"),
-        rrb.TimeSeriesView(origin="erp/wip", name="WIP"),
+        rrb.TimeSeriesView(origin="erp/throughput", name="Throughput",
+                           time_ranges=full_shift),
+        rrb.TimeSeriesView(origin="erp/wip", name="WIP",
+                           time_ranges=full_shift),
         name="ERP",
     )
     return rrb.Blueprint(rrb.Tabs(floor, erp, active_tab=0), rrb.TimePanel())
