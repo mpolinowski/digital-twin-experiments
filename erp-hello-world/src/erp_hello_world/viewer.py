@@ -9,7 +9,8 @@ order table, throughput and WIP scrub together. The static Blender mesh
 (from ../blender-hello-world/run/mesh.npz, if built) is the floor the
 units move over: totes dwell on zone anchors and interpolate along the
 seam centerlines between events (motion.py), derived only from the
-canonical ERP log.
+canonical ERP log. The factory-flow graph (erp/flow) is static
+structure — topology, not timeline data.
 """
 
 from __future__ import annotations
@@ -89,11 +90,27 @@ def blueprint() -> rrb.Blueprint:
         start=rrb.TimeRangeBoundary(None, kind="infinite"),
         end=rrb.TimeRangeBoundary(None, kind="infinite"),
     )
-    erp = rrb.Horizontal(
-        rrb.TimeSeriesView(origin="erp/throughput", name="Throughput",
-                           time_ranges=full_shift),
-        rrb.TimeSeriesView(origin="erp/wip", name="WIP",
-                           time_ranges=full_shift),
+    # ERP tab is a 2x2: time-series on top (throughput + WIP history),
+    # current-state charts below (WIP bars + flow topology). Both time
+    # series stay pinned to the full shift; the bar chart and graph
+    # follow the time cursor / static structure respectively.
+    erp = rrb.Vertical(
+        rrb.Horizontal(
+            rrb.TimeSeriesView(origin="erp/throughput", name="Throughput",
+                               time_ranges=full_shift),
+            rrb.TimeSeriesView(origin="erp/wip", name="WIP",
+                               time_ranges=full_shift),
+            name="ERP timeseries",
+        ),
+        rrb.Horizontal(
+            # Bar ORDER is the identity (0.47 BarChart has no per-bar
+            # labels): the zone order goes in the view name.
+            rrb.BarChartView(
+                origin="erp/wip_bars",
+                name="WIP (receiving→cold_store→process→pack→ship)"),
+            rrb.GraphView(origin="erp/flow", name="Flow"),
+            name="ERP charts",
+        ),
         name="ERP",
     )
     return rrb.Blueprint(rrb.Tabs(floor, erp, active_tab=0), rrb.TimePanel())
@@ -158,6 +175,58 @@ def log_conveyors() -> None:
                static=True)
 
 
+def flow_components():
+    """(node_ids, positions, colors, edges) for the erp/flow graph.
+
+    Extracted from log_flow_graph so tests can assert the topology
+    without a recording stream: nodes are the five zones in ZONES
+    order at their floor-plan positions; edges are the four directed
+    seams from motion.SEAMS (receiving -> cold_store -> process ->
+    pack -> ship).
+    """
+    node_ids = list(ZONES)  # insertion order == flow order
+    positions = [ZONES[zone_id][:2] for zone_id in node_ids]
+    colors = [zone_rgb(zone_id) for zone_id in node_ids]
+    edges = list(motion.SEAMS)
+    return node_ids, positions, colors, edges
+
+
+def log_flow_graph() -> None:
+    """Static material-flow topology at erp/flow (map recipe 6).
+
+    Nodes + edges in ONE rr.log call (the official graphs-example
+    pattern), static=True: the topology is structure, not operational
+    data — it must not scrub with the shift.
+    """
+    node_ids, positions, colors, edges = flow_components()
+    rr.log("erp/flow",
+           rr.GraphNodes(node_ids, positions=positions, colors=colors,
+                         labels=node_ids, show_labels=True),
+           rr.GraphEdges(edges, graph_type=rr.GraphType.Directed),
+           static=True)
+
+
+def wip_bar_values(state: State) -> list[int]:
+    """WIP counts in ZONES order — bar ORDER is the chart's identity.
+
+    0.47's BarChart has no per-bar label field (``abscissa`` is a
+    numeric x coordinate, verified against the installed source), so
+    the zone order — receiving, cold_store, process, pack, ship —
+    goes in the view name instead. Values come only from state.wip():
+    no fabricated counts.
+    """
+    wip = state.wip()
+    return [wip.get(zone_id, 0) for zone_id in ZONES]
+
+
+def log_wip_bars(state: State) -> None:
+    """One BarChart at erp/wip_bars: current WIP per zone in flow
+    order, zone-colored like the unit dots and flow-graph nodes."""
+    rr.log("erp/wip_bars", rr.BarChart(
+        wip_bar_values(state),
+        color=[zone_rgb(zone_id) for zone_id in ZONES]))
+
+
 def _log_restored_state(state: State, paths: dict,
                         snap_ts: str | None) -> None:
     """Log the projected state once at the snapshot ts — the fast-start
@@ -176,6 +245,7 @@ def _log_restored_state(state: State, paths: dict,
     for zone_id in sorted(ZONES):
         rr.log(f"erp/wip/{zone_id}",
                rr.Scalars([wip.get(zone_id, 0)]))
+    log_wip_bars(state)
     for zone_id, value in sorted(state.throughput.items()):
         rr.log(f"erp/throughput/{zone_id}",
                rr.Scalars([value]))
@@ -231,6 +301,7 @@ def replay(events_path: pathlib.Path,
         for zone_id in sorted(ZONES):
             rr.log(f"erp/wip/{zone_id}",
                    rr.Scalars([wip.get(zone_id, 0)]))
+        log_wip_bars(state)
         log_units(state)
 
         # Between events: sample interpolated positions so totes travel
@@ -271,6 +342,7 @@ def main(argv: list[str] | None = None) -> None:
         rr.send_blueprint(bp)
     log_scene()
     log_conveyors()
+    log_flow_graph()
     snapshot_path = (pathlib.Path(args.from_snapshot)
                      if args.from_snapshot else None)
     state = replay(EVENTS_PATH, snapshot_path)
