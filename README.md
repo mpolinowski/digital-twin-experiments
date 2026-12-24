@@ -144,7 +144,7 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 | P2 | Motion interpolation + conveyor seams | ✅ done |
 | **P2.5** | Connector seam (file-drop + SQLite stand-in), ts monotonicity fix, fast-start snapshots | ✅ done |
 | P1′ | Vision-derived unit ids + detection overlays on camera feeds | planned |
-| P3 | BarChart WIP views + flow graph | planned |
+| P3 | BarChart WIP views + flow graph | ✅ done (pending Mike's shot) |
 
 The milestone: the twin running against **live or simulated data**,
 continuously surfacing flow issues — the read-only projection becomes the

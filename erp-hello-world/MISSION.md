@@ -207,14 +207,14 @@ show_labels, radii)`; `rr.GraphEdges(edges, *, graph_type)`;
 `rrb.BarChartView` + `rrb.GraphView` both present (GraphView exposes
 force-layout params — only tune them if the fixed positions drift).
 
-- [ ] **Flow topology** at `erp/flow` (the map's reserved path, recipe
+- [x] **Flow topology** at `erp/flow` (the map's reserved path, recipe
       6): 5 zone nodes — `node_ids` in ZONES order, `positions` =
       floor-plan (x, depth) from ZONES, `labels` = zone ids with
       `show_labels=True`, `colors` = zone_rgb; one directed edge per
       `motion.SEAMS` (receiving→cold_store→process→pack→ship); nodes
       + edges in ONE `rr.log` call; `static=True` (topology is
       structure, not operational data — it must not scrub)
-- [ ] **WIP bar chart** at `erp/wip_bars`: one `rr.BarChart` per event
+- [x] **WIP bar chart** at `erp/wip_bars`: one `rr.BarChart` per event
       tick (same always-log-all-zones discipline as the `erp/wip`
       scalars), `values = state.wip()` in ZONES order. 0.47 BarChart
       has no per-bar labels (verified above), so bar ORDER is the
@@ -222,22 +222,22 @@ force-layout params — only tune them if the fixed positions drift).
       that order goes in the view name. Values come ONLY from
       `state.wip()`; no fabricated counts (the motion-honesty rule
       extends to every P3 visual)
-- [ ] **ERP tab = 2×2**: top row Throughput + WIP (time series);
+- [x] **ERP tab = 2×2**: top row Throughput + WIP (time series);
       bottom row WIP (bars) + Flow. Containers named (blank-tab
       pitfall), Floor tab unchanged, `send_blueprint` still
       force-applied
-- [ ] **Snapshot fast-start**: `_log_restored_state` logs the BarChart
+- [x] **Snapshot fast-start**: `_log_restored_state` logs the BarChart
       at the snapshot ts (the flow graph is static — logged once in
       `main()`); `--from-snapshot` shows current bars + flow
-- [ ] **Map extension**: `erp/wip_bars` added to the entity map in
+- [x] **Map extension**: `erp/wip_bars` added to the entity map in
       the food-factory-twin skill's `references/rerun-viewer.md`
       (never improvise paths mid-project); `erp/stages/<unit_id>`
       stays unused
-- [ ] **Tests**: flow components = 5 nodes / 4 directed edges matching
+- [x] **Tests**: flow components = 5 nodes / 4 directed edges matching
       `motion.SEAMS` (build+assert via extracted helpers, no mocks);
       bar values == `state.wip()` in ZONES order at every event of
       the fixture log; existing suite (36) green; no new deps
-- [ ] **Live proof**: full re-record + `rerun rrd verify` clean;
+- [x] **Live proof**: full re-record + `rerun rrd verify` clean;
       `[view]` summary UNCHANGED (P3 adds views, not state);
       snapshot-start summary == full replay summary
 - [ ] Mike's visual gate: ERP tab 2×2 renders — Flow shows the 5
@@ -245,6 +245,44 @@ force-layout params — only tune them if the fixed positions drift).
       directed seams; at 11:20 the bars show process = 1 (TOTE-00419
       parked), every other zone 0. Screenshot to `assets/` (Mike's
       workflow — his files are never regenerated or renamed by me)
+
+### Verification (2026-12-24, code commit f7ee0dc)
+
+- **Flow**: `flow_components()` extracted — 5 nodes in ZONES order at
+  floor-plan positions, zone-colored; 4 directed edges == `motion.SEAMS`.
+  One `rr.log` call (nodes + edges as positional varargs — the tuple
+  form raises `AttributeError` in 0.47), `static=True`. Recorded rrd
+  confirms: `/erp/flow` = 1 row carrying `GraphNodes:*` + `GraphEdges:*`
+  columns together.
+- **Bars**: `wip_bar_values()` = `state.wip()` in ZONES order, nothing
+  else; logged per event AND in `_log_restored_state` at the snapshot
+  ts; zone-colored like the unit dots. Recorded rrd: `/erp/wip_bars`
+  = 22 rows (one per event) with `BarChart:values` + `BarChart:color`.
+- **Blueprint**: ERP tab = `Vertical(Horizontal(Throughput, WIP),
+  Horizontal(WIP bars, Flow))`, all containers named; Floor tab and
+  force-applied `send_blueprint` untouched. Bar order lives in the
+  view name ("WIP (receiving→cold_store→process→pack→ship)") because
+  0.47 BarChart has no per-bar label field.
+- **Tests**: 42/42 (36 existing + 6 new in `tests/test_p3.py`), no new
+  deps. Topology asserted via the extracted helper (no mocks); replay
+  test decodes every captured `BarChart` through
+  `as_component_batches()` and compares against `state.wip()` at each
+  of the 22 fixture events; snapshot test pins the fast-start bars to
+  `[0, 0, 1, 0, 0]` at 11:20 — the same state Mike's screenshot must
+  show (process = 1, TOTE-00419 parked).
+- **Live proof**: full re-record + snapshot-start both `rerun rrd
+  verify` clean ("1 file verified without error"); `[view]` summary
+  identical to P2.5 (`orders=2 units_in_flight=1 alerts=3
+  throughput={'cold_store': 3, 'process': 2}`) and equal between full
+  replay and snapshot start (tail = 0 events).
+- **Skill map**: `references/rerun-viewer.md` — `erp/wip_bars` +
+  `erp/wip/<zone_id>` added to the entity map (`erp/stages/<unit_id>`
+  marked UNUSED); recipe 6 rewritten to the verified single-call
+  pattern; new recipe 6b (BarChart); verification facts added (no
+  per-bar labels, tuple-payload `AttributeError`, `$origin/**` includes
+  the origin entity, `as_component_batches()` test-decoding technique).
+- **Pending**: Mike's visual gate (viewer relaunched with
+  `--from-snapshot` on the new blueprint).
 
 ## Out of scope (later steps)
 

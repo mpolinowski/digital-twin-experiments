@@ -1,4 +1,4 @@
-# ERP Hello World (P1–P2.5)
+# ERP Hello World (P1–P3)
 
 The ERP → Rerun leg of the twin, proven at hello-world scale: a
 simulated ERP export drop is normalized into the canonical event log,
@@ -19,7 +19,7 @@ uv run erp-adapter    # 2. normalize -> canonical log (run/events.jsonl)
 uv run erp-hello-world          # 3. replay into the Rerun viewer
 uv run erp-hello-world --save run/erp.rrd   # …or record only
 
-uv run pytest         # 36 tests
+uv run pytest         # 42 tests
 
 # P2.5 — alternate source + fast start
 uv run erp-fake --target sqlite   # populate run/erp.db (SQLite stand-in)
@@ -51,6 +51,8 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
  (pipe-delimited)  normalize    canonical       replay     orders table
                    + cursor     JSONL log       on         unit markers
                    + alerts                     "shift"    throughput/WIP
+                                                           + WIP bars
+                                                           + flow graph
 ```
 
 The connector seam (P2.5): `FileDropConnector` and `SqliteDbConnector`
@@ -90,11 +92,15 @@ could run backwards).
   replacement guards; `--from-snapshot` starts the viewer at current
   state and replays only the tail (motion paths still come from the
   full history)
+- (P3) the ERP tab is a 2×2: throughput + WIP time series on top,
+  current-state WIP bars and a static factory-flow graph below —
+  bar values only from `state.wip()` (bar order is the identity;
+  0.47 BarChart has no per-bar labels), graph nodes + edges in one
+  `rr.log` call, `static=True` (topology is structure, not data)
 
 ## Out of scope (later steps)
 
 - vision-derived unit ids, detection overlays (P1′)
-- BarChart WIP views, flow graph (P3)
 - a real ERP poller (DB view / API) — the connector seam is proven
   with file drop + SQLite; a poller is one more connector, the
   adapter untouched
