@@ -1,0 +1,20 @@
+[project]
+name = "blender-hello-world"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=2.5.5",
+    "rerun-sdk==0.47.*",
+]
+
+[project.scripts]
+blender-hello-world = "blender_hello_world:main"
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
