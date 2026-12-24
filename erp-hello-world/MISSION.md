@@ -139,6 +139,45 @@ live: totes "are moving when running through the timeline". ERP panels
 stay populated after the motion change (`assets/erp-hello-world_04.png`:
 WIP five-zone legend, cursor 10:53, throughput flat at 3).
 
+## P2.5 — real source + fast start (committed gate: 2026-12-24, pre-code)
+
+Scope: prove the source seam — `fake_erp.py` is a stand-in for a real
+ERP poller (DB view / API / file drop); swapping the source must not
+touch the adapter — with a second source technology, fix the alert
+fallback ts running backwards, and add a fast-start snapshot so the
+viewer shows current state without replaying the whole shift.
+BarChart/flow stays P3.
+
+- [ ] `connectors.py`: `FileDropConnector` (byte-offset cursor, today's
+      behavior verbatim) + `SqliteDbConnector` (rowid cursor over an
+      `erp_raw` stand-in table) behind one seam; the adapter core takes
+      a connector, not a path — normalization logic untouched
+- [ ] `erp-fake --target sqlite` populates the DB stand-in
+      (`run/erp.db`); `erp-adapter --source sqlite` produces the
+      canonical log from it
+- [ ] equivalence: same scenario via file vs sqlite → identical
+      canonical events (test)
+- [ ] idempotency + replacement guards on both connectors; the cursor
+      records its kind and a kind mismatch refuses with the `--fresh`
+      hint; legacy P1 `{"offset"}` cursors migrate (tests)
+- [ ] ts fix: the alert-fallback ts rides the last *emitted* ts, not the
+      last successful one — the full-scenario canonical log is
+      non-decreasing (the 11:05 fallback after the 11:20 FOO alert is
+      the bug); regression test
+- [ ] `erp-snapshot`: State projection + consumed line count + last ts
+      → `run/snapshot.json`; `erp-hello-world --from-snapshot` restores
+      the state, logs it at the snapshot ts, replays only the tail;
+      restored state == full-replay state at the same ts (test); motion
+      paths are still built from the FULL history; the timeline starts
+      at the snapshot ts — scrubbing before it shows nothing
+      (documented limit)
+- [ ] `uv run pytest` green; full `run/erp.rrd` re-recorded (the
+      malformed alert now sits at 11:20) + `rerun rrd verify` clean
+- [ ] Mike's gate: the snapshot-started viewer shows current state
+      immediately — TOTE-00419 at process, SO-88123 shipped, 3 alerts,
+      throughput 3/2 — and its `[view]` summary equals the full
+      replay's
+
 ## Out of scope (later steps)
 
 - real ERP connectors, snapshots for fast start (P2.5)
