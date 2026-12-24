@@ -113,28 +113,41 @@ def fake_feed(frame: int) -> tuple[np.ndarray, list[dict]]:
 def log_static() -> None:
     rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
 
-    centers, sizes, colors, labels = [], [], [], []
+    # Zone pads: colored ground. No labels here — zone names live in their
+    # own corner-anchored entity so they never collide with stations/totes.
+    centers, sizes, colors = [], [], []
     for zone_id, (x, z, rgb) in ZONES.items():
         centers.append((x, 0.05, z))
         sizes.append((5.0, 0.1, 5.0))
         colors.append(rgb)
-        labels.append(zone_id)
     rr.log(
         "world/zones",
-        rr.Boxes3D(centers=centers, sizes=sizes, colors=colors, labels=labels, fill_mode="Solid"),
+        rr.Boxes3D(centers=centers, sizes=sizes, colors=colors, fill_mode="Solid"),
         static=True,
     )
 
-    centers, sizes, colors, labels = [], [], [], []
+    # Station platforms: far corner of each pad, low (top at y=0.4), no labels.
+    centers, sizes, colors = [], [], []
     for zone_id, (x, z, rgb) in ZONES.items():
-        # Low platforms (top at y=0.4) so the totes at y=0.5 always stay visible.
-        centers.append((x, 0.2, z))
+        centers.append((x + 1.4, 0.2, z + 1.4))
         sizes.append((1.0, 0.4, 1.0))
         colors.append(tuple(min(c + 60, 255) for c in rgb))
-        labels.append(f"station_{zone_id}")
     rr.log(
         "world/stations",
-        rr.Boxes3D(centers=centers, sizes=sizes, colors=colors, labels=labels, fill_mode="Solid"),
+        rr.Boxes3D(centers=centers, sizes=sizes, colors=colors, fill_mode="Solid"),
+        static=True,
+    )
+
+    # Zone labels: small marker + text at the NEAR corner of each pad —
+    # clear of the stations (far corner) and the tote route (middle).
+    rr.log(
+        "world/zone_labels",
+        rr.Points3D(
+            positions=[(x - 2.0, 0.1, z - 2.0) for (x, z, _) in ZONES.values()],
+            radii=rr.Radius.ui_points(3),
+            colors=[rgb for (_, _, rgb) in ZONES.values()],
+            labels=list(ZONES.keys()),
+        ),
         static=True,
     )
 
