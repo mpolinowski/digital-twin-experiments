@@ -97,8 +97,10 @@ uv run pytest
 - [x] viewer records `run/erp.rrd`, `rerun rrd verify` passes
 - [x] Mike's screenshot — Floor tab: totes on the Blender floor, orders
       table, alerts table populated (vision-verified, 2026-12-24 17:24 shot)
-- [ ] Mike's screenshot — ERP tab: throughput + WIP plots populated
-      (one tab-click away from the Floor shot above; same session)
+- [x] Mike's screenshot — ERP tab: throughput + WIP plots populated
+      (2026-12-24 18:00 shot; vision gate plus a series-level dump
+      from events.jsonl: cold_store 1→2→3, process 1→2, WIP plateaus
+      rise/fall to 0, process ends at 1)
 
 ## P2 — motion interpolation + connector seams
 
