@@ -127,8 +127,9 @@ def log_static() -> None:
 
     centers, sizes, colors, labels = [], [], [], []
     for zone_id, (x, z, rgb) in ZONES.items():
-        centers.append((x, 0.85, z))
-        sizes.append((1.4, 1.4, 1.4))
+        # Low platforms (top at y=0.4) so the totes at y=0.5 always stay visible.
+        centers.append((x, 0.2, z))
+        sizes.append((1.0, 0.4, 1.0))
         colors.append(tuple(min(c + 60, 255) for c in rgb))
         labels.append(f"station_{zone_id}")
     rr.log(
@@ -187,7 +188,8 @@ def blueprint() -> rrb.Blueprint:
         rrb.Horizontal(
             rrb.Spatial3DView(origin="world", name="Floor"),
             rrb.Vertical(
-                rrb.Spatial2DView(origin="cam/C01/image", name="Camera C01"),
+                # origin = camera root, so image AND detection boxes share the view
+                rrb.Spatial2DView(origin="cam/C01", name="Camera C01"),
                 rrb.Horizontal(
                     rrb.TimeSeriesView(origin="erp/throughput", name="Throughput"),
                     rrb.TextDocumentView(origin="erp/orders", name="Orders"),
