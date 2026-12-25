@@ -24,17 +24,17 @@
 | **B1 — First scene** | 3 totes walk the toy factory flow (receiving → cold_store → process → pack → ship). Python emits snapshot/event JSON per tick; browser renders zones (ground pads + labels) + moving totes on a shared clock. | Totes visibly move between zones; zone labels render; console clean — Mike's eyes | ✅ 2026-12-25 — headless-verified; visual pass = Mike |
 | **B2 — Record & replay** | Canonical append-only JSONL log (Python writes; `run/` gitignored). Frontend loads the log, derives per-tote positions, interpolates (dwell + travel — motion.py semantics), scrub bar drives one client clock. | Scrub back and forth: motion identical every time; position function is pure (exported, assertable headless if cheap) | ✅ 2026-12-25 — 13/13 headless tests incl. Python-oracle parity; visual pass = Mike |
 | **B3 — Panels** | Order table + throughput scalars + cold-store °C line on the *same* timeline (GUI AdvancedDynamicTexture or DOM overlay — decided in B0, reason noted). | Scrub moves scene + all panels in sync; values match the log | ✅ 2026-12-25 — 18/18 headless tests; sync is structural; visual pass = Mike |
-| **B4 — Fit verdict** | Write the evaluation (README + verification log): what was easy, what hurt — bundle size, dev speed, data-contract ergonomics, timeline/scrub story, panel story, recording story — vs the Rerun viewer experience (milestone-1-app M4). One paragraph on the live-push question (polling spike only, no implementation). Recommendation: lift into milestone-2-app, adapt, or drop. | Verdict committed; milestone-2-app MISSION re-scoped first if the recommendation changes the plan | ⬜ |
+| **B4 — Fit verdict** | Write the evaluation (README + verification log): what was easy, what hurt — bundle size, dev speed, data-contract ergonomics, timeline/scrub story, panel story, recording story — vs the Rerun viewer experience (milestone-1-app M4). One paragraph on the live-push question (polling spike only, no implementation). Recommendation: lift into milestone-2-app, adapt, or drop. | Verdict committed; milestone-2-app MISSION re-scoped first if the recommendation changes the plan | ✅ 2026-12-25 — verdict: LIFT; no re-scope needed |
 
 B1–B3 are one small app grown stepwise (or one script with flags) — throwaway-simple. The point is confidence in the loop and the data contract, not features.
 
 ## Success criteria
 
-- [ ] `uv run babylonjs-hello-world` opens the browser with totes walking the flow (B1) — exit 0 + scene renders; visual pass = Mike
-- [ ] Replay is deterministic: same log → same positions at any scrub time (B2) — scrub twice and compare; headless position-function test if cheap
-- [ ] Scene + panels scrub in sync on one timeline (B3)
-- [ ] B4 verdict written and committed (README + verification log) — includes the lift/adapt/drop recommendation for milestone-2-app
-- [ ] README filled in: what this leg proves, how to run B0–B4, verified API facts (mirror rerun-hello-world's README shape)
+- [x] `uv run babylonjs-hello-world` opens the browser with totes walking the flow (B1) — exit 0 + scene renders; visual pass = Mike
+- [x] Replay is deterministic: same log → same positions at any scrub time (B2) — scrub twice and compare; headless position-function test if cheap
+- [x] Scene + panels scrub in sync on one timeline (B3)
+- [x] B4 verdict written and committed (README + verification log) — includes the lift/adapt/drop recommendation for milestone-2-app
+- [x] README filled in: what this leg proves, how to run B0–B4, verified API facts (mirror rerun-hello-world's README shape)
 
 ## Out of scope
 
@@ -91,3 +91,13 @@ Cameras/detection, ERP bridge, 3D factory models (Blender), live WebSocket/SSE i
 - **Refresh throttling**: panels rebuild at 0.1-min granularity, scene stays per-frame. The table DOM rebuild is the expensive part; 10 Hz is more than enough and keeps the render loop cheap.
 - **`minuteOf` reuses `parseAtMs`** instead of re-inventing timestamp parsing — one discipline, tested once (B2), applied everywhere.
 - **Deferred to Mike**: panel legibility, sparkline shape, table density. Logic is test-proven; layout taste is not.
+
+**B4 — Fit verdict ✅ done 2026-12-25.** Full verdict in `README.md` ("B4 — Fit verdict"); the short version:
+
+- **Recommendation: LIFT** into milestone-2-app — keep the shape (Vite+TS in `web/`, canonical JSONL + `layout.json`, pure derivations, DOM-overlay panels, one clock), adapt the details (milestone-2's kind-change entity lineage, compressed travel clock, WIP targets). The milestone-2 MISSION's N1–N4 plan already assumes this shape, so **no re-scope needed** — the gate condition ("re-scope first if the recommendation changes the plan") is not triggered.
+- **Easy**: data-contract ergonomics (log shape identical to milestone-1-app's → port is nearly free), scrub-safety by construction (pure `positionAt`, oracle parity to 1e-9 over 241×3 samples), test speed (18 tests / ~90 ms / no framework), determinism (byte-identical logs; recording *is* the log).
+- **Hurt**: 293 kB gzip of engine for what is mostly a 2D plan view (the v9 skill says so itself — honest datapoint); we build the chrome Rerun gives free (scrubber, panels); manual import discipline (deep `.js` paths, side-effect imports — missing one = runtime, not compile error).
+- **vs Rerun (M4)**: Rerun won time-to-first-pixel and a professional scrubber/plotting for free; it lost opacity (binary `.rrd`, entity-model framing, Python-only path), styling control, testability. For a browser-facing twin, Babylon scales.
+- **Live push**: polling spike only, as scoped — 500 ms whole-file re-reads are trivial at this scale and at milestone-2 scale; SSE is a client-side-only change when (not if) a requirement appears. One paragraph in the README, no implementation, per the MISSION.
+- **Bundle numbers recorded for milestone-2's N2**: entry 1,215 kB / 293 kB gzip, ~35 lazy chunks, 1.7 MB dist, 280 ms build; texture-loader chunks are trim candidates if milestone-2 stays 2D.
+- **Hello-world is done.** All five steps committed (B0 `a4ca1f5`, B1 `e97d48c`, B2 `d0348dc`, B3 `f778932`, B4 this commit). Remaining open items are Mike's visual passes (B1 scene, B2 scrub feel, B3 panels) — logic is test-proven throughout; pixels are not.
