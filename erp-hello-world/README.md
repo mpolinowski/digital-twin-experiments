@@ -26,7 +26,7 @@ uv run erp-adapter    # 2. normalize -> canonical log (run/events.jsonl)
 uv run erp-hello-world          # 3. replay into the Rerun viewer
 uv run erp-hello-world --save run/erp.rrd   # …or record only
 
-uv run pytest         # 42 tests
+uv run pytest         # 44 tests
 
 # P2.5 — alternate source + fast start
 uv run erp-fake --target sqlite   # populate run/erp.db (SQLite stand-in)
@@ -41,15 +41,33 @@ file drops, rowid for SQLite; a kind mismatch refuses with the `--fresh`
 hint, and legacy `{"offset"}` cursors migrate). Replaced the export
 file? `uv run erp-adapter --fresh`.
 
-![ERP Hello World](./assets/erp-hello-world_01.jpg)
+![P1 gate — Floor tab: orders, alerts and the zone floor on the shift timeline](./assets/erp-hello-world_01.jpg)
 
-![ERP Hello World](./assets/erp-hello-world_02.jpg)
+P1 gate — Floor tab. A simulated ERP export drop arrives as the canonical event log and gets replayed: orders and alerts tables beside the Blender floor with its five zone-colored stations, all on the shared `shift` timeline. This is the twin's core stance — a read-only projection of the factory, never a control plane.
+
+![P1 gate — ERP tab: per-zone throughput and WIP time series](./assets/erp-hello-world_02.jpg)
+
+P1 gate — ERP tab. Per-zone throughput and WIP time series — the twin's analytics layer. Every line on these plots comes from the canonical event log alone; the viewer adds no numbers of its own.
 
 ![P2 gate — three totes mid-seam at 09:12:15](./assets/erp-hello-world_03.jpg)
 
+P2 gate — three totes caught mid-seam at 09:12:15, moving between zone anchors along straight-line connector seams over the real Blender floor. Motion is derived from events only: dwell at anchors, straight-line transit between them, no fabricated paths.
+
 ![P2 gate — ERP panels still populated after the motion change](./assets/erp-hello-world_04.jpg)
 
+P2 gate — the ERP panels (orders, alerts, throughput, WIP) still populated after the motion change. The 3D motion layer and the analytics layer are two independent projections of the same canonical log — breaking one does not take down the other.
+
 ![P2.5 gate — snapshot-started viewer at 11:20](./assets/erp-hello-world_05.jpg)
+
+P2.5 gate — the viewer started with `--from-snapshot` at 11:20: current state (orders, alerts, tote positions) restored instantly, replaying only the tail of new events. The fast-start path any real deployment needs — you should not have to replay hours of history to see "now".
+
+![P3 evidence — Floor tab mid-shift at 10:27: 2×2 blueprint tree and flow/WIP streams arrived](./assets/erp-hello-world_06.jpg)
+
+P3 evidence — Floor tab at 10:27, mid-shift. The sidebar shows the named 2×2 blueprint tree and the `erp/flow` + `erp/wip_bars` streams arriving in the viewer: the P3 data contract landed. Taken on the Floor tab, so the ERP-tab rendering still needed proof — that is the next shot.
+
+![P3 gate — ERP tab at 11:20: WIP bars (process=1) and the Flow topology in 3D](./assets/erp-hello-world_07.jpg)
+
+P3 gate — ERP tab at 11:20. The 2×2 layout: throughput + WIP time series on top; current-state WIP bars and the Flow panel below. Bars show process = 1 (TOTE-00419 parked at the mixer, every other zone 0) — values come only from `state.wip()`, no fabricated counts. Flow renders the factory topology as five labeled zone nodes at their floor-plan positions joined by the four directed seams — a static 3D projection that survives Rerun 0.47's named-timeline GraphView collapse. This shot closes P3.
 
 ## The loop
 
@@ -103,7 +121,10 @@ could run backwards).
   current-state WIP bars and a static factory-flow graph below —
   bar values only from `state.wip()` (bar order is the identity;
   0.47 BarChart has no per-bar labels), graph nodes + edges in one
-  `rr.log` call, `static=True` (topology is structure, not data)
+  `rr.log` call, `static=True` (topology is structure, not data) —
+  rendered through a static 3D projection (`erp/flow_3d` →
+  `Spatial3DView`) because 0.47's GraphView collapses recorded
+  positions under any named timeline (probes + fix: MISSION)
 
 ## Out of scope (later steps)
 

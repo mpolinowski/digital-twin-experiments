@@ -268,11 +268,16 @@ force-layout params — only tune them if the fixed positions drift).
 - [x] **Live proof**: full re-record + `rerun rrd verify` clean;
       `[view]` summary UNCHANGED (P3 adds views, not state);
       snapshot-start summary == full replay summary
-- [ ] Mike's visual gate: ERP tab 2×2 renders — Flow shows the 5
+- [x] Mike's visual gate: ERP tab 2×2 renders — Flow shows the 5
       labeled zone nodes at floor-plan positions joined by the 4
       directed seams; at 11:20 the bars show process = 1 (TOTE-00419
       parked), every other zone 0. Screenshot to `assets/` (Mike's
-      workflow — his files are never regenerated or renamed by me)
+      workflow — his files are never regenerated or renamed by me).
+      **Closed 2026-12-25**: `assets/erp-hello-world_07.jpg` (Mike's
+      corrected version) — all 5 nodes labeled + the 4 seams in the
+      3D Flow panel, bars `[0, 0, 1, 0, 0]` at 11:20; `_06.jpg`
+      (Floor tab: 2×2 blueprint tree + `erp/flow`/`erp/wip_bars`
+      arrival) committed alongside
 
 ### Verification (2026-12-24, code commit f7ee0dc)
 
@@ -309,8 +314,10 @@ force-layout params — only tune them if the fixed positions drift).
   pattern; new recipe 6b (BarChart); verification facts added (no
   per-bar labels, tuple-payload `AttributeError`, `$origin/**` includes
   the origin entity, `as_component_batches()` test-decoding technique).
-- **Pending**: Mike's visual gate (viewer relaunched with
-  `--from-snapshot` on the new blueprint).
+- **Closed 2026-12-25**: Mike's visual gate passed — `_07.jpg`
+  (corrected version) shows the 3D Flow panel rendering all 5
+  labeled zone nodes + the 4 seams, bars `[0, 0, 1, 0, 0]` at 11:20.
+  **P3 done** — all 8 criteria have evidence.
 
 ### P3 rendering fix (2026-12-25, Flow panel)
 
