@@ -121,25 +121,25 @@ refs in the demo — paths/hashes, not bytes), escalation link.
 
 ### M2 — Quality gates + exceptions
 
-- [ ] `quality.py`: deduction-from-10 scales; gate bands **≥7.0 pass /
+- [x] `quality.py`: deduction-from-10 scales; gate bands **≥7.0 pass /
       5.0–6.9 conditional (agent reviews, human may release) / <5.0 hard
       fail (reject + escalate, removed from further steps until cleared —
       automatic or human)**
-- [ ] Discolouration sub-scale 0–3: 0 none / 1 slight browning (trim +
+- [x] Discolouration sub-scale 0–3: 0 none / 1 slight browning (trim +
       re-inspect) / 2 moderate (reject unit) / 3 severe (reject + quarantine
       lot + telemetry correlation check)
-- [ ] Incoming pineapple: size uniformity 0–2, colour/maturity 0–2, damage
+- [x] Incoming pineapple: size uniformity 0–2, colour/maturity 0–2, damage
       0–2, defects 0–2, discolouration 0–2
-- [ ] Cut: binary 1/0 + reason codes (damaged_flesh, interior_discolouration,
+- [x] Cut: binary 1/0 + reason codes (damaged_flesh, interior_discolouration,
       wrong_shape) — binary gate, granular investigation
-- [ ] Can/label: seal 0–3, label 0–2, dents 0–2, fill 0–1, contents 0–2;
+- [x] Can/label: seal 0–3, label 0–2, dents 0–2, fill 0–1, contents 0–2;
       same bands
-- [ ] Packed box: weight window binary (target ±3%), label match binary,
+- [x] Packed box: weight window binary (target ±3%), label match binary,
       exterior defects 0–2 → pass = window ∧ match ∧ defects ≤ 1; pre-load
       re-check (step 11) same bands
-- [ ] Invoice OCR: per-field confidence; ≥0.85 + three-way match → auto-
+- [x] Invoice OCR: per-field confidence; ≥0.85 + three-way match → auto-
       verify, else exception queue (confidence-gate pattern)
-- [ ] **Emergency storage** (Mike's design, 2026-12-25): gate catches a miss
+- [x] **Emergency storage** (Mike's design, 2026-12-25): gate catches a miss
       → problematic item sorted out (escalation + disposal pending) →
       certified spare **automatically drawn from the emergency store** (line
       keeps running, no human wait; spare carries the order lineage,
@@ -148,16 +148,19 @@ refs in the demo — paths/hashes, not bytes), escalation link.
       detection (pool restored, finding flagged `false_positive` — detector
       tuning signal). Pool below threshold → reorder PO to farm (slow path,
       ties to step 3). Pool identity tested at cycle end:
-      qty = stock − garbage + returns + reorders.
-- [ ] Shortfall loop: pool empty or below threshold → escalation → human
-      decision (reorder / partial-ship / substitute / write-off) recorded as
+      qty = stock − draws + returns + reorders (garbage disposes of the
+      caught LINE item; the pool already paid out at draw time — see
+      verification log).
+- [x] Shortfall loop: pool empty or below threshold → escalation → human
+      decision (substitute / reorder wired end-to-end; partial-ship /
+      write-off are decision vocabulary, see verification log) recorded as
       event
-- [ ] Disposals: every rejection writes a disposal record (reason,
+- [x] Disposals: every rejection writes a disposal record (reason,
       disposition) — rejected units never vanish from traceability
-- [ ] Seeded CV/OCR simulation + scenario factory: `--inject
+- [x] Seeded CV/OCR simulation + scenario factory: `--inject
       discolouration_lot` / `mislabel` / `weight_outlier` / `count_shortfall`
       / `cold_chain_excursion`
-- [ ] Tests: each injection trips its intended gate; conditional band routes
+- [x] Tests: each injection trips its intended gate; conditional band routes
       to human; clean run = 0 findings
 - Gate: test output + scenario run logs (no viewer shot yet)
 
@@ -258,3 +261,55 @@ self-certified without tool output)*
 - `run/plant.db` is a derived projection, rebuildable by replay (proven by
   test) — gitignored; the canonical `run/events.jsonl` is committed as
   evidence.
+
+### M2 — Quality gates + exceptions (2026-12-25)
+
+- pytest 34/34 green (`tests/test_m1.py` 12 + `tests/test_m2.py` 22): gate
+  band boundaries (pass inclusive at 7.0, conditional 5.0–6.9, fail <5.0);
+  discolouration ladder actions (trim_reinspect / reject_unit / quarantine
+  lot + telemetry correlation); binary cut gate with reason codes; can label
+  hard-fail override (mislabelled rejects at score 8.0); box gate (±3%
+  window inclusive, label match, exterior defects); OCR confidence gate
+  (≥0.85 pass, below → conditional → human); cold-chain window (2.0–6.0);
+  pool identity arithmetic; all five injections trip their intended gate
+  end-to-end; conditional band routes to human and releases; clean run = 0
+  findings, 0 escalations, pool untouched; every inspection score computed
+  (score_total = 10 − sum(deductions)) — no hardcoded scores; replay
+  determinism on an injected run (12 gate failures + 2 pool reorders,
+  row-for-row across 12 tables); same seed reproduces the same log
+  byte-for-byte.
+- Scenario run evidence — `run-m2/events.jsonl` (`--inject
+  discolouration_lot`, seed 42): 369 events; 12 quality hard-fails (every
+  unit of box_in 2, reasons=["discolouration_moderate"]); 12 certified
+  spares drawn (origin=emergency_draw, carrying the order + lot parent);
+  12 disposals (garbage); 14 escalations, all human-adjudicated (12 gate +
+  2 pool reorders at threshold); 2 open findings (pool reorders); pool
+  identity holds at cycle end (6 seeded − 12 drawn + 12 reordered = 6);
+  24 good cans shipped in 4 boxes; order closed, all count deltas 0.
+- `run/events.jsonl` regenerated with the M2 engine: 263 events (M1 was
+  264 — M1 emitted two box inspections per packed box, M2 emits one per
+  gate; +3 pool-seed events at shift start). Inspection scores are now
+  computed from the deduction model; M1's fixed passing score (recorded
+  9.2 against deductions summing to 7 — it contradicted its own model) is
+  gone. The M1 log entry above stays as history.
+- CLI: `milestone-1-app [--inject <scenario> | --scenario <name>]
+  [--seed N] [--run-dir DIR]`; refuses to run into a directory that already
+  contains a cycle (exit 1, no partial writes).
+- Deviations (deliberate):
+  - Pool identity implemented as **seeded − draws + returns + reorders**,
+    not the checklist's original "stock − garbage + returns + reorders".
+    Garbage adjudication disposes of the caught LINE item; the pool already
+    paid out at draw time, so a disposal is never a pool movement.
+    Documented in `schema.sql` + `quality.pool_identity`, asserted in
+    `tests/test_m2.py`.
+  - Pool reorders arrive in batches (`POOL_REORDER_BATCH` = 6);
+    `emergency_movements` carries an explicit `qty` per movement, so a
+    6-unit restock audits as qty=6 instead of one bare count.
+  - Shortfall loop: substitute (count gap) and reorder (pool threshold) are
+    wired end-to-end; partial-ship / write-off are decision vocabulary to
+    be recorded when exercised — none of the five injections needs them.
+  - Cold-chain excursion escalates (high severity) + reports a finding but
+    does not halt the cycle; the escalation stays open for a human. The
+    shadow is read-only advisory, not a controller (Kritzinger 1–3).
+- `run-m2/*.db` is a derived projection (gitignored); the canonical logs
+  (`run/events.jsonl`, `run-m2/events.jsonl`) are committed as evidence.

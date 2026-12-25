@@ -4,3 +4,4 @@ __pycache__/
 # Derived SQL projection — rebuildable by replaying run/events.jsonl (the
 # canonical log). Committed evidence is the log, not the binary database.
 run/*.db
+run-m2/*.db

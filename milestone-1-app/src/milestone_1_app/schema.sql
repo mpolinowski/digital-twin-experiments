@@ -126,9 +126,12 @@ CREATE TABLE IF NOT EXISTS telemetry (
 );
 
 -- Pre-certified spare pool (M2). `emergency_stock` holds the current quantity
--- per stage; `emergency_movements` is the audit trail of every draw, return,
--- reorder and garbage confirmation. Pool identity must hold at all times:
---   qty = seeded_stock - garbage_confirm + return + reorder_in
+-- per stage; `emergency_movements` is the audit trail of every draw, return
+-- and reorder. Pool identity must hold at all times:
+--   qty = seeded_stock - draw + return + reorder_in
+-- A garbage adjudication disposes of a caught LINE item — it is never a pool
+-- movement, so it deliberately does not appear in this identity (the pool
+-- already paid out at draw time). See quality.pool_identity.
 CREATE TABLE IF NOT EXISTS emergency_stock (
     stage        TEXT PRIMARY KEY,          -- pineapple | can | box
     qty          INTEGER NOT NULL DEFAULT 0,
@@ -139,7 +142,8 @@ CREATE TABLE IF NOT EXISTS emergency_stock (
 CREATE TABLE IF NOT EXISTS emergency_movements (
     movement_id TEXT PRIMARY KEY,
     stage       TEXT NOT NULL,
-    kind        TEXT NOT NULL,              -- draw | return | reorder_in | garbage_confirm
+    kind        TEXT NOT NULL,              -- draw | return | reorder_in
+    qty         INTEGER NOT NULL DEFAULT 1, -- ledger amount for this movement
     order_id    TEXT,
     entity_id   TEXT,
     moved_at    TEXT NOT NULL,

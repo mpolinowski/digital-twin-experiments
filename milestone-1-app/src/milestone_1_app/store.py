@@ -229,6 +229,128 @@ def _cycle_closed(conn, p, event_id):
                  (p["order_id"],))
 
 
+# --- M2 exception projectors ------------------------------------------------
+# Escalations, disposals, entity lifecycle, and the emergency-storage pool.
+# The pool is a quantity ledger: draw -1, return +1, reorder_in +1. Garbage is
+# a disposal of a caught LINE item, never a pool movement (see quality.pool_identity).
+
+def _escalation_opened(conn, p, event_id):
+    conn.execute(
+        "INSERT INTO escalations (escalation_id, entity_id, step, severity,"
+        " opened_at, status, event_id) VALUES (?, ?, ?, ?, ?, 'open', ?)",
+        (p["escalation_id"], p.get("entity_id"), p.get("step"),
+         p["severity"], p["opened_at"], event_id),
+    )
+
+
+def _escalation_resolved(conn, p, event_id):
+    conn.execute(
+        "UPDATE escalations SET status = 'resolved', resolution = ?,"
+        " resolved_by = ?, resolved_at = ? WHERE escalation_id = ?",
+        (p["resolution"], p.get("resolved_by"), p["resolved_at"],
+         p["escalation_id"]),
+    )
+
+
+def _disposal_recorded(conn, p, event_id):
+    conn.execute(
+        "INSERT INTO disposals (disposal_id, entity_id, reason, disposition,"
+        " recorded_at, event_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (p["disposal_id"], p["entity_id"], p["reason"], p["disposition"],
+         p["recorded_at"], event_id),
+    )
+
+
+def _entity_rejected(conn, p, event_id):
+    conn.execute("UPDATE entities SET status = 'rejected' WHERE entity_id = ?",
+                 (p["entity_id"],))
+
+
+def _entity_disposed(conn, p, event_id):
+    conn.execute("UPDATE entities SET status = 'disposed' WHERE entity_id = ?",
+                 (p["entity_id"],))
+
+
+def _entity_reinstated(conn, p, event_id):
+    # False detection: a human adjudication showed the gate was wrong, so the
+    # rejected unit goes back on the line. The failed inspection stays in the
+    # log as history; only the lifecycle status flips.
+    conn.execute("UPDATE entities SET status = 'in_progress' WHERE entity_id = ?",
+                 (p["entity_id"],))
+
+
+def _emergency_stock_set(conn, p, event_id):
+    conn.execute(
+        "INSERT INTO emergency_stock (stage, qty, certified_at, event_id)"
+        " VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(stage) DO UPDATE SET qty = excluded.qty,"
+        " certified_at = excluded.certified_at, event_id = excluded.event_id",
+        (p["stage"], p["qty"], p.get("certified_at"), event_id),
+    )
+
+
+def _emergency_draw(conn, p, event_id):
+    # Draw decrements the pool and records the spare that keeps the line running.
+    conn.execute(
+        "UPDATE emergency_stock SET qty = qty - ?, event_id = ? WHERE stage = ?",
+        (p.get("qty", 1), event_id, p["stage"]),
+    )
+    conn.execute(
+        "INSERT INTO emergency_movements (movement_id, stage, kind, qty, order_id,"
+        " entity_id, moved_at, event_id)"
+        " VALUES (?, ?, 'draw', ?, ?, ?, ?, ?)",
+        (p["movement_id"], p["stage"], p.get("qty", 1), p.get("order_id"),
+         p.get("entity_id"), p["moved_at"], event_id),
+    )
+
+
+def _emergency_return(conn, p, event_id):
+    # False detection: the spare goes back to the pool; the original unit is
+    # separately reinstated by entity_reinstated (its failed inspection stays
+    # in the log as history, and the finding is flagged false_positive).
+    conn.execute(
+        "UPDATE emergency_stock SET qty = qty + ?, event_id = ? WHERE stage = ?",
+        (p.get("qty", 1), event_id, p["stage"]),
+    )
+    conn.execute(
+        "INSERT INTO emergency_movements (movement_id, stage, kind, qty, order_id,"
+        " entity_id, moved_at, event_id)"
+        " VALUES (?, ?, 'return', ?, ?, ?, ?, ?)",
+        (p["movement_id"], p["stage"], p.get("qty", 1), p.get("order_id"),
+         p.get("entity_id"), p["moved_at"], event_id),
+    )
+    if p.get("entity_id"):
+        conn.execute(
+            "UPDATE entities SET status = 'returned_to_pool'"
+            " WHERE entity_id = ?", (p["entity_id"],))
+
+
+def _emergency_reorder_in(conn, p, event_id):
+    conn.execute(
+        "UPDATE emergency_stock SET qty = qty + ?, event_id = ? WHERE stage = ?",
+        (p.get("qty", 1), event_id, p["stage"]),
+    )
+    conn.execute(
+        "INSERT INTO emergency_movements (movement_id, stage, kind, qty, order_id,"
+        " entity_id, moved_at, event_id)"
+        " VALUES (?, ?, 'reorder_in', ?, ?, ?, ?, ?)",
+        (p["movement_id"], p["stage"], p.get("qty", 1), p.get("order_id"),
+         p.get("entity_id"), p["moved_at"], event_id),
+    )
+
+
+def _finding_reported(conn, p, event_id):
+    conn.execute(
+        "INSERT INTO findings (finding_id, source, sentence, evidence_json,"
+        " reported_at, status, event_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (p["finding_id"], p["source"], p["sentence"],
+         # sort_keys: the projection must be canonical — a replayed log
+         # carries the same dict in sorted order, and the rows have to match.
+         json.dumps(p.get("evidence", {}), sort_keys=True),
+         p["reported_at"], p.get("status", "open"), event_id),
+    )
+
+
 PROJECTORS = {
     "order_placed": _order_placed,
     "invoice_issued": _invoice_issued,
@@ -246,4 +368,16 @@ PROJECTORS = {
     "telemetry_read": _telemetry_read,
     "payment_settled": _payment_settled,
     "cycle_closed": _cycle_closed,
+    # M2 exception model
+    "escalation_opened": _escalation_opened,
+    "escalation_resolved": _escalation_resolved,
+    "disposal_recorded": _disposal_recorded,
+    "entity_rejected": _entity_rejected,
+    "entity_disposed": _entity_disposed,
+    "entity_reinstated": _entity_reinstated,
+    "emergency_stock_set": _emergency_stock_set,
+    "emergency_draw": _emergency_draw,
+    "emergency_return": _emergency_return,
+    "emergency_reorder_in": _emergency_reorder_in,
+    "finding_reported": _finding_reported,
 }
