@@ -1,0 +1,21 @@
+{
+  "name": "babylonjs-hello-world-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Babylon.js 2D toy-floor frontend for the digital-twin hello-world leg. The Python backend owns the data (canonical events.jsonl); this app renders and replays it.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@babylonjs/core": "9.40.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  }
+}

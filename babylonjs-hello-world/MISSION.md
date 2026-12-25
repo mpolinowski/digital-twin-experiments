@@ -1,0 +1,64 @@
+# MISSION — babylonjs-hello-world
+
+**Mission:** Prove the web loop — Python data → browser render (Babylon.js) → interactive timeline → deterministic replay — on this machine, using the same de-risking role rerun-hello-world played for the Rerun viewer, with the frontend replaced by a web-based one. The point is to judge whether Babylon.js fits as the production twin frontend *before* it gets lifted into milestone-2-app.
+
+**Parent project:** `creating-a-digital-twin` (Hermes skill). Sibling legs: `rerun-hello-world` (proven viewer loop — this MISSION's structural template), `erp-hello-world` (data-contract patterns), `milestone-1-app` (the twin itself, Rerun viewer). Babylon.js knowledge: skill `babylonjs-frontend` (distilled patterns + curated reference pack).
+
+**Twin vocabulary:** same DTS slots as rerun-hello-world — data pipeline (slot 4) + non-expert visualization (slot 6). The canonical event log stays the source of truth; the browser is a derived view over it. Kritzinger level: this leg is a **digital shadow** (replay only, no live data) — the live question (snapshot polling vs push) gets one paragraph in the B4 verdict, no implementation.
+
+## Ground-truth facts (verified 2026-12-25)
+
+1. Node **v26.14.0** + npm **11.21.3** available (mise) — Vite/TS route viable; CDN single-file fallback also works. Neither needs installing.
+2. Scaffold exists: `pyproject.toml` declares `babylonjs-hello-world = "babylonjs_hello_world:main"` (uv_build, src layout, Python ≥ 3.14, deps empty). `src/babylonjs_hello_world/` is empty — B0 fills it in.
+3. `rerun-hello-world/MISSION.md` is the structural template (H0–H3, all ✅): mirror its step-table + success-criteria shape; replace Rerun with Babylon. Its README shape is the README template too.
+4. `milestone-1-app/src/milestone_1_app/motion.py` is the interpolation reference: dwell + straight-line travel, `TRAVEL_MIN`, `parse_ts` → naive UTC. Port the *semantics* to TS, not the code.
+5. Babylon.js 8 skill pack: skill `babylonjs-frontend` — `references/` holds core-concepts, meshes, materials, gui, animation-loading, performance, procedural-parametric-modeling, doc-urls, plus `twin-data-patterns.md` (data contracts, replay/polling shapes, 2D camera, thin instances).
+6. Event-log shape (from milestone-1-app `run/events.jsonl`): one JSON object per line — `at` (naive UTC ISO), `event_id` (EV-NNNNNN), `type`, `payload`. Clean + anomaly shift = 266 events. The web frontend consumes this shape or a toy subset of it (B1 uses 3 totes — same fictional flow as rerun-hello-world: receiving → cold_store → process → pack → ship).
+7. Visual gate on this machine = Mike's eyes / screenshots (the agent harness has no GUI browser). Same rule as every leg: screenshots → `assets/`, never regenerated/renamed.
+
+## Hello-world plan
+
+| Step | What | Verify by | Status |
+|---|---|---|---|
+| **B0 — Env** | Pick the frontend shape (recommendation: Vite + TS in `web/`; fallback: CDN single HTML — decide and note why). Install `@babylonjs/core` (+ `@babylonjs/gui` if panels go that route). Python side stays stdlib (serves `web/` + emits data from the uv entry point). | Spinning Babylon scene renders in the browser; `npm run build` (if Vite) clean; console empty | ✅ 2026-12-25 — build clean; visual pass = Mike |
+| **B1 — First scene** | 3 totes walk the toy factory flow (receiving → cold_store → process → pack → ship). Python emits snapshot/event JSON per tick; browser renders zones (ground pads + labels) + moving totes on a shared clock. | Totes visibly move between zones; zone labels render; console clean — Mike's eyes | ⬜ |
+| **B2 — Record & replay** | Canonical append-only JSONL log (Python writes; `run/` gitignored). Frontend loads the log, derives per-tote positions, interpolates (dwell + travel — motion.py semantics), scrub bar drives one client clock. | Scrub back and forth: motion identical every time; position function is pure (exported, assertable headless if cheap) | ⬜ |
+| **B3 — Panels** | Order table + throughput scalars + cold-store °C line on the *same* timeline (GUI AdvancedDynamicTexture or DOM overlay — decided in B0, reason noted). | Scrub moves scene + all panels in sync; values match the log | ⬜ |
+| **B4 — Fit verdict** | Write the evaluation (README + verification log): what was easy, what hurt — bundle size, dev speed, data-contract ergonomics, timeline/scrub story, panel story, recording story — vs the Rerun viewer experience (milestone-1-app M4). One paragraph on the live-push question (polling spike only, no implementation). Recommendation: lift into milestone-2-app, adapt, or drop. | Verdict committed; milestone-2-app MISSION re-scoped first if the recommendation changes the plan | ⬜ |
+
+B1–B3 are one small app grown stepwise (or one script with flags) — throwaway-simple. The point is confidence in the loop and the data contract, not features.
+
+## Success criteria
+
+- [ ] `uv run babylonjs-hello-world` opens the browser with totes walking the flow (B1) — exit 0 + scene renders; visual pass = Mike
+- [ ] Replay is deterministic: same log → same positions at any scrub time (B2) — scrub twice and compare; headless position-function test if cheap
+- [ ] Scene + panels scrub in sync on one timeline (B3)
+- [ ] B4 verdict written and committed (README + verification log) — includes the lift/adapt/drop recommendation for milestone-2-app
+- [ ] README filled in: what this leg proves, how to run B0–B4, verified API facts (mirror rerun-hello-world's README shape)
+
+## Out of scope
+
+Cameras/detection, ERP bridge, 3D factory models (Blender), live WebSocket/SSE implementation (one paragraph in B4 only), multi-shift, auth, touch/mobile. If a step starts needing them, it has grown past its mission — stop and re-scope.
+
+## Conventions (carried from the other legs)
+
+- Canonical log stays the source of truth; snapshots/views are derived and rebuildable.
+- `run/` gitignored (artifacts, not source); `web/node_modules` + `web/dist` gitignored; lockfiles committed.
+- Dependencies pinned when added; Python core stays stdlib (the web app is the only new runtime).
+- Entity/zone naming follows milestone-1-app (`receiving`, `cold_store`, `cut`, `canning`, `pack`, `load`, `ship`) so the B4 verdict compares like with like.
+- Mike's screenshots → `assets/`, never regenerated/renamed.
+- Skill `babylonjs-frontend` governs all Babylon work (setup shapes, 2D/3D recipes, data patterns, gotchas).
+
+## Verification log
+
+**B0 — Env ✅ done 2026-12-25.** Decisions (the why, per the step):
+
+- **Frontend shape: Vite + TS in `web/`** — not the CDN single-HTML fallback. The skill pack recommends Vite+TS for the production twin frontend, and milestone-2-app lifts this shape, so this leg must prove the shape that gets lifted, not a throwaway spike. The v9 skill in `~/Downloads/Babylon.js_Skills/skills-main/skills/babylonjs/` settles it independently: "CDN scripts are not for production — bundle or self-host for a live site." Node v26.14.0 + npm 11.21.3 (mise) verified present; nothing installed system-wide.
+- **Panels: DOM overlay, not Babylon GUI** (`AdvancedDynamicTexture`). B3's panels are tables, scalars and a °C line — regular HTML/CSS is faster to build, accessible, and testable; the v9 skill's own guideline says "for forms and long text use regular HTML over the canvas." Consequence: **no `@babylonjs/gui` dependency at all** — bundle stays lean; that trade is a B4 verdict input.
+- **In-scene labels: `CreateGround`/plane + `DynamicTexture`** (skill's floor-label option) — zero extra deps, text lies flat on the plan like an architectural drawing. GUI TextBlocks remain the fallback if labels ever need screen-space tracking.
+- **Camera: the skill's locked top-down 2D recipe** (ArcRotateCamera, `alpha=-π/2`, `beta≈0.01`, tilt locked, pan+zoom only) — proves exactly what milestone-2 N2 needs instead of a generic 3D spike.
+- **Version reality check:** the hermes skill pack is Babylon.js **8**-era (May 2026); npm serves **9.x**. Installed `@babylonjs/core@9.40.0` (+ `vite@8.4.6`, `typescript@7.1.2`, `@types/node@26.6.12`, all pinned exact; lockfile committed). The 8-era recipes still hold, with one correction from the v9 skill: **deep-path imports carry the `.js` extension** (`@babylonjs/core/Engines/engine.js`) — root imports pull the whole engine into the entry chunk. Used the `.js` form throughout.
+- **Build:** `npm run build` (tsc --noEmit + vite) clean in ~250 ms; entry chunk 1,146 kB / 274 kB gzip with the engine code-split into builder chunks (B4 bundle datapoint). Spinning-box scene = toolchain proof only, replaced in B1.
+- **Python side:** stdlib only, entry point runs (`uv run babylonjs-hello-world` → exit 0). Real CLI (emit + serve) lands in B1. `run/`, `web/node_modules`, `web/dist` gitignored from day one.
+- **Headless test plan (B2):** position/panel derivations live in pure TS modules with no Babylon imports → `node --test` runs them under Node 26's native type-stripping. No test framework dependency.
+- **Source pack checked** (`~/Downloads/Babylon.js_Skills`): `Babylonjs-Skill-main` = the pack's source (full 11-gotchas list read; #5 TransformNode-for-grouping, #8 thin-instance limits noted for milestone-2's ~80 tokens); `map-editor-tool` = the grid-JSON prior art the MISSION cites (tiles + waypoint schedules — milestone-2's `layout.json` takes the project-specific contract from `twin-data-patterns.md`, which is `zones.py`-aligned); `skills-main`/`agent-skills-main` = generic web-dev collections, only the babylonjs v9 skill relevant.
