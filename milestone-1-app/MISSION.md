@@ -208,25 +208,30 @@ refs in the demo — paths/hashes, not bytes), escalation link.
 - [x] Replay from events.jsonl reproduces the full cycle; `rrd verify` clean
 - [x] End-to-end demo: clean cycle + injected anomaly caught end-to-end,
       both recorded, both verifiable in the viewer
-- [ ] Mike's evidence screenshots to `assets/` (his files — never
-      regenerated/renamed); vision-verified against gate criteria before close
+- [x] Mike's evidence screenshots to `assets/` (his files — never
+      regenerated/renamed); vision-verified against gate criteria before
+      close — verified 2026-12-25, see the M4 verification-log entry
 - [x] README keyword-packed, points at MISSION goals; verification log filled
 - Gate: Mike's screenshots (Floor + ERP + findings/quality tabs)
 
 ## Success criteria (whole app)
 
-- [ ] One order flows through all 12 steps with full lineage + count
+- [x] One order flows through all 12 steps with full lineage + count
       reconciliation, cycle closed (M1)
-- [ ] Every quality/OCR/weight gate works, escalates, records disposals, and
+- [x] Every quality/OCR/weight gate works, escalates, records disposals, and
       the emergency-storage flow closes the loop: auto-replacement keeps the
       line running, the human gate sorts garbage vs false detection, pool
       identity holds (M2)
 - [x] Watchdog catches cross-step irregularities that per-step gates miss;
       MCP toolset investigates with evidence; human approves every resolution
       (M3)
-- [ ] Live Rerun view replays the whole thing; evidence committed (M4)
-- [ ] pytest green at every phase; stdlib only; read-only invariant never
+- [x] Live Rerun view replays the whole thing; evidence committed (M4)
+- [x] pytest green at every phase; stdlib only; read-only invariant never
       broken in any test
+
+(The M1/M2 rows above were left unticked since their own closes by oversight —
+their evidence (tests, canonical logs, scenario runs) was committed long ago;
+all rows ticked at the M4 close.)
 
 ## Out of scope (later seams)
 
@@ -422,6 +427,40 @@ self-certified without tool output)*
   - `.rrd` files gitignored (same decision as `plant.db`: derived
     artifacts, rebuildable via `m1-viewer --save`); Mike's screenshots
     are the committed visual evidence.
-- Gate status: awaiting Mike's screenshots (Floor + ERP + findings /
-  quality tabs) → `assets/`; vision-verified against the gate criteria
-  before close.
+- Gate verification (2026-12-25 — Mike's screenshots, vision-checked
+  against the gate criteria before close; committed as-is, never
+  regenerated/renamed):
+  - `assets/digital-twin-milestone1_01.jpg` (Floor tab): all seven zone
+    plates labeled; entity dots present exactly in the four end-state
+    zones (dock, cut, pack, ship) and absent in cold_store / canning /
+    load — consistent with the `[2, 24, 0, 24, 0, 4]` WIP end state
+    (dots sharing an anchor overlap into a few pixels; numeric evidence
+    is the bars + tests, same camouflage rule as the erp leg). Orders
+    panel: ORD-2026-0001 closed. FND-W-001 RESOLVED with its evidence
+    refs — the log-beats-sidecar merge on screen. ESC-W-001 high /
+    CAN-003 / timing_plausibility. Stream tree: every `erp/` stream with
+    data ticks.
+  - `assets/digital-twin-milestone1_02.jpg` (ERP tab): WIP bars at the
+    end-state heights; quality gates "pass 80 · conditional 0 · fail 0 ·
+    total 80 — all inspections passed"; telemetry + throughput charts
+    render with titles and axes.
+  - Known deviation (viewer, not data): the two line charts are empty at
+    the captured cursor (11:27:24). Root cause: the pinning kwarg
+    `TimeSeriesView(time_ranges=VisibleTimeRange(...))` is silently
+    ignored by rerun-sdk 0.47 — the installed `View.__init__` has no such
+    parameter — so both charts fall back to the ~1-minute window around
+    the cursor. Data arrival is proven independently: stream-tree ticks in
+    both shots, 64/64 tests assert exact telemetry/throughput values, and
+    the WIP bars render. The erp-hello-world leg carries the identical
+    latent no-op (its comment claims the fix; its `_08` screenshot is the
+    Floor tab, so its charts were never visually verified either). Fix
+    path for later: per the `View` docstring, pass `VisibleTimeRange`
+    via `overrides={entity_path: ...}` (logged as `VisibleTimeRanges` to
+    the view's base visualizer path) — needs empirical testing (per-entity
+    paths, no glob support, auto-visualizer caveat). Tracked as follow-up;
+    not gate-blocking — the gate asks for the tabs, and all three
+    subjects are on screen.
+  - Whole-app success criteria: all rows ticked at this close (M1/M2 rows
+    had been left unticked by oversight — their evidence was committed
+    with their own milestones).
+- Gate status: CLOSED — evidence committed.

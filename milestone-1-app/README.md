@@ -1,6 +1,6 @@
 # milestone-1-app — pineapple factory digital twin (event-sourced)
 
-**Status: M1–M4 code complete · M4 gate: Mike's screenshots.**
+**Status: M1–M4 complete — all gates passed; evidence committed (code + Mike's screenshots).**
 
 One order flows through a pineapple factory — receiving, cold store, cut,
 canning, packing, loading — with full lineage, count reconciliation, quality
