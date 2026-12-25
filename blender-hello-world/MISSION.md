@@ -66,7 +66,7 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin \
 - [x] `build_scene.py` runs headless, saves `twin.blend` + `mesh.npz`
 - [x] `mesh.npz` matches the bridge contract
 - [x] viewer logs `world/mesh` and the recording verifies
-- [ ] Mike's screenshot: mesh renders in the viewer (colored, shaded)
+- [x] Mike's screenshot: mesh renders in the viewer (colored, shaded) — `assets/blender-hello-world.jpg`
 
 ## Out of scope (later steps)
 

@@ -16,6 +16,8 @@ canonical JSONL + entity map is the project's **data contract** — the
 de facto interop standard (no universal DT standard exists; OPC UA/MQTT
 come at instrumentation) [02].
 
+![digital-twin-experiments architecture — fake ERP to canonical event log to Rerun twin, with a derived read-only AI layer](./assets/digital-twin-experiments_architecture.png)
+
 ## Quick start
 
 ```bash

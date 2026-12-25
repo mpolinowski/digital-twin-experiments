@@ -24,9 +24,7 @@
 
 ## Architecture
 
-![digital-twin-experiments architecture — fake ERP to canonical event log to Rerun twin, with a derived read-only AI layer](./digital-twin-experiments_architecture.png)
-
-How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes raw lines into the **canonical event log** — the single source of truth the twin never mutates. Replay projects that log into state + event-derived motion, and the Rerun viewer renders the Floor (spatial 3D) and ERP (charts, orders, alerts) tabs on one shift timeline. The AI layer sits beside the log, **derived and read-only**: hybrid anomaly detectors, grounded ask, and ADVISORY recommendations — a human approves, nothing executes. The data factory (seeded scenarios + the Blender scene) pushes known-bad data through the same pipeline to prove the detectors catch it. Every chip in the chart is a real file or CLI in this repo; editable source lives in `~/Documents/diagram-sources/dtx_architecture.html`.
+How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes raw lines into the **canonical event log** — the single source of truth the twin never mutates. Replay projects that log into state + event-derived motion, and the Rerun viewer renders the Floor (spatial 3D) and ERP (charts, orders, alerts) tabs on one shift timeline. The AI layer sits beside the log, **derived and read-only**: hybrid anomaly detectors, grounded ask, and ADVISORY recommendations — a human approves, nothing executes. The data factory (seeded scenarios + the Blender scene) pushes known-bad data through the same pipeline to prove the detectors catch it. The architecture chart lives in the [erp-hello-world README](erp-hello-world/README.md) — every chip in it is a real file or CLI in this repo. The milestone graph lands here when that step closes.
 
 # Just Imagine
 
@@ -73,7 +71,7 @@ Three technologies do the work:
 ```
 📡 rerun-hello-world      H0–H3: log → view → record → replay; one timeline moves 3D + feed + plots + tables    (hello timeline)
 🧊 blender-hello-world    P0:   headless bpy scene → mesh.npz → Rerun Mesh3D bridge                             (hello geometry)
-🏭 erp-hello-world        P1–P2.5: ERP export → canonical events → totes moving over the real Blender floor; snapshot fast start   (hello twin)
+🏭 erp-hello-world        P1–P4: ERP export → canonical events → totes moving over the real Blender floor; snapshot fast start; AI layer (anomaly scan, grounded ask, advisory recs)   (hello twin)
 ```
 
 ### 📁 [rerun-hello-world](rerun-hello-world/)
@@ -137,6 +135,7 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 | **P2 — motion** | `motion.py`: `position(t)` from events only — dwell at zone anchors, straight-line seams in transit, shipped units leave the floor, parked units stay. Conveyor centerlines (`world/conveyors/<conv_id>`) join the anchors; units are sampled every 60 s between events. 26 tests | Totes visibly ride the seams mid-path (screenshot gate, crop-verified against the data dump) — and no motion is fabricated |
 | **P2.5 — source seam + fast start** | `connectors.py`: file-drop + SQLite stand-in behind one seam — a real DB/API poller plugs in the same way; kind-aware cursor with replacement guards; alert-fallback ts fix; `erp-snapshot` + `--from-snapshot` restore state and replay only the tail. 36 tests | Swapping the ERP source never touches normalization; the viewer opens at current state instead of replaying the whole shift |
 | **P3 — integrated view** | ERP tab 2×2: throughput + WIP series on top, current-state WIP bars + static flow graph below (5 zone nodes at floor-plan positions, 4 directed seams); bar values only from `state.wip()`. 42 tests | Motion honesty extends to every visual — values come only from state; topology is structure, not data (`static=True`) |
+| **P4 — AI layer** | anomaly scan (hybrid detectors: process-knowledge topology + dwell-cohort statistics + ts ordering) → sidecar + static viewer docs; seeded data factory with four injectable anomalies (closed loop: clean → 0 findings, each injection caught); grounded ask (every citation resolves to a log event); ADVISORY recommendations — human approves, nothing executed. 85 tests | Motion honesty extends to the AI layer: every finding, answer and recommendation cites the events it derives from — derived, never authoritative |
 
 ![ERP Hello World — floor](erp-hello-world/assets/erp-hello-world_01.jpg)
 
@@ -147,6 +146,12 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 ![P2 gate — ERP panels still populated after the motion change](erp-hello-world/assets/erp-hello-world_04.jpg)
 
 ![P2.5 gate — snapshot-started viewer at 11:20: orders, alerts (ts fix visible), TOTE-00419 at process](erp-hello-world/assets/erp-hello-world_05.jpg)
+
+![P3 evidence — Floor tab mid-shift: 2×2 blueprint tree and flow/WIP streams arrived](erp-hello-world/assets/erp-hello-world_06.jpg)
+
+![P3 gate — ERP tab at 11:20: WIP bars (process=1) and the Flow topology in 3D](erp-hello-world/assets/erp-hello-world_07.jpg)
+
+![P4 gate — Floor tab at 11:20: Findings and Advice panels from the AI layer](erp-hello-world/assets/erp-hello-world_08.jpg)
 
 → [README](erp-hello-world/README.md) · [MISSION](erp-hello-world/MISSION.md)
 
