@@ -1,0 +1,91 @@
+# MISSION — milestone-2-app: pineapple factory digital twin, Babylon.js frontend
+
+**Mission:** Mirror milestone-1-app's event-sourced backend exactly — same 12-step cycle, same quality/OCR/weight gates, same watchdog, same MCP toolset, same non-negotiables — and replace the Rerun viewer with a **Babylon.js web app**: a 2D architectural floor plan of the factory, the 12 steps from incoming order to delivery, entities animated data-driven by the Python backend. This is the production lift that `babylonjs-hello-world` was scoped to evaluate; if its B4 verdict says drop, re-scope this MISSION before any code.
+
+**Relation to milestone-1-app:** backend = port, not redesign (same behavior, same tests, same data contract; deviations logged like M1–M4 did). Viewer layer = the actual work (Rerun blueprint → Babylon 2D scene). Read `milestone-1-app/MISSION.md` first — it defines the cycle, the gates, and the evidence rules this mission inherits.
+
+## The 12 steps (canonical — from milestone-1-app's `process.py`)
+
+| # | Step | Key events (exact types) | Floor location | Entities |
+|---|---|---|---|---|
+| 1 | Order | `order_placed` | Order office (paperwork) | — |
+| 2 | Billing | `invoice_issued` (sales, INV-S-0001) | Order office | — |
+| 3 | Purchasing | `po_placed` (PO-2026-0001 → Sunrise Grove Farm) | Order office | — |
+| 4 | Farm bill | `invoice_issued` (farm_bill, INV-F-0001) | Order office | — |
+| 5 | Arrival | `delivery_arrived` (DLV-0001, plate, driver) + `delivery_verified` | Receiving dock | truck |
+| 6 | Receiving | `ocr_completed`, `three_way_match`, `entity_created` (box_in), `telemetry_read`, count check | Dock → cold store | boxes |
+| 7 | Unpack + quality | `entity_created` (pineapple), `inspection_recorded` (cv_quality gate) | Quality lab | pineapples |
+| 8 | Cut | `inspection_recorded` (cv_cut), `entity_step_passed` cut | Cut station | pineapples |
+| 9 | Canning | `entity_created` (can CAN-XXX), `inspection_recorded` (cv_label), `entity_step_passed` canning | Canning line | cans |
+| 10 | Packing | `entity_created` (box_out), `entity_packed`, `inspection_recorded` (cv_box weight), `entity_step_passed` packing | Packing | boxes |
+| 11 | Loading | `inspection_recorded` (cv_box final recheck), `entity_step_passed` loading | Loading bay | boxes |
+| 12 | Ship | `order_shipped`, `payment_settled` ×2, `cycle_closed` | Shipping | order closes |
+
+Clean-cycle clock: steps land at shift minutes 0 → 246 (06:00 start; `order_shipped` @230, payments @238/239, `cycle_closed` @246). Steps 1–4 are paperwork — they render as an office layer / panel, **not** as movement. Steps 5–12 are the physical flow the floor plan shows.
+
+## The floor plan (2D architectural)
+
+Top-down orthographic view of one factory building. Rooms/zones (data-driven from `layout.json` — the 2D analogue of `zones.py`): order office (desk + document panel — steps 1–4 live here as paperwork), receiving dock, cold store, quality lab, cut station, canning line, packing, loading bay, shipping. Walls/doors drawn architecturally (edges renderer); station anchors = where entities dwell; conveyor seams = straight travel lines between anchors. **Layout is data, not code** — same role as milestone-1's `zones.py` + motion anchors. Prior art: the map-editor-tool grid-JSON pattern (tiles + waypoints + schedules) maps 1:1 onto floor plan + entity motion. Skill `babylonjs-frontend` carries the 2D recipe + the `layout.json` contract.
+
+## Data-driven animation — the evaluation gate
+
+Mike's ask: *"find out how to best animate those steps data-driven by our Python backend."* This mission decides it, in the open:
+
+- **Option A — event-log replay + client interpolation (recommended for the gate):** frontend loads the canonical `events.jsonl`, derives per-entity position over shift time, interpolates dwell + travel (motion.py semantics ported to TS), one client clock + scrub bar. Deterministic, offline, testable headless (export the position function; assert positions at known t). Mirrors the event-sourced philosophy: canonical log → derived view.
+- **Option B — backend snapshot polling:** backend derives current positions from the store, serves `snapshot.json` every N s; frontend polls + tweens toward latest. Live-ish, trivial client; but derived state lives server-side (weaker contract, no scrub history).
+- **Option C — SSE/WebSocket push:** true live; more infra (server push, reconnect logic). Only if B's latency/UX fails.
+
+**Plan:** build A for the milestone gate (N3). Spike B inside N4 (measure: latency, code paths, contract cleanliness) and write the A-vs-B comparison in the verification log. C stays documented-unbuilt unless the spike forces it. The hello-world leg's B4 verdict feeds this decision — if it recommended against Babylon, re-scope here first.
+
+## Milestones (mirror milestone-1-app's shape; one commit each, docs synced alongside)
+
+### N1 — Backend port
+Port milestone-1-app's core under `milestone_2_app` naming: `process.py` (12-step cycle + exception machinery), `store` (sqlite projection + event log), `quality`, `scenarios`, `watchdog`, `mcp_server` (stdlib JSON-RPC, 10 tools), CLI entries (mirror M1's four: app, watchdog, mcp-server, and a viewer entry that now serves the web app instead of spawning Rerun). Tests ported — target: equivalent suite green (M1–M4 were 64/64). No viewer work in this milestone. Deviations from milestone-1-app: none allowed without a log entry.
+
+### N2 — Floor plan (static)
+`layout.json` + Babylon 2D scene: rooms, walls, station labels, conveyor seams. Renders in the browser from the ported backend's zone data. **Gate:** Mike's screenshot — architecture reads as a factory.
+
+### N3 — Data-driven motion (replay)
+Event-log replay: entity tokens with lineage visible as kind changes at stations (box_in → pineapple → can → box_out → shipped), dwell + travel interpolation, scrub bar, per-zone WIP counters (same `[2, 24, 0, 24, 0, 4]`-style end state as milestone-1 M4). Headless position tests (deterministic at known t). **Gate:** Mike's mid-shift screenshot + scrub check.
+
+### N4 — Panels + live spike + verdict
+Orders / findings / escalations panels, quality-gate counts, cold-store °C + throughput charts (2D GUI), all on the scrub timeline. Option-B snapshot spike (backend serves `snapshot.json`; frontend polls; measure + write up). Fit verdict vs milestone-1-app's Rerun viewer. **Final gate:** Mike's screenshots (full app). Close.
+
+## Success criteria (whole app)
+
+- [ ] Same cycle, same gates, same watchdog behavior as milestone-1-app (ported suite green; canonical logs comparable in shape)
+- [ ] 2D floor plan renders the factory architecture; 12 steps legible on it (N2)
+- [ ] Entities animate data-driven from the canonical event log; deterministic replay (N3)
+- [ ] Panels + charts scrub in sync; A-vs-B animation decision documented with evidence (N4)
+- [ ] Mike's evidence screenshots → `assets/` (his files — never regenerated/renamed); vision-verified before close
+- [ ] pytest green at every phase; stdlib core; read-only invariant never broken
+
+## Non-negotiables (inherited verbatim from milestone-1-app)
+
+- Real sqlite files, real event logs, no mocks.
+- Committed evidence is the event log, not the binary database.
+- stdlib-only core (`process`/`store`/`watchdog`/`mcp_server`); the web app is the only new runtime.
+- Replay is read-only; no fabricated motion (dwell + straight-line only).
+
+## Out of scope
+
+3D models (Blender glTF — asset authoring stays a parent-skill concern), cameras/CV, real OCR, Postgres, multi-order concurrency (one order per cycle, same as M1), live control / write-back (shadow only — Kritzinger 1–3), WebXR, auth.
+
+## Conventions (inherited)
+
+- One discrete commit per milestone; explicit-path `git add`; docs synced alongside.
+- uv; `run/` gitignored; `assets/` = Mike's screenshots only.
+- Skill `babylonjs-frontend` governs all viewer work (setup, 2D recipe, data patterns, gotchas).
+- Verification log at the bottom of this file; gate-status line always current.
+
+## Verification log
+
+**N1 — Backend port ✅ done 2026-12-25** (56/56 pytest green; no viewer work beyond the server skeleton).
+
+- **Ported verbatim** (renamed `milestone_1_app` → `milestone_2_app` only): `process.py`, `store.py`, `quality.py`, `scenarios.py`, `sentences.py`, `zones.py`, `motion.py`, `watchdog.py`, `mcp_server.py`, `agent_demo.py`, `schema.sql`. Zero Rerun/numpy imports anywhere in the package — the core is stdlib-only, pyproject `dependencies = []`.
+- **4 CLI entries**, mirroring M1's four: `milestone-2-app`, `watchdog`, `mcp-server`, and `m2-viewer`. The viewer replaces the Rerun spawn with a stdlib server: serves `web/dist` when built, `/events.jsonl` (no-store, flushed) and `/layout.json` (zones + kind colours + step→zone map, straight from `zones.py` — layout is data, not code) otherwise. Read-only over the run dir, like the Rerun viewer was.
+- **One deviation, logged:** milestone-1's `viewer.read_events`/`read_sidecar` (pure JSONL readers, no Rerun dependency) moved into `store.py` — the module that owns `events.jsonl`. They are consumed by the ported motion tests and by `m2-viewer`; keeping them in a viewer.py that is *not* ported would have meant importing from a module that doesn't exist here.
+- **Tests: 56/56** (M1: 12, M2: 22, M3: 18 ported verbatim — same seeds, same assertions, same real-sqlite discipline. M4 was 12; **4 ported** as the motion-semantics core — trails from real events, `position_at` boundaries, travel between anchors, dwell-then-move on long gaps — and **8 deferred** because they exercise the Rerun stack, with their replacements mapped per-test in `tests/test_m4.py`'s docstring (N2: scene smoke + blueprint analogue; N3: WIP counters, read-only replay; N4: panels, recording verdict). This is the deviation from "M1–M4 were 64/64" → "56/56 now, 8 Rerun-bound tests replaced as the web viewer lands", exactly the kind the MISSION says must be logged.
+- **MCP surface verified**: `tools/list` = 10 tools (test_m3 asserts it over the real wire).
+- **Smoke**: `milestone-2-app --run-dir run` → 263-event canonical log; `m2-viewer` on :8789 → placeholder page (N1 skeleton; real app in N2), `/layout.json` = 7 zones + 4 kind colours + 6 step mappings, `/events.jsonl` = 263 lines, `application/x-ndjson`, `Cache-Control: no-store`.
+- **uv.lock** committed (sibling-leg convention).

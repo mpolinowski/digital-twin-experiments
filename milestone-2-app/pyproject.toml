@@ -1,0 +1,29 @@
+[project]
+name = "milestone-2-app"
+version = "0.1.0"
+description = "Digital shadow of a pineapple factory: 12-step order-to-cash cycle (milestone-1-app backend port), Babylon.js 2D web viewer replacing the Rerun projection."
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    # None — the core (process, store, watchdog, mcp_server, viewer) is
+    # stdlib-only. The Babylon.js web app (web/) is the only new runtime
+    # and it lives in npm land, not here.
+]
+
+[project.scripts]
+milestone-2-app = "milestone_2_app:main"
+watchdog = "milestone_2_app.watchdog:main"
+mcp-server = "milestone_2_app.mcp_server:main"
+m2-viewer = "milestone_2_app.viewer:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
