@@ -10,9 +10,22 @@
   <header>
     <h1>Pineapple factory — floor plan</h1>
     <span id="badge" class="badge">loading…</span>
-    <span class="hint">top-down plan · pan + zoom · layout served by zones.py</span>
+    <span class="hint">top-down plan · pan + zoom · everything derived from events.jsonl + layout.json</span>
   </header>
   <canvas id="renderCanvas"></canvas>
+
+  <aside id="wip">
+    <h2>WIP by zone</h2>
+    <div id="wipRows"></div>
+    <div id="wipTotal">on floor: 0</div>
+  </aside>
+
+  <footer id="controls">
+    <span id="clock">--:--</span>
+    <input id="scrub" type="range" min="0" max="246" step="0.5" value="246" aria-label="scrub shift time" />
+    <button id="liveBtn" type="button">LIVE</button>
+  </footer>
+
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

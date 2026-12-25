@@ -1,6 +1,7 @@
-// N2 — the static 2D floor plan: rooms, walls, station labels, conveyor
-// seams, all derived from /layout.json (zones.py owns the data). No
-// entities yet (N3), no panels (N4) — this milestone is the architecture.
+// N3 — data-driven replay over the N2 floor plan: entity tokens derived
+// from the canonical event log (position.ts mirrors motion.py exactly),
+// one client clock with a scrub bar, per-zone WIP counters. The log is
+// the source of truth; nothing on screen is fabricated.
 //
 // Deep-path imports (Babylon 9 canonical .js form — root imports pull the
 // whole engine into the entry chunk; the hello-world B0 lesson).
@@ -14,9 +15,12 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial.js"
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture.js";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder.js";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder.js";
+import type { Mesh } from "@babylonjs/core/Meshes/mesh.js";
 
 import { fetchLayout, type Layout, type Room } from "./layout.ts";
 import { wallsFromRooms } from "./floorplan.ts";
+import { fetchLog, type EventRecord } from "./log.ts";
+import { buildPaths, positionAt, wipAt, type Sim } from "./position.ts";
 
 // --- scene frame -------------------------------------------------------------
 
@@ -37,6 +41,8 @@ const WALL_H = 0.3;   // wall extrusion height, meters
 const WALL_T = 0.12;  // wall thickness
 const PAD_Y = 0.01;   // room pads sit just above the ground
 const LABEL_Y = 0.04; // label plane above the pad
+const ENT_SIZE = 0.36; // entity token footprint, meters
+const ENT_Y = 0.45;   // entity float height — clear of walls, reads "on the belt"
 
 // --- build ---------------------------------------------------------------------
 
@@ -186,15 +192,219 @@ function buildScene(layout: Layout): void {
   light.intensity = 0.95;
 }
 
+// --- N3: replay state — entities, clock, WIP ------------------------------------
+
+const app = {
+  layout: null as Layout | null,
+  events: [] as EventRecord[],
+  sim: null as Sim | null,
+  entities: new Map<string, Mesh>(),
+  entityMats: new Map<string, StandardMaterial>(),
+  // Live clock follows the log tail (a completed replay just parks there);
+  // dragging the scrub bar takes over. Same two-mode contract as
+  // hello-world B2: scrubbing twice to the same minute lands on the
+  // same numbers, because everything is a pure function of (log, t).
+  live: true,
+  scrubMin: 0,
+};
+
+const clockEl = document.getElementById("clock");
+const scrubEl = document.getElementById("scrub") as HTMLInputElement | null;
+const liveBtn = document.getElementById("liveBtn");
+const wipRowsEl = document.getElementById("wipRows");
+const wipTotalEl = document.getElementById("wipTotal");
+
+type WipRow = { zone: string; fill: HTMLElement; count: HTMLElement };
+const wipRows: WipRow[] = [];
+
+// Which zones get WIP bars: every zone the step->zone map can route an
+// entity to, plus "ship" (the parking anchor order_shipped parks at —
+// motion.py's convention; the shipped step never maps to a floor zone).
+// cold_store is ambient: no entity event references it, so it gets no
+// bar here (its telemetry lands in the N4 panel).
+function wipZoneOrder(layout: Layout): string[] {
+  const wipZones = new Set([...Object.values(layout.stepZone), "ship"]);
+  return layout.zones.map((z) => z.id).filter((id) => wipZones.has(id));
+}
+
+function buildWipPanel(layout: Layout): void {
+  if (!wipRowsEl) return;
+  const zoneColor = new Map(layout.zones.map((z) => [z.id, z.color]));
+  for (const zone of wipZoneOrder(layout)) {
+    const row = document.createElement("div");
+    row.className = "wip-row";
+    const name = document.createElement("span");
+    name.className = "wip-name";
+    name.textContent = zone.toUpperCase();
+    const track = document.createElement("div");
+    track.className = "wip-track";
+    const fill = document.createElement("div");
+    fill.className = "wip-fill";
+    fill.style.background = zoneColor.get(zone) ?? "#888";
+    track.appendChild(fill);
+    const count = document.createElement("span");
+    count.className = "wip-n";
+    count.textContent = "0";
+    row.append(name, track, count);
+    wipRowsEl.appendChild(row);
+    wipRows.push({ zone, fill, count });
+  }
+}
+
+function entityMaterial(kind: string): StandardMaterial {
+  let mat = app.entityMats.get(kind);
+  if (!mat) {
+    const hex = app.layout?.kindColors[kind] ?? "#c8c8c8";
+    mat = new StandardMaterial(`entMat-${kind}`, scene);
+    mat.diffuseColor = Color3.FromHexString(hex);
+    mat.emissiveColor = Color3.FromHexString(hex).scale(0.22); // kind reads on the dark floor
+    mat.specularColor = new Color3(0.1, 0.1, 0.1);
+    app.entityMats.set(kind, mat);
+  }
+  return mat;
+}
+
+async function rebuildEntities(): Promise<void> {
+  const sim = app.sim;
+  if (!sim) return;
+  for (const view of app.entities.values()) view.dispose();
+  app.entities.clear();
+  for (const path of sim.paths.values()) {
+    const mesh = CreateBox(
+      `ent-${path.id}`,
+      { width: ENT_SIZE, height: ENT_SIZE * 0.7, depth: ENT_SIZE },
+      scene,
+    );
+    mesh.position.y = ENT_Y;
+    mesh.material = entityMaterial(path.kind);
+    mesh.setEnabled(false); // off-floor until its first stop
+    app.entities.set(path.id, mesh);
+  }
+}
+
+// --- the shared clock -----------------------------------------------------------
+
+function currentMinute(): number {
+  const sim = app.sim;
+  if (!sim) return 0;
+  return app.live ? sim.tailMin : Math.min(app.scrubMin, sim.tailMin);
+}
+
+function factoryClock(t0Ms: number, tMin: number): string {
+  const d = new Date(t0Ms + tMin * 60_000);
+  return d.toISOString().slice(11, 16); // HH:MM of the simulated plant clock
+}
+
+let lastWipMin = Number.NaN;
+
+function updateWip(tMin: number): void {
+  const sim = app.sim;
+  if (!sim || !wipTotalEl) return;
+  const tMs = sim.t0Ms + tMin * 60_000;
+  const w = wipAt(sim.paths, tMs, sim.ctx);
+  let max = 4; // scale floor: short bars for small counts, never /0
+  let total = 0;
+  for (const n of Object.values(w)) {
+    total += n;
+    if (n > max) max = n;
+  }
+  for (const row of wipRows) {
+    const n = w[row.zone] ?? 0;
+    row.fill.style.width = `${(n / max) * 100}%`;
+    row.count.textContent = String(n);
+  }
+  wipTotalEl.textContent = `on floor: ${total}`;
+}
+
+function renderMinute(tMin: number): void {
+  const sim = app.sim;
+  if (!sim) return;
+  const tMs = sim.t0Ms + tMin * 60_000;
+
+  for (const [entityId, mesh] of app.entities) {
+    const path = sim.paths.get(entityId);
+    if (!path) continue;
+    const pos = positionAt(path, tMs, sim.ctx);
+    if (pos === null) {
+      mesh.setEnabled(false);
+    } else {
+      mesh.setEnabled(true);
+      mesh.position.x = pos.x;
+      mesh.position.z = pos.y; // plan (x, y) -> Babylon (x, z)
+    }
+  }
+
+  if (clockEl) {
+    clockEl.textContent = `${factoryClock(sim.t0Ms, tMin)} · minute ${tMin.toFixed(1)}`;
+  }
+  // The scrub bar follows the live clock; dragging it takes over.
+  if (scrubEl && app.live) scrubEl.value = String(tMin);
+
+  // WIP refresh at 0.1-min granularity — same clock, not every frame.
+  if (Number.isNaN(lastWipMin) || Math.abs(tMin - lastWipMin) >= 0.1) {
+    lastWipMin = tMin;
+    updateWip(tMin);
+  }
+}
+
+// --- log polling -------------------------------------------------------------------
+
+async function poll(): Promise<void> {
+  try {
+    const events = await fetchLog();
+    if (events.length === 0) return;
+    if (
+      app.events.length === events.length &&
+      app.events.at(-1)?.event_id === events.at(-1)?.event_id
+    ) {
+      return; // unchanged — skip the rebuild
+    }
+    app.events = events;
+    app.sim = await buildPaths(events, app.layout!);
+    await rebuildEntities();
+    if (scrubEl) scrubEl.max = String(app.sim.tailMin);
+  } catch (err) {
+    console.warn("poll failed:", err);
+  }
+}
+
 // --- boot ------------------------------------------------------------------------
 
 async function boot(): Promise<void> {
-  const layout = await fetchLayout();
+  const [layout, events] = await Promise.all([fetchLayout(), fetchLog()]);
+  app.layout = layout;
+  app.events = events;
   buildScene(layout);
-  setBadge("N2 · static plan");
+  buildWipPanel(layout);
 
-  engine.runRenderLoop(() => scene.render());
+  app.sim = await buildPaths(events, layout);
+  await rebuildEntities();
+
+  // Scrub bar: one client clock, two modes. Dragging pauses live and
+  // drives the same positionAt() the render loop uses — scrubbing twice
+  // to the same minute must land on the same numbers.
+  if (scrubEl) {
+    scrubEl.max = String(app.sim.tailMin);
+    scrubEl.value = String(app.sim.tailMin);
+    scrubEl.addEventListener("input", () => {
+      app.live = false;
+      app.scrubMin = Number(scrubEl.value);
+      setBadge("N3 · scrub");
+    });
+  }
+  liveBtn?.addEventListener("click", () => {
+    app.live = true;
+    setBadge("N3 · replay (live)");
+  });
+
+  engine.runRenderLoop(() => {
+    renderMinute(currentMinute());
+    scene.render();
+  });
+  window.setInterval(poll, 2000);
   window.addEventListener("resize", () => engine.resize());
+
+  setBadge(events.length === 0 ? "waiting for events…" : "N3 · replay (live)");
 }
 
 boot().catch((err) => {

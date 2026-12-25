@@ -93,6 +93,7 @@ def layout_json() -> dict:
             kind: _hex(rgb) for kind, rgb in zones.KIND_RGB.items()
         },
         "stepZone": dict(zones.STEP_ZONE),
+        "jitterExtent": zones.JITTER_EXTENT,
         "floor": {
             "rooms": [
                 {

@@ -114,6 +114,13 @@ FLOOR_DOORS = [
 
 DOOR_WIDTH = 1.0  # meters; conveyor doors must clear entity jitter (±0.3)
 
+# Max jitter offset (meters) applied to an entity's parking spot — a pure
+# function of the entity id (see _jitter), so replay is deterministic and
+# co-located entities never overlap. Served in layout.json: the web client
+# reproduces the same offsets from the same hash, and the number lives in
+# the layout contract, not in two hard-coded places.
+JITTER_EXTENT = 0.3
+
 # Conveyor seams: straight travel lines between the motion anchors, in
 # flow order. cold_store is NOT on the conveyor — it is ambient (its
 # telemetry shows in the N4 panel, its room is architecture). Endpoints
@@ -177,7 +184,7 @@ def zone_rgb(zone_id: str) -> tuple[int, int, int]:
     return ZONES[zone_id][2]
 
 
-def _jitter(unit_id: str, extent: float = 0.3) -> tuple[float, float]:
+def _jitter(unit_id: str, extent: float = JITTER_EXTENT) -> tuple[float, float]:
     digest = hashlib.sha256(unit_id.encode()).digest()
     return (
         (digest[0] / 127.5 - 1.0) * extent,

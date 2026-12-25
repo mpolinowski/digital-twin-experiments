@@ -235,3 +235,90 @@ def layout_zones() -> list[dict]:
     from milestone_2_app.viewer import layout_json
 
     return layout_json()["zones"]
+
+
+# --------------------------------------------------------------------------
+# N3 — WIP counters + read-only replay over the COMMITTED canonical log.
+# These replace milestone-1's Rerun-bound gates:
+#   test_wip_bars_end_state_matches_event_trail -> the WIP vector below
+#   test_replay_never_writes_to_the_run_dir     -> the replay gate
+# --------------------------------------------------------------------------
+
+_COMMITTED_RUN = Path(__file__).resolve().parents[1] / "run"
+
+
+def test_wip_bars_end_state_matches_event_trail():
+    # GIVEN the committed canonical log (the evidence, not a fresh cycle):
+    events = read_events(_COMMITTED_RUN)
+    paths = motion.build_paths(events)
+    t_end = max(motion.parse_ts(e["at"]) for e in events)
+
+    # THEN the end-state WIP vector is exactly milestone-1 M4's:
+    # [dock, cut, canning, pack, load, ship] = [2, 24, 0, 24, 0, 4] —
+    # 2 boxes-in parked at the dock, 24 pineapples parked at cut (the
+    # fruit is consumed at canning), 0 in flight, 24 cans parked at pack
+    # (boxes-out shipped off), 4 boxes-out shipped.
+    wip = motion.wip_at(paths, t_end)
+    assert wip == {"dock": 2, "cut": 24, "pack": 24, "ship": 4}
+    assert sum(wip.values()) == len(paths) == 54
+
+    # AND at the first logged fact nothing is on the floor yet (the
+    # paperwork steps 1-4 create no entities):
+    t_start = motion.parse_ts(events[0]["at"])
+    assert motion.wip_at(paths, t_start) == {}
+
+
+def test_replay_never_writes_to_the_run_dir():
+    import hashlib
+
+    # GIVEN the committed run dir, snapshotted byte-for-byte:
+    def hash_bytes(b: bytes) -> int:
+        return int.from_bytes(hashlib.sha256(b).digest()[:8], "big")
+
+    def snapshot() -> dict[str, tuple[int, int, float]]:
+        return {
+            p.name: (p.stat().st_size, hash_bytes(p.read_bytes()), p.stat().st_mtime_ns)
+            for p in sorted(_COMMITTED_RUN.iterdir())
+            if p.is_file()
+        }
+
+    before = snapshot()
+
+    # WHEN a full replay derivation runs over it — paths, positions,
+    # zone counts, WIP, the layout contract:
+    events = read_events(_COMMITTED_RUN)
+    paths = motion.build_paths(events)
+    t0 = motion.parse_ts(events[0]["at"])
+    t1 = motion.parse_ts(events[-1]["at"])
+    t = t0
+    while t <= t1:
+        for path in paths.values():
+            motion.position_at(path, t)
+            motion.zone_at(path, t)
+        motion.wip_at(paths, t)
+        t += timedelta(minutes=5)
+    from milestone_2_app.viewer import layout_json
+
+    layout_json()
+
+    # THEN not one byte (or mtime) of the run dir changed — replay is
+    # read-only, same invariant the Rerun viewer held.
+    assert snapshot() == before
+
+
+def test_layout_contract_carries_the_jitter_extent():
+    # GIVEN the layout contract the web client consumes:
+    from milestone_2_app import zones
+    from milestone_2_app.viewer import layout_json
+
+    layout = layout_json()
+
+    # THEN the parking-jitter extent is served, not duplicated in the
+    # client — and the anchors it produces are deterministic and bounded:
+    assert layout["jitterExtent"] == zones.JITTER_EXTENT
+    a1 = zones.unit_anchor("cut", "PIN-001")
+    a2 = zones.unit_anchor("cut", "PIN-001")
+    assert a1 == a2  # same id -> same spot, every run (replay determinism)
+    zx, zy, _ = zones.ZONES["cut"]
+    assert abs(a1[0] - zx) <= zones.JITTER_EXTENT + 1e-12
+    assert abs(a1[1] - zy) <= zones.JITTER_EXTENT + 1e-12

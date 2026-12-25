@@ -24,6 +24,7 @@ export type Layout = {
   zones: Zone[];
   kindColors: Record<string, string>;
   stepZone: Record<string, string>;
+  jitterExtent: number;
   floor: FloorPlan;
 };
 
@@ -46,6 +47,9 @@ export function validateLayout(raw: unknown): Layout {
     if (!(r.x0 < r.x1) || !(r.y0 < r.y1)) throw new Error(`layout.json: room ${raw.id} is not a rect`);
   }
   if (!Array.isArray(raw.zones)) throw new Error("layout.json: zones missing");
+  if (typeof raw.jitterExtent !== "number" || !(raw.jitterExtent >= 0)) {
+    throw new Error("layout.json: bad jitterExtent");
+  }
   return raw as Layout;
 }
 
