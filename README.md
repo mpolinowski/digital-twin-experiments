@@ -191,8 +191,8 @@ standalone detector [13].
 | P2 | Motion interpolation + conveyor seams | ✅ done |
 | **P2.5** | Connector seam (file-drop + SQLite stand-in), ts monotonicity fix, fast-start snapshots | ✅ done |
 | P1′ | Vision-derived unit ids + detection overlays on camera feeds | planned |
-| P3 | BarChart WIP views + flow graph | ✅ code done — visual gate open (flow-graph fix in progress) |
-| P4 | AI layer: anomaly detection, "ask the factory", synthetic scenarios, agentic recommendations | horizon |
+| P3 | BarChart WIP views + flow graph | ✅ done |
+| P4 | AI layer: anomaly detection, "ask the factory", synthetic scenarios, advisory recommendations (ladder items 1/2/3/6) | ✅ done |
 
 Phase numbers follow each repo's `MISSION.md` (build order), not the
 generic P0–P4 list — when in doubt, the MISSION wins. Maturity rungs:
@@ -218,6 +218,13 @@ slot 1); P4 = **predictive twin**.
 6. **Agentic recommendations, human-governed** — recommend first
    (MAPE-K perception/analysis/planning), bounded autonomy later
    [09] §6.2, [17], [24].
+
+P4 shipped items 1, 2, 3, 6 (anomaly scan + grounded ask + data
+factory + advisory recommendations — code commit c4aa35a). Item 4
+folds into P1′ (perception); item 5 stays deferred. The grounding
+rule extends motion honesty to the AI layer: every finding, answer
+and recommendation cites the events it derives from — the twin never
+states what the log does not support.
 
 Anti-pattern named in [17]: **"accidental architecture"** — one-off
 pilot builds that must be rebuilt per use case. Our repeatable template

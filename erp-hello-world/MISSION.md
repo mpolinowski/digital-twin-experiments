@@ -379,7 +379,7 @@ support** ([09] §6.1.1 RAG grounding; accountability [09] 368). No
 new dependencies (stdlib only); no network (an LLM is a later
 plug-in seam, not a dependency).
 
-- [ ] **Anomaly scan** (`anomaly.py`): over the canonical log —
+- [x] **Anomaly scan** (`anomaly.py`): over the canonical log —
   process-knowledge checks (zone jump vs `motion.SEAMS` adjacency;
   exit at a zone the unit never entered) + data checks (dwell beyond
   k× the per-zone cohort median — k = 3, floor 20 min, BOTH
@@ -390,32 +390,32 @@ plug-in seam, not a dependency).
   DEFERRED: at 22 events every bigram is novel — it would fire on
   everything ([06] outlier gap applies to production logs with
   volume, not to fixtures).
-- [ ] **Data factory** (`scenarios.py`): seeded synthetic canonical
+- [x] **Data factory** (`scenarios.py`): seeded synthetic canonical
   streams from ZONES+SEAMS ([02] DT as data factory); injectable
   anomalies (dwell jam, misroute, phantom exit, ts regression);
   closed-loop test — every injected kind is caught, a clean stream
   yields zero findings. Same seed ⇒ identical stream.
-- [ ] **Grounded ask-the-factory** (`ask.py`, `erp-ask` CLI): typed
+- [x] **Grounded ask-the-factory** (`ask.py`, `erp-ask` CLI): typed
   queries — where / status / alerts / wip / anomalies / dwell; every
   claim carries citations (ts + event); unknown unit ⇒ explicit
   "no evidence in the log", never speculation. Grounding test: every
   citation in every answer resolves to a real log event. LLM intent
   parsing = the later seam (interface first, like the P2.5
   connector).
-- [ ] **Advisory recommendations** (`advise.py`, `erp-recommend`
+- [x] **Advisory recommendations** (`advise.py`, `erp-recommend`
   CLI): findings + state → recommendations with rationale +
   citations, every one marked ADVISORY — recommend / explain / human
   approves ([09] §6.2.2 intermediate autonomy); never executed, no
   write-back anywhere (read-only stance intact).
-- [ ] **Viewer**: `erp/anomalies` + `erp/recommendations`
+- [x] **Viewer**: `erp/anomalies` + `erp/recommendations`
   TextDocuments + Findings/Advice panels (entity map patched FIRST —
   skill rule); the scan runs after replay, on the full log;
   re-record + `rrd verify` clean; `[view]` summary unchanged;
   headless screenshot self-verified (vision) before any ask-for-shot.
-- [ ] **Tests**: build+assert via extracted helpers, no mocks; full
+- [x] **Tests**: build+assert via extracted helpers, no mocks; full
   suite green; read-only invariant (the scan leaves the canonical log
   byte-identical).
-- [ ] **Docs**: README P4 section mapped to the ladder items; MISSION
+- [x] **Docs**: README P4 section mapped to the ladder items; MISSION
   verification log; skill entity map + any new pitfall recorded.
 
 Expected on the real fixture: exactly 1 finding — TOTE-00419 dwelled
@@ -426,6 +426,38 @@ cold-store chain for SO-88124"). The parked-at-process tote is NOT
 flagged: it entered process at 11:05 — a 15-min in-progress dwell is
 normal, and censoring it at log end would manufacture an anomaly
 (motion honesty applies to the detector, too).
+
+### Verification (2026-12-25, code commit c4aa35a)
+
+- Tests: **85/85 green** (44 baseline + 41 P4); build+assert via
+  extracted helpers, no mocks; read-only invariant: scan + sidecar
+  leave the canonical log byte-identical.
+- Fixture scan: **exactly 1 finding** — TOTE-00419 `dwell_outlier` @
+  cold_store, 45 min vs 14-min cohort median (3.2×, above the 20-min
+  floor); the in-progress 15-min process dwell correctly NOT flagged
+  (censoring it at log end would manufacture an anomaly).
+- Closed loop (seed 7): clean stream → 0 findings; each injection
+  caught by its detector (dwell_jam → dwell_outlier, misroute →
+  zone_jump, phantom_exit → exit_unknown, ts_regression →
+  ts_regression); all four together → all four kinds; same seed ⇒
+  byte-identical stream.
+- Grounded ask: 11 questions parametrized — every citation in every
+  answer resolves to a real log event; unknown unit/order ⇒ "no
+  evidence in the log" with zero citations; CLI output prints the
+  citations (ts + event + ref).
+- Recommendations: 1 ADVISORY recommendation from the fixture finding,
+  evidence resolves to real events (enter 10:15 → exit 11:00);
+  markdown marks every line ADVISORY, "never executed".
+- Viewer: re-recorded `run/erp.rrd` — `rrd verify`: 1 file verified
+  without error; `[view]` summary unchanged (orders=2,
+  units_in_flight=1, alerts=3, throughput cold_store=3 process=2);
+  headless screenshot self-verified (vision): Findings panel shows
+  the dwell_outlier table row, Advice panel shows the ADVISORY
+  recommendation, STREAMS lists `erp/anomalies` + `erp/recommendations`.
+  Static documents render at cursor 09:00:42 although the finding ts
+  is 11:00 — the whole-log scan is timeline-independent, as designed.
+- Sidecar: `run/anomalies.jsonl` — 1 finding with full evidence
+  events; canonical log untouched.
 
 ## Out of scope (later steps)
 

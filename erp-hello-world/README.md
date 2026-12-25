@@ -1,4 +1,4 @@
-# ERP Hello World (P1–P3)
+# ERP Hello World (P1–P4)
 
 The ERP → Rerun leg of the twin, proven at hello-world scale: a
 simulated ERP export drop is normalized into the canonical event log,
@@ -26,13 +26,20 @@ uv run erp-adapter    # 2. normalize -> canonical log (run/events.jsonl)
 uv run erp-hello-world          # 3. replay into the Rerun viewer
 uv run erp-hello-world --save run/erp.rrd   # …or record only
 
-uv run pytest         # 44 tests
+uv run pytest         # 85 tests
 
 # P2.5 — alternate source + fast start
 uv run erp-fake --target sqlite   # populate run/erp.db (SQLite stand-in)
 uv run erp-adapter --source sqlite --cursor run/cursor-sqlite.json
 uv run erp-snapshot               # run/snapshot.json (state + last ts)
 uv run erp-hello-world --from-snapshot   # start at current state, replay only the tail
+
+# P4 — AI layer (read-only: findings, answers, advice — never control)
+uv run erp-anomaly-scan           # scan the canonical log -> run/anomalies.jsonl
+uv run erp-scenario --seed 7 --inject dwell_jam --inject misroute
+                                  # data factory: synthetic stream + closed-loop catch
+uv run erp-ask "where TOTE-00419" # grounded query — every claim cites events
+uv run erp-recommend              # ADVISORY recommendations — human approves
 ```
 
 The adapter is idempotent: re-running it against an unchanged source
@@ -125,6 +132,13 @@ could run backwards).
   rendered through a static 3D projection (`erp/flow_3d` →
   `Spatial3DView`) because 0.47's GraphView collapses recorded
   positions under any named timeline (probes + fix: MISSION)
+- (P4) the AI layer is derived, never authoritative: the anomaly scan
+  (process-knowledge topology checks + dwell-cohort statistics + ts
+  ordering) finds exactly one real anomaly in the fixture —
+  TOTE-00419's 45-min cold-store dwell, 3.2× the cohort median; every
+  finding, answer and recommendation cites the events it derives
+  from, unknowns get an explicit "no evidence in the log", and
+  recommendations are ADVISORY — human approves, nothing is executed
 
 ## Out of scope (later steps)
 
@@ -133,10 +147,11 @@ could run backwards).
 - a real ERP poller (DB view / API) — the connector seam is proven
   with file drop + SQLite; a poller is one more connector, the
   adapter untouched
-- P4 AI layer (goals from the DigiTwin digests): unsupervised anomaly
-  detection on the event stream (food-plant precedent [04]),
-  RAG-grounded "ask the factory" queries with event citations
-  [09] §6.1, synthetic scenarios from the Blender scene (DT as data
-  factory) [02], human-governed agentic recommendations [17], [24]
+- P4 refinements deferred: bigram sequence-novelty detection (needs
+  production volume — at fixture scale every bigram is novel), the LLM
+  intent seam (the template parser is the interface; an LLM plugs in
+  later, no network), closed-loop control (explicitly out — advisory
+  only, human approves), stage-span instrumentation for finer dwell
+  attribution
 
 See `MISSION.md` for the plan, verified numbers and success criteria.
