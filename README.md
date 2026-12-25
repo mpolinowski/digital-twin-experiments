@@ -22,6 +22,12 @@
 
 ---
 
+## Architecture
+
+![digital-twin-experiments architecture — fake ERP to canonical event log to Rerun twin, with a derived read-only AI layer](./digital-twin-experiments_architecture.png)
+
+How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes raw lines into the **canonical event log** — the single source of truth the twin never mutates. Replay projects that log into state + event-derived motion, and the Rerun viewer renders the Floor (spatial 3D) and ERP (charts, orders, alerts) tabs on one shift timeline. The AI layer sits beside the log, **derived and read-only**: hybrid anomaly detectors, grounded ask, and ADVISORY recommendations — a human approves, nothing executes. The data factory (seeded scenarios + the Blender scene) pushes known-bad data through the same pipeline to prove the detectors catch it. Every chip in the chart is a real file or CLI in this repo; editable source lives in `~/Documents/diagram-sources/dtx_architecture.html`.
+
 # Just Imagine
 
 > It's 09:00 and the ERP says everything is on plan: **SO-88123** (Acme
@@ -282,11 +288,17 @@ uv run erp-hello-world  # 3. replay into the Rerun viewer on :9876 (blocks — r
 
 uv run erp-hello-world --save run/erp.rrd       # …or record headless
 uv run rerun rrd verify run/erp.rrd             # integrity check
-uv run pytest                                   # 42 tests
+uv run pytest                                   # 85 tests
 
 # P2.5 — alternate source + fast start
 uv run erp-fake --target sqlite                 # populate run/erp.db (SQLite stand-in)
 uv run erp-adapter --source sqlite --cursor run/cursor-sqlite.json   # canonical log from the DB
 uv run erp-snapshot                             # run/snapshot.json (state + last ts)
 uv run erp-hello-world --from-snapshot          # viewer starts at current state, replays only the tail
+
+# P4 — AI layer (read-only: derive, never write back)
+uv run erp-anomaly-scan           # scan the canonical log -> run/anomalies.jsonl sidecar
+uv run erp-scenario --seed 7 --inject dwell_jam --inject misroute   # synthetic known-bad stream
+uv run erp-ask "where TOTE-00419" # grounded query — every claim cites events
+uv run erp-recommend              # ADVISORY recommendations — human approves, nothing executes
 ```
