@@ -74,6 +74,7 @@ Rules enforced by the adapter:
 
 ```
 world/                    static: Z-up frame + Blender mesh (P0)
+  conveyors/<conv_id>     LineStrips3D: the 4 seam centerlines (P2)
   floor/units             Points3D: every tote in flight (one entity,
                           re-logged per event; empty set = shipped totes
                           disappear — no Clear() needed)
@@ -81,6 +82,12 @@ erp/orders                TextDocument markdown, full refresh per event
 erp/alerts                TextDocument markdown (adapter alerts + ALARM)
 erp/throughput/<zone>     Scalars per stage.exit
 erp/wip/<zone>            Scalars, units currently parked per zone
+erp/wip_bars              BarChart: current WIP per zone, ZONES order (P3)
+erp/flow                  GraphNodes+GraphEdges: flow data contract (P3)
+erp/flow_3d               static 3D projection of `flow` — Flow panel (P3)
+erp/anomalies             TextDocument: anomaly-scan findings (P4,
+                          derived sidecar — never merged into the log)
+erp/recommendations       TextDocument: ADVISORY recommendations (P4)
 ```
 
 All operational entities on the `shift` timeline. Zone anchors come
@@ -362,6 +369,64 @@ battery (scratch: `graph_probe{2,3,4a,4b,5}.py` + screenshots):
   WIP bars at the 09:00 cursor are expected — all WIP is 0 at shift
   start; the gate reads at 11:20.
 
+## P4 — AI layer (committed gate: 2026-12-25, pre-code)
+
+Scope = the root README's AI-native ladder items 1, 2, 3, 6 (ladder 4
+is P1′ vision; 5 deferred). Grounding rule, extending motion honesty
+to the AI layer: **every finding, answer and recommendation cites the
+events it derives from — the twin never states what the log does not
+support** ([09] §6.1.1 RAG grounding; accountability [09] 368). No
+new dependencies (stdlib only); no network (an LLM is a later
+plug-in seam, not a dependency).
+
+- [ ] **Anomaly scan** (`anomaly.py`): over the canonical log —
+  process-knowledge checks (zone jump vs `motion.SEAMS` adjacency;
+  exit at a zone the unit never entered) + data checks (dwell beyond
+  k× the per-zone cohort median — k = 3, floor 20 min, BOTH
+  required; per-unit ts regression). Findings carry
+  kind/severity/ts/unit/zone/detail + the evidence events. Written
+  to the derived sidecar `run/anomalies.jsonl`; the canonical log is
+  never mutated (hash-invariant test). Bigram sequence novelty
+  DEFERRED: at 22 events every bigram is novel — it would fire on
+  everything ([06] outlier gap applies to production logs with
+  volume, not to fixtures).
+- [ ] **Data factory** (`scenarios.py`): seeded synthetic canonical
+  streams from ZONES+SEAMS ([02] DT as data factory); injectable
+  anomalies (dwell jam, misroute, phantom exit, ts regression);
+  closed-loop test — every injected kind is caught, a clean stream
+  yields zero findings. Same seed ⇒ identical stream.
+- [ ] **Grounded ask-the-factory** (`ask.py`, `erp-ask` CLI): typed
+  queries — where / status / alerts / wip / anomalies / dwell; every
+  claim carries citations (ts + event); unknown unit ⇒ explicit
+  "no evidence in the log", never speculation. Grounding test: every
+  citation in every answer resolves to a real log event. LLM intent
+  parsing = the later seam (interface first, like the P2.5
+  connector).
+- [ ] **Advisory recommendations** (`advise.py`, `erp-recommend`
+  CLI): findings + state → recommendations with rationale +
+  citations, every one marked ADVISORY — recommend / explain / human
+  approves ([09] §6.2.2 intermediate autonomy); never executed, no
+  write-back anywhere (read-only stance intact).
+- [ ] **Viewer**: `erp/anomalies` + `erp/recommendations`
+  TextDocuments + Findings/Advice panels (entity map patched FIRST —
+  skill rule); the scan runs after replay, on the full log;
+  re-record + `rrd verify` clean; `[view]` summary unchanged;
+  headless screenshot self-verified (vision) before any ask-for-shot.
+- [ ] **Tests**: build+assert via extracted helpers, no mocks; full
+  suite green; read-only invariant (the scan leaves the canonical log
+  byte-identical).
+- [ ] **Docs**: README P4 section mapped to the ladder items; MISSION
+  verification log; skill entity map + any new pitfall recorded.
+
+Expected on the real fixture: exactly 1 finding — TOTE-00419 dwelled
+45 min at cold_store (3.2× the 14-min cohort median, above the
+20-min floor); everything else clean. That finding is the demo:
+cited, advisory, and it feeds the recommendation ("inspect the
+cold-store chain for SO-88124"). The parked-at-process tote is NOT
+flagged: it entered process at 11:05 — a 15-min in-progress dwell is
+normal, and censoring it at log end would manufacture an anomaly
+(motion honesty applies to the detector, too).
+
 ## Out of scope (later steps)
 
 - vision unit ids / detection overlays (P1') — DTS slot 1 perception;
@@ -369,7 +434,8 @@ battery (scratch: `graph_probe{2,3,4a,4b,5}.py` + screenshots):
 - edge weights / flow counts on the seams (`rr.GraphEdgeWeights` —
   0.47 signature unverified per the skill map), `erp/stages/<unit_id>`
   stage spans, animated/interactive flow
-- P4 AI layer (see root README "AI-native ladder"): unsupervised
-  anomaly detection [04], RAG-grounded "ask the factory" [09] §6.1,
-  DT-as-data-factory scenarios [02], agentic recommendations
-  [17], [24]
+- AI-layer refinements deferred from P4: sequence-novelty detection
+  (needs event volume), stage-span instrumentation for unobserved
+  transit time, LLM intent seam for ask-the-factory (the interface
+  is built; the model plugs in later), closed-loop control (explicitly
+  out — advisory only [09] §6.2)
