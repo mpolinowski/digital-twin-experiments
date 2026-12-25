@@ -6,6 +6,34 @@ cursor, and a viewer that replays the log as orders, moving totes and
 throughput on one `shift` timeline — over the P0 Blender mesh when
 available.
 
+### Twin identity & goals (source-grounded)
+
+Terminology from the DigiTwin corpus (`~/Downloads/DigiTwin`, digests
+in `~/Downloads/DigiTwin/digests/` + the `creating-a-digital-twin`
+skill; `[NN]` = source number):
+
+- This repo builds the **P2V (physical-to-virtual) pipeline** +
+  analytics layer of a **process twin** [23]. The system it produces is
+  a **digital shadow** (Kritzinger ladder): automated P2V, no V2P by
+  design.
+- **Read-only is the security stance**: *the twin is a projection, not
+  a control plane* — removes the manipulated-twin→physical-harm class;
+  residual risk is event-stream integrity (signed/auditable events)
+  [25], [12].
+- The canonical JSONL + entity map is the **data contract** — the de
+  facto interop standard (no universal DT standard or DT data model
+  exists; OPC UA/MQTT at instrumentation, OpenUSD for scene
+  interchange) [02], [17], [09] §8.5.
+- Current maturity rung: **live-data twin**; horizon: **predictive
+  twin** / AI-native factory (passive → intelligent → agentic) [17]:
+  unsupervised anomaly detection on the event stream [04],
+  RAG-grounded "ask the factory" with event citations [09] §6.1,
+  synthetic scenarios from the Blender scene (DT as data factory) [02],
+  human-governed agentic recommendations [09] §6.2, [17], [24].
+- Goal discipline (Willcox): **data + models = value** — start small,
+  prove value, scale big [06]. Every visual obeys the motion-honesty
+  rule: values come only from state, nothing fabricated.
+
 ## Contracts
 
 ### Raw ERP export (`run/erp-export.txt`) — the seam
@@ -286,7 +314,12 @@ force-layout params — only tune them if the fixed positions drift).
 
 ## Out of scope (later steps)
 
-- vision unit ids / detection overlays (P1')
+- vision unit ids / detection overlays (P1') — DTS slot 1 perception;
+  hybrid-model input for the anomaly layer [13]
 - edge weights / flow counts on the seams (`rr.GraphEdgeWeights` —
   0.47 signature unverified per the skill map), `erp/stages/<unit_id>`
   stage spans, animated/interactive flow
+- P4 AI layer (see root README "AI-native ladder"): unsupervised
+  anomaly detection [04], RAG-grounded "ask the factory" [09] §6.1,
+  DT-as-data-factory scenarios [02], agentic recommendations
+  [17], [24]

@@ -7,6 +7,12 @@ camera feed, detection overlay, throughput scalars and an orders table all
 update on the **same timeline**. That synchronization is the pattern the twin
 will use for real cameras + ERP events.
 
+In twin vocabulary: this repo de-risks the **data pipeline** and the
+**visualization interfaces for non-experts** (DTS slots 4 + 6 [24]) —
+the timeline sync that turns a static 3D model into something
+twin-shaped (a 3D model alone is a *component* of a twin, not a twin
+[23]).
+
 See `MISSION.md` for the plan and success criteria.
 
 ## Run it

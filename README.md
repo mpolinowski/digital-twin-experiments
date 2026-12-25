@@ -9,6 +9,13 @@
 > where totes actually move across the floor. Every stage shares the same
 > zone layout (receiving, cold_store, process, pack, ship — meters, Z-up),
 > so recordings compare directly.
+>
+> **Twin identity (source-grounded):** a **process twin** of the floor —
+> deliberately a **digital shadow** on Kritzinger's ladder (automated
+> physical-to-virtual, no virtual-to-physical actuation). Read-only is a
+> design stance, not a limitation: *the twin is a projection, not a control
+> plane*. Terminology and goals below are anchored to the DigiTwin source
+> corpus (see "Twin identity & source grounding").
 
 * [Rerun docs](https://rerun.io/docs)
 * [Blender `bpy` API](https://docs.blender.org/api/current/)
@@ -37,8 +44,12 @@
 ## 🛠️ What are these technologies used for?
 
 **The twin is a read-only projection of the factory's data onto one
-timeline.** The ERP stays the system of record; the twin watches. Three
-technologies do the work:
+timeline.** The ERP stays the system of record; the twin watches. In
+twin vocabulary: the adapter + motion model are the **P2V
+(physical-to-virtual) pipeline**, the canonical JSONL + entity map is
+the project's **data contract**, and the viewer is the **visualization
+interface** that keeps the twin readable by non-experts (DTS slot 6).
+Three technologies do the work:
 
 | Building block | What it is |
 | :-- | :-- |
@@ -119,6 +130,7 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 | **P1 — the loop** | `erp-fake` writes a realistic export (2 orders, 3 totes, a cold_store temperature alarm, 2 bad lines — 22 raw rows → 22 canonical events); `erp-adapter` normalizes with an idempotent cursor; the viewer replays orders, totes, throughput, WIP and alerts on the shared `shift` timeline | A realistic shift survives normalization; malformed lines become `alert.raised`, never dropped silently |
 | **P2 — motion** | `motion.py`: `position(t)` from events only — dwell at zone anchors, straight-line seams in transit, shipped units leave the floor, parked units stay. Conveyor centerlines (`world/conveyors/<conv_id>`) join the anchors; units are sampled every 60 s between events. 26 tests | Totes visibly ride the seams mid-path (screenshot gate, crop-verified against the data dump) — and no motion is fabricated |
 | **P2.5 — source seam + fast start** | `connectors.py`: file-drop + SQLite stand-in behind one seam — a real DB/API poller plugs in the same way; kind-aware cursor with replacement guards; alert-fallback ts fix; `erp-snapshot` + `--from-snapshot` restore state and replay only the tail. 36 tests | Swapping the ERP source never touches normalization; the viewer opens at current state instead of replaying the whole shift |
+| **P3 — integrated view** | ERP tab 2×2: throughput + WIP series on top, current-state WIP bars + static flow graph below (5 zone nodes at floor-plan positions, 4 directed seams); bar values only from `state.wip()`. 42 tests | Motion honesty extends to every visual — values come only from state; topology is structure, not data (`static=True`) |
 
 ![ERP Hello World — floor](erp-hello-world/assets/erp-hello-world_01.jpg)
 
@@ -134,6 +146,41 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 
 ---
 
+## 🧬 Twin identity & source grounding
+
+Terminology and goals are anchored to the DigiTwin source corpus — 26
+papers in `~/Downloads/DigiTwin/`, digested into
+`~/Downloads/DigiTwin/digests/` and mirrored in the
+`creating-a-digital-twin` skill's `references/`. Citation `[NN]` =
+source number, shared across digests. Reliability legend used there:
+🟢 established · 🟡 second-hand stats (verify before quoting) · 🔴
+vendor marketing.
+
+| What we are | The term | Source |
+| :-- | :-- | :-- |
+| A **process twin** of a food-factory floor (IBM taxonomy: component / asset / system / **process**) | process twin, approaching system-twin scope | [23] |
+| Position on the automation ladder: automated physical-to-virtual, **no virtual-to-physical** | **digital shadow** (Kritzinger: digital model → digital shadow → digital twin) | [23], [16] |
+| The data half of the value equation | **data + models = value**; start small, prove value, scale big | [06] Willcox |
+| Geometry half: as-designed (Blender plan) / as-made (built station); as-used (ERP + vision) arrives later — and the *divergence* between them is the cheap insight | as-designed / as-made / as-used | [20] |
+| Why no actuation: *the twin is a projection, not a control plane* — read-only removes the manipulated-twin→physical-harm class; residual risk is event-stream integrity (signed/auditable events) | read-only projection = security feature | [25], [12] |
+| Lifecycle position: **modeling → mirroring → intervening → autonomous management**; we are at *mirroring* (live data, synced view), advisory-only toward *intervening* | 4-stage twin lifecycle | [09] survey §1–6 |
+| Horizon: the twin as the factory's **intelligence layer** — passive → intelligent → **agentic AI twins** (explain what happened, simulate what could, recommend what to do) | AI-native factory | [17] (vendor-sponsored — directional) |
+| Architecture it slots into: twin + physical-entity interface + external-data interface, six AI slots (perception → … → operator support) | Digital Twin System (DTS) | [24] |
+| Interop stance: **no universal DT standard exists** ([02][05][07][15][16]) and no standard DT data model either — our canonical JSONL + entity map *is* the de facto **data contract**; OPC UA / MQTT at instrumentation, OpenUSD for scene interchange, JSON-LD/OWL the semantic direction | standards before bespoke | [02], [17], [09] §8.5 |
+| Integration dimensions covered at PoC level: **operator / product / process** (people, materials, equipment); missing by design: product feedback, operator support, process actuation | 3-dimension integration | [02] Alfaro-Viquez et al. |
+| LLM-layer honesty: the survey's limit language is **physical fidelity, closed-loop stability, trustworthiness** — no production LLM-controlled twins exist; build **retrieval-grounded, citation-producing** features, and our own eval (no DT+LLM benchmarks exist) | trustworthiness by grounding | [09] §6, §8.3 |
+| Failure modes to watch: scene drift, schema drift, semantic gaps, alert fatigue, operator trust, edge–cloud gap | twin failure modes | [02]–[07] |
+
+Measurable outcomes (directional 🟡 — second-hand Gartner/McKinsey
+figures per the digests' ledger, not audited): downtime reduction,
+planning-time reduction, early quality warning [13]. The energy-sector
+review's transferable lesson: **hybrid** model-based + data-based
+systems beat pure ML (98.3% fault detection) — the twin's ERP process
+knowledge is what makes camera detections hybrid instead of a second
+standalone detector [13].
+
+---
+
 ## 🗺️ Roadmap to the milestone
 
 | Phase | What it adds | Status |
@@ -144,11 +191,47 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 | P2 | Motion interpolation + conveyor seams | ✅ done |
 | **P2.5** | Connector seam (file-drop + SQLite stand-in), ts monotonicity fix, fast-start snapshots | ✅ done |
 | P1′ | Vision-derived unit ids + detection overlays on camera feeds | planned |
-| P3 | BarChart WIP views + flow graph | ✅ done (pending Mike's shot) |
+| P3 | BarChart WIP views + flow graph | ✅ code done — visual gate open (flow-graph fix in progress) |
+| P4 | AI layer: anomaly detection, "ask the factory", synthetic scenarios, agentic recommendations | horizon |
+
+Phase numbers follow each repo's `MISSION.md` (build order), not the
+generic P0–P4 list — when in doubt, the MISSION wins. Maturity rungs:
+H0–H3 = viewer de-risk; P0 = static 3D model; P1–P2 = **digital shadow**
+(P2V pipeline); P2.5–P3 = **live-data twin**; P1′ = perception (DTS
+slot 1); P4 = **predictive twin**.
+
+**P4 — the AI-native ladder** (ranked from the digests):
+
+1. **Unsupervised anomaly detection** on the canonical event stream —
+   no labeled failures needed; Tancredi 2022 food-plant precedent [04],
+   the closest published analog to this stack.
+2. **"Ask the factory"** — LLM/NL query layer over timeline + events,
+   RAG-grounded with citations to the underlying events + timestamps
+   (conversational accountability) — never free-form generation
+   [09] §6.1.
+3. **DT as data factory** — synthetic scenarios from the Blender scene
+   to train/validate the analytics layer [02].
+4. **Camera↔scene registration** (calibrated extrinsics + homography)
+   overlaying detections on the 3D view [05].
+5. **Model-update automation** — the cheapest path to twin-like
+   self-maintenance without actuation risk (DTS slot 2) [24].
+6. **Agentic recommendations, human-governed** — recommend first
+   (MAPE-K perception/analysis/planning), bounded autonomy later
+   [09] §6.2, [17], [24].
+
+Anti-pattern named in [17]: **"accidental architecture"** — one-off
+pilot builds that must be rebuilt per use case. Our repeatable template
+(config → scene → connector → viewer) is the answer; every new use
+case's data needs go into the schema *before* the first use case ships.
 
 The milestone: the twin running against **live or simulated data**,
 continuously surfacing flow issues — the read-only projection becomes the
-thing operators actually watch.
+thing operators actually watch. Outcome framing (directional [13],
+[17]): unplanned-downtime reduction, planning-time reduction, early
+quality warning — the named high-value use cases (predictive
+maintenance, quality inspection, line balancing, energy management).
+Every gate is verified against explicit criteria; every visual is
+motion-honest — values come only from state, nothing is fabricated.
 
 ---
 
@@ -192,7 +275,7 @@ uv run erp-hello-world  # 3. replay into the Rerun viewer on :9876 (blocks — r
 
 uv run erp-hello-world --save run/erp.rrd       # …or record headless
 uv run rerun rrd verify run/erp.rrd             # integrity check
-uv run pytest                                   # 36 tests
+uv run pytest                                   # 42 tests
 
 # P2.5 — alternate source + fast start
 uv run erp-fake --target sqlite                 # populate run/erp.db (SQLite stand-in)

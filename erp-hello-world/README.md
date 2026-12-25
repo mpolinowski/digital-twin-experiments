@@ -7,7 +7,14 @@ throughput — over the real Blender floor from `../blender-hello-world`
 when its `run/mesh.npz` exists.
 
 **ERP stays the system of record.** The twin is a read-only projection;
-nothing here writes back.
+nothing here writes back. In twin vocabulary: this repo is the
+**P2V (physical-to-virtual) pipeline** + analytics layer of a
+**process twin**; the running system is a **digital shadow** (Kritzinger
+ladder) — automated P2V, deliberately **no V2P**. Read-only is a design
+stance: *the twin is a projection, not a control plane* [23], [25]. The
+canonical JSONL + entity map is the project's **data contract** — the
+de facto interop standard (no universal DT standard exists; OPC UA/MQTT
+come at instrumentation) [02].
 
 ## Quick start
 
@@ -100,9 +107,15 @@ could run backwards).
 
 ## Out of scope (later steps)
 
-- vision-derived unit ids, detection overlays (P1′)
+- vision-derived unit ids, detection overlays (P1′) — DTS slot 1
+  perception; hybrid-model input for the anomaly layer [13]
 - a real ERP poller (DB view / API) — the connector seam is proven
   with file drop + SQLite; a poller is one more connector, the
   adapter untouched
+- P4 AI layer (goals from the DigiTwin digests): unsupervised anomaly
+  detection on the event stream (food-plant precedent [04]),
+  RAG-grounded "ask the factory" queries with event citations
+  [09] §6.1, synthetic scenarios from the Blender scene (DT as data
+  factory) [02], human-governed agentic recommendations [17], [24]
 
 See `MISSION.md` for the plan, verified numbers and success criteria.

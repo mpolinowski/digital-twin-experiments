@@ -7,6 +7,12 @@ Blender builds a small factory scene (same zone layout as
 the same bridge contract the warehouse digital twin uses. A tiny Rerun
 viewer loads that file and renders it as a single `rr.Mesh3D`.
 
+In twin vocabulary: the scene is the **virtual model** — the
+**as-designed / as-made** geometry layer [20]. A 3D model is a
+foundational *component* of a twin, not a twin [23]; twin-ness arrives
+when live ERP/vision data flows over it (P1+). The `mesh.npz` contract
+is the scene↔twin **data contract**.
+
 ## Quick start
 
 ```bash

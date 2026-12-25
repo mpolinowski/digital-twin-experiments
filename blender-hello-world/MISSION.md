@@ -4,6 +4,11 @@
 hello-world scale, using the same zone layout as `../rerun-hello-world`
 so the two recordings can be compared directly.
 
+Twin framing: the scene is the **virtual model** (as-designed/as-made
+geometry [20]); `mesh.npz` is the scene↔twin **data contract**. Later
+steps layer **as-used** data (ERP events, vision) on top — a 3D model
+alone is a component of a twin, not a twin [23].
+
 ## Bridge contract (`run/mesh.npz`)
 
 | key      | dtype   | shape  | meaning                                             |

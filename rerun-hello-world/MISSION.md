@@ -4,6 +4,8 @@
 
 **Parent project:** `creating-a-digital-twin` (Hermes skill). This repo is the Rerun sandbox; the twin itself lives elsewhere later. Phases after this: P0 Blender scene → `mesh.npz`, P1 vision pipeline, P2 ERP bridge, P3 integrated view (see skill).
 
+**Twin vocabulary:** the H steps de-risk the **data pipeline** (DTS slot 4) and the **visualization interfaces for non-experts** (DTS slot 6 [24]); the entity-path conventions below are the project's first **data contract**. The full twin is a **process twin** / Kritzinger **digital shadow** (root README, "Twin identity & source grounding").
+
 ## Ground-truth facts (verified 2026-12-24)
 
 1. Python **3.14.9** pinned (`.python-version`). `rerun-sdk==0.47.0` resolves (pulls `pyarrow==27.0.0`). `torch==2.16.0` and `ultralytics==8.4.254` also resolve on cp314 → **whole project stack stays on 3.14**; no fallback to 3.12 needed.
