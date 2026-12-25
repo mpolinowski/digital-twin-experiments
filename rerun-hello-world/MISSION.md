@@ -2,14 +2,14 @@
 
 **Mission:** Prove the Rerun loop — log → view → record → replay — on this machine, using the exact patterns the food-factory digital twin will build on. Smallest possible project that de-risks the viewer before any Blender scene, detection or ERP work exists.
 
-**Parent project:** `food-factory-twin` (Hermes skill). This repo is the Rerun sandbox; the twin itself lives elsewhere later. Phases after this: P0 Blender scene → `mesh.npz`, P1 vision pipeline, P2 ERP bridge, P3 integrated view (see skill).
+**Parent project:** `creating-a-digital-twin` (Hermes skill). This repo is the Rerun sandbox; the twin itself lives elsewhere later. Phases after this: P0 Blender scene → `mesh.npz`, P1 vision pipeline, P2 ERP bridge, P3 integrated view (see skill).
 
 ## Ground-truth facts (verified 2026-12-24)
 
 1. Python **3.14.9** pinned (`.python-version`). `rerun-sdk==0.47.0` resolves (pulls `pyarrow==27.0.0`). `torch==2.16.0` and `ultralytics==8.4.254` also resolve on cp314 → **whole project stack stays on 3.14**; no fallback to 3.12 needed.
 2. rerun-sdk **not yet installed** in this project's venv (H0 does it).
 3. Viewer: `rr.init(..., spawn=True)` opens the desktop viewer; saved `.rrd` files are self-contained, replayable with `rerun <file>.rrd` — no server needed to review a shift later.
-4. API era is rerun-sdk 0.4x. Patterns/pitfalls: skill `food-factory-twin`, `references/rerun-viewer.md`. API ground truth: `~/Downloads/Rerun_Skills/rerun-source-code`.
+4. API era is rerun-sdk 0.4x. Patterns/pitfalls: skill `creating-a-digital-twin`, `references/rerun-viewer.md`. API ground truth: `~/Downloads/Rerun_Skills/rerun-source-code`.
 5. OpenCV frames are BGR → `rr.Image(bgr, color_model="BGR")` (matters from H1's image step on).
 6. Machine: RTX 5090 Laptop 24 GB (future detection), Blender 5.3.0 headless (future P0). Neither is needed here.
 7. Entry point: `pyproject.toml` declares `rerun-hello-world = "rerun_hello_world:main"` → `main()` must exist in `src/rerun_hello_world/__init__.py` (uv_build + src layout).

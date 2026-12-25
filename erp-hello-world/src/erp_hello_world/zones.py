@@ -2,7 +2,7 @@
 
 Units park on the zone pad OPPOSITE the machine so a tote marker never
 sits inside an opaque machine box (Rerun hides points inside solid
-geometry — see the food-factory-twin skill pitfalls).
+geometry — see the creating-a-digital-twin skill pitfalls).
 """
 
 from __future__ import annotations

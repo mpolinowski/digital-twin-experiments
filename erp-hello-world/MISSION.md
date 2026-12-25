@@ -230,7 +230,7 @@ force-layout params — only tune them if the fixed positions drift).
       at the snapshot ts (the flow graph is static — logged once in
       `main()`); `--from-snapshot` shows current bars + flow
 - [x] **Map extension**: `erp/wip_bars` added to the entity map in
-      the food-factory-twin skill's `references/rerun-viewer.md`
+      the creating-a-digital-twin skill's `references/rerun-viewer.md`
       (never improvise paths mid-project); `erp/stages/<unit_id>`
       stays unused
 - [x] **Tests**: flow components = 5 nodes / 4 directed edges matching

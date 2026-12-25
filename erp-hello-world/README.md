@@ -66,7 +66,7 @@ the adapter's job):
 2026-12-24T09:25:00Z|STAGE_IN|TOTE-00417|order=SO-88123|zone=process|station=station_mixer_01
 ```
 
-Canonical events follow the small vocabulary in the food-factory-twin
+Canonical events follow the small vocabulary in the creating-a-digital-twin
 skill (`order.received`, `material.intake`, `unit.stage.enter/exit`,
 `order.packed`, `order.shipped`, `alert.raised`). Unknown or malformed
 lines become `alert.raised` events with the raw line in `meta` — never
