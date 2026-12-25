@@ -1,0 +1,171 @@
+{
+ "conveyor": [
+  {
+   "x": -4.0,
+   "y": 0.0
+  },
+  {
+   "x": 1.0,
+   "y": 0.0
+  },
+  {
+   "x": 3.5,
+   "y": 0.0
+  },
+  {
+   "x": 6.0,
+   "y": 0.0
+  },
+  {
+   "x": 8.5,
+   "y": 0.0
+  },
+  {
+   "x": 11.0,
+   "y": 0.0
+  }
+ ],
+ "doorWidth": 1.0,
+ "doors": [
+  {
+   "a": "dock",
+   "b": "quality_lab",
+   "x": -4.05,
+   "y": 1.5
+  },
+  {
+   "a": "dock",
+   "b": "cold_store",
+   "x": -2.2,
+   "y": 1.5
+  },
+  {
+   "a": "dock",
+   "b": "order_office",
+   "x": -4.1,
+   "y": -1.5
+  },
+  {
+   "a": "dock",
+   "b": "cut",
+   "x": -1.5,
+   "y": 0.0
+  },
+  {
+   "a": "cut",
+   "b": "canning",
+   "x": 2.25,
+   "y": 0.0
+  },
+  {
+   "a": "canning",
+   "b": "pack",
+   "x": 4.75,
+   "y": 0.0
+  },
+  {
+   "a": "pack",
+   "b": "load",
+   "x": 7.25,
+   "y": 0.0
+  },
+  {
+   "a": "load",
+   "b": "ship",
+   "x": 9.75,
+   "y": 0.0
+  }
+ ],
+ "rooms": [
+  {
+   "color": "#5a8cc8",
+   "id": "dock",
+   "label": "RECEIVING DOCK",
+   "steps": "steps 5-6",
+   "x0": -5.2,
+   "x1": -1.5,
+   "y0": -1.5,
+   "y1": 1.5
+  },
+  {
+   "color": "#e6aa5a",
+   "id": "cut",
+   "label": "CUT",
+   "steps": "step 8",
+   "x0": -1.5,
+   "x1": 2.25,
+   "y0": -1.5,
+   "y1": 1.5
+  },
+  {
+   "color": "#c878a0",
+   "id": "canning",
+   "label": "CANNING",
+   "steps": "step 9",
+   "x0": 2.25,
+   "x1": 4.75,
+   "y0": -1.5,
+   "y1": 1.5
+  },
+  {
+   "color": "#96c878",
+   "id": "pack",
+   "label": "PACKING",
+   "steps": "step 10",
+   "x0": 4.75,
+   "x1": 7.25,
+   "y0": -1.5,
+   "y1": 1.5
+  },
+  {
+   "color": "#aa96dc",
+   "id": "load",
+   "label": "LOADING",
+   "steps": "step 11",
+   "x0": 7.25,
+   "x1": 9.75,
+   "y0": -1.5,
+   "y1": 1.5
+  },
+  {
+   "color": "#c87878",
+   "id": "ship",
+   "label": "SHIP",
+   "steps": "step 12",
+   "x0": 9.75,
+   "x1": 12.2,
+   "y0": -1.5,
+   "y1": 1.5
+  },
+  {
+   "color": "#78bebe",
+   "id": "quality_lab",
+   "label": "QUALITY LAB",
+   "steps": "step 7",
+   "x0": -5.2,
+   "x1": -2.9,
+   "y0": 1.5,
+   "y1": 3.7
+  },
+  {
+   "color": "#78bee6",
+   "id": "cold_store",
+   "label": "COLD STORE",
+   "steps": "ambient \u00b7 telemetry",
+   "x0": -2.9,
+   "x1": -0.1,
+   "y0": 1.5,
+   "y1": 3.7
+  },
+  {
+   "color": "#bebe96",
+   "id": "order_office",
+   "label": "ORDER OFFICE",
+   "steps": "steps 1-4 \u00b7 paperwork",
+   "x0": -5.2,
+   "x1": -3.0,
+   "y0": -3.7,
+   "y1": -1.5
+  }
+ ]
+}

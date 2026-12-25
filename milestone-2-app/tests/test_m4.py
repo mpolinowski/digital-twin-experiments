@@ -146,3 +146,92 @@ def test_position_at_waits_then_moves_on_long_gaps():
 
     # AND at the arrival it is exactly at the destination:
     assert motion.position_at(path, t1) == cut_anchor
+
+# --------------------------------------------------------------------------
+# N2 — floor plan contract (layout_json geometry must be self-consistent;
+# the TS wall builder consumes exactly this shape)
+# --------------------------------------------------------------------------
+
+
+def _floor() -> dict:
+    from milestone_2_app.viewer import layout_json
+
+    return layout_json()["floor"]
+
+
+def test_floor_rooms_cover_every_motion_zone():
+    # GIVEN the floor plan:
+    floor = _floor()
+    room_ids = {r["id"] for r in floor["rooms"]}
+
+    # THEN every motion zone in ZONES has a room to live in:
+    from milestone_2_app.zones import ZONES
+
+    assert set(ZONES) <= room_ids
+    # AND every room is a valid rect:
+    for r in floor["rooms"]:
+        assert r["x0"] < r["x1"] and r["y0"] < r["y1"]
+
+
+def test_floor_doors_lie_on_the_shared_edge_of_their_rooms():
+    # GIVEN the floor plan:
+    floor = _floor()
+    rooms = {r["id"]: r for r in floor["rooms"]}
+
+    # THEN each door's point lies on an edge shared by both of its rooms
+    # (within a hair — the geometry is hand-placed, not solved):
+    for door in floor["doors"]:
+        a, b = rooms[door["a"]], rooms[door["b"]]
+        shared_h = a["y0"] == b["y1"] or a["y1"] == b["y0"]  # north/south edges
+        shared_v = a["x0"] == b["x1"] or a["x1"] == b["x0"]  # east/west edges
+        assert shared_h or shared_v, f"{door['a']}|{door['b']} share no edge"
+        if shared_h:
+            y = a["y0"] if a["y0"] == b["y1"] else a["y1"]
+            assert abs(door["y"] - y) < 1e-9
+            lo = max(a["x0"], b["x0"])
+            hi = min(a["x1"], b["x1"])
+        else:
+            x = a["x0"] if a["x0"] == b["x1"] else a["x1"]
+            assert abs(door["x"] - x) < 1e-9
+            lo = max(a["y0"], b["y0"])
+            hi = min(a["y1"], b["y1"])
+        assert lo - 1e-9 <= door["x"] <= hi + 1e-9 or \
+               lo - 1e-9 <= door["y"] <= hi + 1e-9
+
+
+def test_conveyor_passes_through_every_strip_door():
+    # GIVEN the floor plan:
+    floor = _floor()
+    conv = [(p["x"], p["y"]) for p in floor["conveyor"]]
+
+    # THEN every conveyor point is on y=0 (the seams are the anchor line):
+    assert all(abs(y) < 1e-9 for _, y in conv)
+    # AND x is strictly increasing (west -> east flow, no backtracking):
+    assert all(x0 < x1 for (x0, _), (x1, _) in zip(conv, conv[1:]))
+    # AND every strip-partition door (vertical edge, y=0) sits between two
+    # consecutive conveyor points — the seam physically passes each doorway:
+    doors_on_line = [d for d in floor["doors"] if abs(d["y"]) < 1e-9]
+    assert len(doors_on_line) == 5  # dock|cut, cut|canning, canning|pack, pack|load, load|ship
+    for d in doors_on_line:
+        xs = [x for x, _ in conv]
+        assert any(x0 < d["x"] < x1 for x0, x1 in zip(xs, xs[1:]))
+
+
+def test_conveyor_endpoints_are_motion_anchors():
+    # GIVEN the floor plan + the motion zones:
+    floor = _floor()
+    zones = {z["id"]: (z["x"], z["y"]) for z in layout_zones()}
+
+    # THEN each conveyor endpoint equals its zone's dwell anchor — seams
+    # and motion can never drift apart:
+    expected = {"dock": 0, "cut": 1, "canning": 2, "pack": 3, "load": 4, "ship": 5}
+    for i, zone_id in enumerate(["dock", "cut", "canning", "pack", "load", "ship"]):
+        p = floor["conveyor"][i]
+        zx, zy = zones[zone_id]
+        assert (p["x"], p["y"]) == (zx, zy), zone_id
+
+
+def layout_zones() -> list[dict]:
+    from milestone_2_app.viewer import layout_json
+
+    return layout_json()["zones"]

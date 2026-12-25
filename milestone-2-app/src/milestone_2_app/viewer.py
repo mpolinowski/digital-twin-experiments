@@ -73,11 +73,16 @@ class TwinHandler(SimpleHTTPRequestHandler):
 
 
 def layout_json() -> dict:
-    """The N1 layout contract: zones + kind colours, straight from zones.py.
+    """The layout contract: zones, kind colours, and the N2 floor plan.
 
-    N2 extends this into the full floor plan (walls, doors, anchors,
-    conveyor seams). Coordinates are zones.py's 2D plan frame (x, y,
-    meters) — the web client maps y to Babylon's z.
+    Everything the web client draws comes from here — layout is data, not
+    code. Coordinates are zones.py's plan frame (x, y, meters); the client
+    maps y to Babylon's z.
+
+    ``floor`` carries the architectural plan: rooms (rects), doors (gaps
+    in shared edges), the conveyor polyline and per-room labels. The
+    client derives wall segments from rooms+doors (pure function, tested
+    headless) — Python never ships pre-computed wall geometry.
     """
     return {
         "zones": [
@@ -88,6 +93,24 @@ def layout_json() -> dict:
             kind: _hex(rgb) for kind, rgb in zones.KIND_RGB.items()
         },
         "stepZone": dict(zones.STEP_ZONE),
+        "floor": {
+            "rooms": [
+                {
+                    "id": rid,
+                    "x0": r[0], "y0": r[1], "x1": r[2], "y1": r[3],
+                    "color": _hex(r[4]),
+                    "label": zones.ROOM_LABEL[rid],
+                    "steps": zones.STEP_OF_ROOM[rid],
+                }
+                for rid, r in zones.FLOOR_ROOMS.items()
+            ],
+            "doors": [
+                {"a": a, "b": b, "x": x, "y": y}
+                for a, b, x, y in zones.FLOOR_DOORS
+            ],
+            "doorWidth": zones.DOOR_WIDTH,
+            "conveyor": [{"x": x, "y": y} for x, y in zones.CONVEYOR],
+        },
     }
 
 
