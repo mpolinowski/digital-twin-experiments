@@ -111,6 +111,14 @@ carries a finding — one decision closes both rows).
 | `run-m3/` | `ts_desync` + watchdog + agent demo | 266 | FND-W-001 timing_desync (high) → resolved by human via MCP |
 | `run-m3-cold/` | `cold_drift` + watchdog | 264 | FND-W-001 telemetry_quality_drift (medium) → left open for the human |
 
+![M4 gate — Floor tab at shift end: zones, entity dots, orders, findings](./assets/digital-twin-milestone1_01.jpg)
+
+M4 gate — Floor tab. All seven zone pads labeled; entity dots appear only in the four zones holding inventory at shift end (dock, cut, pack, ship) and are absent from cold store, canning and loading — consistent with the `[2, 24, 0, 24, 0, 4]` WIP bars on the ERP tab (dots sharing an anchor overlap into a few pixels; the numbers are the evidence). The Orders panel shows ORD-2026-0001 closed; Findings shows FND-W-001 RESOLVED with its evidence refs — the log-beats-sidecar merge on screen — beside ESC-W-001 (high, CAN-003, timing_plausibility). Every `erp/` stream in the tree carries data ticks: the canonical log drives the whole view.
+
+![M4 gate — ERP tab: WIP bars, quality gates, telemetry and throughput](./assets/digital-twin-milestone1_02.jpg)
+
+M4 gate — ERP tab. WIP bars at the end-state heights; quality gates "pass 80 · conditional 0 · fail 0 — all inspections passed"; cold-store °C against the 2–6 gate window and cumulative throughput per step render on the same timeline. Known deviation, documented in MISSION: at the captured cursor the two line charts are empty — the `TimeSeriesView` pinning kwarg is a silent no-op in rerun-sdk 0.47, so they fall back to the ~1-minute window around the cursor. Data arrival is proven independently (stream ticks in the Floor shot, 64/64 tests asserting exact values); the `overrides={entity_path}` fix path is tracked as follow-up.
+
 ## Conventions
 
 - **Stdlib-only core** — the app core (process, store, watchdog, mcp_server)
@@ -144,7 +152,7 @@ tests/test_m4.py   12   viewer replay, entity motion, panels, read-only
 
 Run: `.venv/bin/python -m pytest tests/ -q` → **64 passed**.
 
-## M4 — live view (built; gate: Mike's screenshots)
+## M4 — live view (built; gate passed — evidence above)
 
 `m1-viewer --run-dir run-m3` replays the canonical log into Rerun:
 **Floor tab** — zone pads, labeled anchors, conveyor seams, entity motion
@@ -154,5 +162,6 @@ step, WIP bars, quality gates. Both committed runs record + verify clean
 (`run/view.rrd`, `run-m3/view.rrd` — gitignored, rebuildable). The
 findings panel merges process `finding_reported` events with the
 watchdog sidecar; the log's `finding_resolved` outranks the sidecar's
-status. Gate: Mike's screenshots to `assets/`, vision-verified before
-close. See `MISSION.md` → `### M4`.
+status. Gate passed 2026-12-25: Mike's screenshots in `assets/`,
+vision-verified against the criteria (embedded above). See
+`MISSION.md` → `### M4`.
