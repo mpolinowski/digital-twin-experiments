@@ -17,6 +17,10 @@ erp-hello-world = "erp_hello_world.viewer:main"
 erp-adapter = "erp_hello_world.adapter:main"
 erp-fake = "erp_hello_world.fake_erp:main"
 erp-snapshot = "erp_hello_world.snapshot:main"
+erp-anomaly-scan = "erp_hello_world.anomaly:main"
+erp-scenario = "erp_hello_world.scenarios:main"
+erp-ask = "erp_hello_world.ask:main"
+erp-recommend = "erp_hello_world.advise:main"
 
 [dependency-groups]
 dev = [

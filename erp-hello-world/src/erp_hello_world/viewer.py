@@ -27,7 +27,7 @@ import numpy as np
 import rerun as rr
 import rerun.blueprint as rrb
 
-from . import motion
+from . import anomaly, advise, motion
 from .adapter import read_events
 from .snapshot import load_snapshot, restore as restore_snapshot
 from .state import State  # re-exported: snapshot builder + tests use it
@@ -80,6 +80,9 @@ def blueprint() -> rrb.Blueprint:
         rrb.Vertical(
             rrb.TextDocumentView(origin="erp/orders", name="Orders"),
             rrb.TextDocumentView(origin="erp/alerts", name="Alerts"),
+            rrb.TextDocumentView(origin="erp/anomalies", name="Findings"),
+            rrb.TextDocumentView(
+                origin="erp/recommendations", name="Advice"),
         ),
         column_shares=[2.5, 1],
         name="Floor",
@@ -280,6 +283,26 @@ def log_wip_bars(state: State) -> None:
         color=[zone_rgb(zone_id) for zone_id in ZONES]))
 
 
+def log_ai_layer(events: list[dict]) -> tuple[list, list]:
+    """P4 derived layer: anomaly findings + ADVISORY recommendations as
+    static TextDocuments at erp/anomalies / erp/recommendations.
+
+    Read-only by construction: the scan consumes the canonical log and
+    writes documents — never events. Returns (findings, recommendations)
+    for tests and the [ai] summary line.
+    """
+    findings = anomaly.run_anomaly_scan(events)
+    recs = advise.recommend(findings)
+    rr.log("erp/anomalies", rr.TextDocument(
+        anomaly.findings_markdown(findings),
+        media_type=rr.MediaType.MARKDOWN), static=True)
+    rr.log("erp/recommendations", rr.TextDocument(
+        advise.recommendations_markdown(recs),
+        media_type=rr.MediaType.MARKDOWN), static=True)
+    print(f"[ai] findings={len(findings)} recommendations={len(recs)}")
+    return findings, recs
+
+
 def _log_restored_state(state: State, paths: dict,
                         snap_ts: str | None) -> None:
     """Log the projected state once at the snapshot ts — the fast-start
@@ -318,6 +341,8 @@ def replay(events_path: pathlib.Path,
     """
     state = State()
     events = list(read_events(events_path))
+    all_events = list(events)  # full history: the AI-layer scan sees
+                               # everything, even in snapshot mode
     paths = motion.build_paths(events)
 
     if snapshot_path is not None:
@@ -366,6 +391,12 @@ def replay(events_path: pathlib.Path,
                                           SAMPLE_DT_SECONDS):
                 rr.set_time("shift", timestamp=ts)
                 log_units_at(paths, ts)
+
+    # AI layer (P4): derived findings over the FULL log, logged once as
+    # static documents. The scan is a whole-log analysis, not per-event
+    # state; static=True (like the flow graph) keeps it visible at any
+    # cursor position, and the panel titles state the derivation scope.
+    log_ai_layer(all_events)
 
     return state
 
