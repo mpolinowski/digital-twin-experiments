@@ -10,16 +10,21 @@ on long gaps. Real sqlite, real event logs, no mocks (MISSION
 non-negotiable).
 
 Deferred (logged in MISSION.md, replaced as the web viewer lands):
-  test_wip_bars_end_state_matches_event_trail   -> N3 (TS WIP counters)
-  test_throughput_is_cumulative_per_step        -> N4 (throughput panel)
-  test_orders_panel_tracks_the_lifecycle        -> N4 (orders panel)
-  test_findings_panel_log_outranks_sidecar_status -> N4 (findings panel;
-      also needs its own committed evidence dir, not milestone-1's run-m3)
-  test_clean_run_findings_panel_is_empty        -> N4 (findings panel)
-  test_replay_never_writes_to_the_run_dir       -> N3 (read-only replay gate)
-  test_blueprint_builds                         -> N2 (NullEngine scene smoke)
-  test_recording_saves_and_verifies_clean       -> N4 (recording = the
-      committed canonical log; the rrd verify gate has no Babylon analogue)
+  test_wip_bars_end_state_matches_event_trail   -> N3 ✅ web/test/position.test.ts
+      (wipAt oracle parity at every sample + synthetic rule fixtures)
+  test_throughput_is_cumulative_per_step        -> N4 ✅ web/test/panels.test.ts
+      (monotonic per-step fold over run/events.jsonl) + test_snapshot_fold below
+  test_orders_panel_tracks_the_lifecycle        -> N4 ✅ web/test/panels.test.ts
+      (placed -> shipped -> closed over the committed log)
+  test_findings_panel_log_outranks_sidecar_status -> N4 ✅ run-findings/ is this
+      mission's own evidence dir (ts_desync cycle + the agent demo's real MCP
+      resolution); panels.test.ts asserts the log outranks the sidecar
+  test_clean_run_findings_panel_is_empty        -> N4 ✅ panels.test.ts over run/
+  test_replay_never_writes_to_the_run_dir       -> N3 ✅ test_replay_never_writes below
+  test_blueprint_builds                         -> N2 ✅ NullEngine scene smoke
+  test_recording_saves_and_verifies_clean       -> N4 ✅ the committed canonical
+      logs (run/events.jsonl, run-findings/events.jsonl) ARE the recording;
+      the rrd verify gate has no Babylon analogue.
 """
 from __future__ import annotations
 
@@ -30,6 +35,20 @@ from milestone_2_app import motion
 from milestone_2_app.process import run_cycle
 from milestone_2_app.store import Store, read_events
 from milestone_2_app.zones import unit_anchor
+
+# milestone-2-app/ — the committed evidence dirs (run/, run-findings/)
+# live here; tests asserting against them read the real logs, never mocks.
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def read_sidecar(run_dir: Path) -> list[dict]:
+    """The watchdog sidecar, if the run has one (clean runs don't)."""
+    path = run_dir / "findings.jsonl"
+    if not path.exists():
+        return []
+    import json
+
+    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
 
 
 def _fresh_cycle(tmp_path: Path, scenario: str = "clean") -> Path:
@@ -322,3 +341,68 @@ def test_layout_contract_carries_the_jitter_extent():
     zx, zy, _ = zones.ZONES["cut"]
     assert abs(a1[0] - zx) <= zones.JITTER_EXTENT + 1e-12
     assert abs(a1[1] - zy) <= zones.JITTER_EXTENT + 1e-12
+
+
+# --- N4: the Option-B snapshot fold (server-side diagnostic route) ------------------
+
+
+def test_snapshot_fold_matches_the_log_over_committed_evidence():
+    # GIVEN the committed clean run (real log, no mocks, no sidecar):
+    events = read_events(ROOT / "run")
+    from milestone_2_app.snapshot import build_snapshot
+
+    # WHEN folding server-side:
+    snap = build_snapshot(events, [])
+
+    # THEN the fold's panels agree with what the client derives:
+    meta = snap["meta"]
+    assert meta["events"] == len(events)
+    assert meta["t_start"] == events[0]["at"]
+    assert meta["t_end"] == events[-1]["at"]
+    # orders: one lifecycle, fully closed:
+    assert len(snap["orders"]) == 1
+    o = snap["orders"][0]
+    assert o["order_id"] == "ORD-2026-0001"
+    assert o["status"] == "closed"
+    assert o["shipped_at"] is not None and o["closed_at"] is not None
+    # throughput: cumulative per step, end state = 24/24/24/4/4:
+    assert snap["throughput"] == {
+        "quality": 24, "cut": 24, "canning": 24, "packing": 4, "loading": 4,
+    }
+    # gates: 80 pass, no non-pass:
+    assert snap["gates"]["counts"] == {"pass": 80, "conditional": 0, "fail": 0}
+    assert snap["gates"]["non_pass"] == []
+    # clean run: no escalations, no findings:
+    assert snap["escalations"] == []
+    assert snap["findings"] == []
+    # telemetry: cold store temp_c, three readings in band:
+    cold = next((s for s in snap["telemetry"] if s["key"] == "cold_store/temp_c"), None)
+    assert cold is not None
+    assert len(cold["points"]) == 3
+    assert all(2.0 <= p["value"] <= 6.0 for p in cold["points"])
+
+
+def test_snapshot_fold_log_outranks_sidecar_on_the_findings_evidence():
+    # GIVEN the committed ts_desync evidence — the sidecar says FND-W-001
+    # is open, while the log carries the agent demo's resolution:
+    from milestone_2_app.snapshot import build_snapshot
+
+    sidecar = read_sidecar(ROOT / "run-findings")
+    assert len(sidecar) == 1 and sidecar[0]["finding_id"] == "FND-W-001"
+    assert sidecar[0]["status"] == "open"
+
+    # WHEN folding the full log:
+    snap = build_snapshot(read_events(ROOT / "run-findings"), sidecar)
+
+    # THEN the log's finding_resolved wins (same rule as panels.ts):
+    assert len(snap["findings"]) == 1
+    f = snap["findings"][0]
+    assert f["finding_id"] == "FND-W-001"
+    assert f["status"] == "resolved"
+    assert f["resolved_by"] == "human"
+    # AND the escalation opened by the watchdog scan, resolved by the demo:
+    assert len(snap["escalations"]) == 1
+    e = snap["escalations"][0]
+    assert e["escalation_id"] == "ESC-W-001"
+    assert e["severity"] == "high"
+    assert e["resolved_at"] is not None

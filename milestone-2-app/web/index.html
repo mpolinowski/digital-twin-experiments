@@ -14,10 +14,45 @@
   </header>
   <canvas id="renderCanvas"></canvas>
 
-  <aside id="wip">
-    <h2>WIP by zone</h2>
-    <div id="wipRows"></div>
-    <div id="wipTotal">on floor: 0</div>
+  <aside id="sidebar">
+    <section id="wip">
+      <h2>WIP by zone</h2>
+      <div id="wipRows"></div>
+      <div id="wipTotal">on floor: 0</div>
+    </section>
+
+    <section id="throughput">
+      <h2>Throughput (cumulative)</h2>
+      <div id="tpRows"></div>
+    </section>
+
+    <section id="gates">
+      <h2>Quality gates</h2>
+      <div id="gateChips"></div>
+      <div id="gateNonPass" class="panel-note">all gates passed</div>
+    </section>
+
+    <section id="cold">
+      <h2>Cold store</h2>
+      <div id="coldTemp" class="cold-temp">--</div>
+      <canvas id="coldSpark" width="240" height="48"></canvas>
+      <div class="panel-note">band 2.0–6.0 °C · telemetry_read events</div>
+    </section>
+
+    <section id="orders">
+      <h2>Orders</h2>
+      <div id="orderRows" class="panel-note">no orders yet</div>
+    </section>
+
+    <section id="escalations">
+      <h2>Escalations</h2>
+      <div id="escRows" class="panel-note">no escalations</div>
+    </section>
+
+    <section id="findings">
+      <h2>Findings</h2>
+      <div id="findRows" class="panel-note">no findings — clean shift</div>
+    </section>
   </aside>
 
   <footer id="controls">

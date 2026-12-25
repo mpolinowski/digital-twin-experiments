@@ -3,6 +3,8 @@
 // and m2-viewer serves at /events.jsonl. The log is the source of
 // truth; every position, WIP count and panel on screen derives from it.
 
+import type { SidecarFinding } from "./panels.ts";
+
 export type EventRecord = {
   at: string;
   event_id: string;
@@ -15,6 +17,18 @@ export async function fetchLog(url = "/events.jsonl"): Promise<EventRecord[]> {
   if (res.status === 404) return []; // emit hasn't started yet — retry next poll
   if (!res.ok) throw new Error(`log: HTTP ${res.status}`);
   return parseLog(await res.text());
+}
+
+// The watchdog sidecar (N4 findings panel). Same append-only JSONL
+// discipline; 404 means the watchdog never ran — an empty shift, not an
+// error. parseLog's truncated-last-line tolerance applies here too.
+export async function fetchSidecar(
+  url = "/findings.jsonl",
+): Promise<SidecarFinding[]> {
+  const res = await fetch(url, { cache: "no-store" });
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`sidecar: HTTP ${res.status}`);
+  return parseLog(await res.text()) as unknown as SidecarFinding[];
 }
 
 export function parseLog(text: string): EventRecord[] {

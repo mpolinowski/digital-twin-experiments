@@ -1,7 +1,9 @@
-// N3 — data-driven replay over the N2 floor plan: entity tokens derived
-// from the canonical event log (position.ts mirrors motion.py exactly),
-// one client clock with a scrub bar, per-zone WIP counters. The log is
-// the source of truth; nothing on screen is fabricated.
+// N3/N4 — data-driven replay over the N2 floor plan: entity tokens
+// derived from the canonical event log (position.ts mirrors motion.py
+// exactly), one client clock with a scrub bar, per-zone WIP counters,
+// and the N4 panels (panels.ts — orders / findings / escalations /
+// gates / cold store / throughput, same pure (log, t) contract). The
+// log is the source of truth; nothing on screen is fabricated.
 //
 // Deep-path imports (Babylon 9 canonical .js form — root imports pull the
 // whole engine into the entry chunk; the hello-world B0 lesson).
@@ -19,8 +21,17 @@ import type { Mesh } from "@babylonjs/core/Meshes/mesh.js";
 
 import { fetchLayout, type Layout, type Room } from "./layout.ts";
 import { wallsFromRooms } from "./floorplan.ts";
-import { fetchLog, type EventRecord } from "./log.ts";
+import { fetchLog, fetchSidecar, type EventRecord } from "./log.ts";
 import { buildPaths, positionAt, wipAt, type Sim } from "./position.ts";
+import {
+  escalationsAt,
+  findingsAt,
+  gatesAt,
+  ordersAt,
+  telemetryAt,
+  throughputAt,
+  type SidecarFinding,
+} from "./panels.ts";
 
 // --- scene frame -------------------------------------------------------------
 
@@ -197,6 +208,7 @@ function buildScene(layout: Layout): void {
 const app = {
   layout: null as Layout | null,
   events: [] as EventRecord[],
+  sidecar: [] as SidecarFinding[],
   sim: null as Sim | null,
   entities: new Map<string, Mesh>(),
   entityMats: new Map<string, StandardMaterial>(),
@@ -249,6 +261,244 @@ function buildWipPanel(layout: Layout): void {
     wipRowsEl.appendChild(row);
     wipRows.push({ zone, fill, count });
   }
+}
+
+// --- N4: panels — orders / findings / escalations / gates / cold / throughput -----
+//
+// Every panel is a pure function of (log, t) — panels.ts mirrors
+// milestone-1's viewer.replay() fold. The DOM update is signature-gated:
+// the derivation runs every 0.1 min like the WIP bars, but the DOM is
+// only touched when the derived rows actually changed.
+
+const tpRowsEl = document.getElementById("tpRows");
+const gateChipsEl = document.getElementById("gateChips");
+const gateNonPassEl = document.getElementById("gateNonPass");
+const coldTempEl = document.getElementById("coldTemp");
+const coldSparkEl = document.getElementById("coldSpark") as HTMLCanvasElement | null;
+const orderRowsEl = document.getElementById("orderRows");
+const escRowsEl = document.getElementById("escRows");
+const findRowsEl = document.getElementById("findRows");
+
+type TpRow = { step: string; fill: HTMLElement; count: HTMLElement };
+const tpRows: TpRow[] = [];
+const gateChips: Record<string, HTMLElement> = {};
+
+// Throughput rows follow the layout's step order (data, not code) —
+// plus any step the log shows that stepZone doesn't know (defensive).
+function buildThroughputPanel(layout: Layout): void {
+  if (!tpRowsEl) return;
+  for (const step of Object.keys(layout.stepZone)) addTpRow(step);
+}
+
+function addTpRow(step: string): TpRow | null {
+  if (!tpRowsEl) return null;
+  const existing = tpRows.find((r) => r.step === step);
+  if (existing) return existing;
+  const row = document.createElement("div");
+  row.className = "wip-row";
+  const name = document.createElement("span");
+  name.className = "wip-name";
+  name.textContent = step.toUpperCase();
+  const track = document.createElement("div");
+  track.className = "wip-track";
+  const fill = document.createElement("div");
+  fill.className = "wip-fill";
+  fill.style.background = "#6f8fbf";
+  track.appendChild(fill);
+  const count = document.createElement("span");
+  count.className = "wip-n";
+  count.textContent = "0";
+  row.append(name, track, count);
+  tpRowsEl.appendChild(row);
+  const tpRow = { step, fill, count };
+  tpRows.push(tpRow);
+  return tpRow;
+}
+
+function buildGateChips(): void {
+  if (!gateChipsEl) return;
+  for (const gate of ["pass", "conditional", "fail"]) {
+    const chip = document.createElement("span");
+    chip.className = `gate-chip ${gate}`;
+    const b = document.createElement("b");
+    b.textContent = "0";
+    chip.append(document.createTextNode(`${gate} `), b);
+    gateChipsEl.appendChild(chip);
+    gateChips[gate] = b;
+  }
+}
+
+function hhmm(ms: number | null): string {
+  if (ms === null) return "-";
+  return new Date(ms).toISOString().slice(11, 16);
+}
+
+function makeRow(title: string, badge: string | null, sub: string, detail: string | null): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "panel-row";
+  const head = document.createElement("div");
+  head.className = "row-title";
+  const id = document.createElement("span");
+  id.className = "row-id";
+  id.textContent = title;
+  head.appendChild(id);
+  if (badge !== null) {
+    const b = document.createElement("span");
+    b.className = `status-badge ${badge.toLowerCase()}`;
+    b.textContent = badge;
+    head.appendChild(b);
+  }
+  row.appendChild(head);
+  if (sub) {
+    const s = document.createElement("div");
+    s.className = "row-sub";
+    s.textContent = sub;
+    row.appendChild(s);
+  }
+  if (detail) {
+    const d = document.createElement("div");
+    d.className = "row-detail";
+    d.textContent = detail;
+    row.appendChild(d);
+  }
+  return row;
+}
+
+function rebuildList(el: HTMLElement | null, note: string | null, build: () => HTMLElement[]): void {
+  if (!el) return;
+  const built = build();
+  // Signature compare without re-rendering: stash the last HTML per list.
+  const sig = JSON.stringify(built.map((n) => n.outerHTML));
+  if (listSigs.get(el) === sig) return;
+  listSigs.set(el, sig);
+  el.textContent = "";
+  if (built.length === 0 && note !== null) {
+    const p = document.createElement("div");
+    p.className = "panel-note";
+    p.textContent = note;
+    el.appendChild(p);
+  }
+  for (const node of built) el.appendChild(node);
+}
+
+const listSigs = new WeakMap<HTMLElement, string>();
+
+// Cold-store sparkline: the temp_c series over the quality band. Pure
+// canvas — no Babylon, redrawn only when the series changes.
+function drawSparkline(series: { at: number; value: number }[]): void {
+  if (!coldSparkEl) return;
+  const ctx = coldSparkEl.getContext("2d");
+  if (!ctx) return;
+  const W = coldSparkEl.width;
+  const H = coldSparkEl.height;
+  ctx.clearRect(0, 0, W, H);
+  const lo = Math.min(2.0, ...series.map((p) => p.value)) - 0.5;
+  const hi = Math.max(6.0, ...series.map((p) => p.value)) + 0.5;
+  const y = (v: number) => H - ((v - lo) / (hi - lo)) * H;
+  // The band itself: green wash inside [2.0, 6.0].
+  ctx.fillStyle = "rgba(127, 191, 127, 0.12)";
+  ctx.fillRect(0, y(6.0), W, y(2.0) - y(6.0));
+  ctx.strokeStyle = "#3a4150";
+  ctx.beginPath();
+  ctx.moveTo(0, y(2.0));
+  ctx.lineTo(W, y(2.0));
+  ctx.moveTo(0, y(6.0));
+  ctx.lineTo(W, y(6.0));
+  ctx.stroke();
+  if (series.length === 0) return;
+  // x spread across the series' own time span (first -> last reading).
+  const t0 = series[0].at;
+  const span = Math.max(1, series.at(-1)!.at - t0);
+  const x = (at: number) => ((at - t0) / span) * (W - 8) + 4;
+  ctx.strokeStyle = "#8fb0d9";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  series.forEach((p, i) => {
+    const px = x(p.at);
+    const py = y(p.value);
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  ctx.stroke();
+  const last = series.at(-1)!;
+  ctx.fillStyle = last.value < 2.0 || last.value > 6.0 ? "#d97f7f" : "#7fbf7f";
+  ctx.beginPath();
+  ctx.arc(x(last.at), y(last.value), 2.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+let lastColdSig = "";
+
+function updatePanels(tMin: number): void {
+  const sim = app.sim;
+  if (!sim) return;
+  const tMs = sim.t0Ms + tMin * 60_000;
+
+  // Throughput — cumulative per step, bars scale to the largest count.
+  const tp = throughputAt(app.events, tMs);
+  let tpMax = 4;
+  for (const n of Object.values(tp)) if (n > tpMax) tpMax = n;
+  for (const row of tpRows) {
+    const n = tp[row.step] ?? 0;
+    row.fill.style.width = `${(n / tpMax) * 100}%`;
+    row.count.textContent = String(n);
+  }
+  for (const step of Object.keys(tp)) {
+    if (!tpRows.some((r) => r.step === step)) addTpRow(step);
+  }
+
+  // Quality gates — counts + the non-pass list.
+  const g = gatesAt(app.events, tMs);
+  for (const gate of Object.keys(gateChips)) {
+    gateChips[gate].textContent = String(g.counts[gate as keyof typeof g.counts]);
+  }
+  rebuildList(gateNonPassEl, "all gates passed", () =>
+    g.non_pass.map((np) =>
+      makeRow(np.entity_id, np.gate.toUpperCase(), `step ${np.step} · score ${String(np.score_total)}`,
+              np.reasons.length > 0 ? `reasons: ${np.reasons.join(", ")}` : null),
+    ),
+  );
+
+  // Cold store — latest °C + band check + sparkline.
+  const cold = telemetryAt(app.events, tMs, "cold_store", "temp_c");
+  const coldSig = JSON.stringify(cold);
+  if (coldSig !== lastColdSig) {
+    lastColdSig = coldSig;
+    const series = cold[0]?.points ?? [];
+    const latest = cold[0]?.latest ?? null;
+    if (coldTempEl) {
+      coldTempEl.textContent = latest === null ? "--" : `${latest.toFixed(1)} °C`;
+      coldTempEl.classList.toggle("out-of-band", latest !== null && (latest < 2.0 || latest > 6.0));
+    }
+    drawSparkline(series);
+  }
+
+  // Orders — lifecycle rows.
+  rebuildList(orderRowsEl, "no orders yet", () =>
+    ordersAt(app.events, tMs).map((o) =>
+      makeRow(o.order_id, o.status, `${o.customer} · ${o.product} · ${o.qty_cans} cans / ${o.qty_boxes} boxes`,
+              `placed ${hhmm(o.placed_at)} · shipped ${hhmm(o.shipped_at)} · closed ${hhmm(o.closed_at)}`),
+    ),
+  );
+
+  // Escalations — opened/resolved rows.
+  rebuildList(escRowsEl, "no escalations", () =>
+    escalationsAt(app.events, tMs).map((e) =>
+      makeRow(e.escalation_id, e.resolved_at !== null ? "RESOLVED" : "OPEN",
+              `${e.severity} · ${e.entity_id ?? "-"} · ${e.step ?? "-"}`,
+              e.resolution !== null ? e.resolution : e.detail),
+    ),
+  );
+
+  // Findings — the log outranks the sidecar, at every cursor.
+  rebuildList(findRowsEl, "no findings — clean shift", () =>
+    findingsAt(app.events, app.sidecar, tMs).map((f) =>
+      makeRow(f.finding_id, f.status.toUpperCase(), `${f.source} · ${f.check}`,
+              f.status === "resolved"
+                ? `resolved by ${f.resolved_by ?? "?"}: ${f.resolution ?? "-"}`
+                : f.sentence),
+    ),
+  );
 }
 
 function entityMaterial(kind: string): StandardMaterial {
@@ -340,10 +590,11 @@ function renderMinute(tMin: number): void {
   // The scrub bar follows the live clock; dragging it takes over.
   if (scrubEl && app.live) scrubEl.value = String(tMin);
 
-  // WIP refresh at 0.1-min granularity — same clock, not every frame.
+  // WIP + panels refresh at 0.1-min granularity — same clock, not every frame.
   if (Number.isNaN(lastWipMin) || Math.abs(tMin - lastWipMin) >= 0.1) {
     lastWipMin = tMin;
     updateWip(tMin);
+    updatePanels(tMin);
   }
 }
 
@@ -351,18 +602,23 @@ function renderMinute(tMin: number): void {
 
 async function poll(): Promise<void> {
   try {
-    const events = await fetchLog();
+    const [events, sidecar] = await Promise.all([fetchLog(), fetchSidecar()]);
     if (events.length === 0) return;
-    if (
+    const eventsChanged = !(
       app.events.length === events.length &&
       app.events.at(-1)?.event_id === events.at(-1)?.event_id
-    ) {
-      return; // unchanged — skip the rebuild
+    );
+    // The sidecar can change without a new event (the agent's
+    // report_finding write path) — panels follow both.
+    const sidecarChanged = JSON.stringify(sidecar) !== JSON.stringify(app.sidecar);
+    app.sidecar = sidecar;
+    if (eventsChanged) {
+      app.events = events;
+      app.sim = await buildPaths(events, app.layout!);
+      await rebuildEntities();
+      if (scrubEl) scrubEl.max = String(app.sim.tailMin);
     }
-    app.events = events;
-    app.sim = await buildPaths(events, app.layout!);
-    await rebuildEntities();
-    if (scrubEl) scrubEl.max = String(app.sim.tailMin);
+    if (eventsChanged || sidecarChanged) updatePanels(currentMinute());
   } catch (err) {
     console.warn("poll failed:", err);
   }
@@ -371,11 +627,18 @@ async function poll(): Promise<void> {
 // --- boot ------------------------------------------------------------------------
 
 async function boot(): Promise<void> {
-  const [layout, events] = await Promise.all([fetchLayout(), fetchLog()]);
+  const [layout, events, sidecar] = await Promise.all([
+    fetchLayout(),
+    fetchLog(),
+    fetchSidecar(),
+  ]);
   app.layout = layout;
   app.events = events;
+  app.sidecar = sidecar;
   buildScene(layout);
   buildWipPanel(layout);
+  buildThroughputPanel(layout);
+  buildGateChips();
 
   app.sim = await buildPaths(events, layout);
   await rebuildEntities();
@@ -389,12 +652,12 @@ async function boot(): Promise<void> {
     scrubEl.addEventListener("input", () => {
       app.live = false;
       app.scrubMin = Number(scrubEl.value);
-      setBadge("N3 · scrub");
+      setBadge("N4 · scrub");
     });
   }
   liveBtn?.addEventListener("click", () => {
     app.live = true;
-    setBadge("N3 · replay (live)");
+    setBadge("N4 · replay (live)");
   });
 
   engine.runRenderLoop(() => {
@@ -404,7 +667,7 @@ async function boot(): Promise<void> {
   window.setInterval(poll, 2000);
   window.addEventListener("resize", () => engine.resize());
 
-  setBadge(events.length === 0 ? "waiting for events…" : "N3 · replay (live)");
+  setBadge(events.length === 0 ? "waiting for events…" : "N4 · replay (live)");
 }
 
 boot().catch((err) => {

@@ -1,0 +1,238 @@
+// N4 panel tests — the replacements for milestone-1-app's deferred M4
+// viewer tests (mapped in tests/test_m4.py's docstring):
+//
+//   test_throughput_is_cumulative_per_step        -> throughput block
+//   test_orders_panel_tracks_the_lifecycle        -> orders block
+//   test_findings_panel_log_outranks_sidecar_status -> findings block
+//   test_clean_run_findings_panel_is_empty        -> clean-run block
+//
+// They run over the COMMITTED evidence dirs — run/ (clean cycle) and
+// run-findings/ (ts_desync cycle + the agent demo's real MCP resolution)
+// — so the assertions land on real logs, not mocks. No DOM: the panels
+// are pure functions of (events, tMs), asserted with node --test.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { parseAtMs } from "../src/position.ts";
+import { parseLog, type EventRecord } from "../src/log.ts";
+import {
+  escalationsAt,
+  findingsAt,
+  gatesAt,
+  ordersAt,
+  telemetryAt,
+  throughputAt,
+  type SidecarFinding,
+} from "../src/panels.ts";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, "..", ".."); // milestone-2-app/
+
+function loadLog(rel: string): EventRecord[] {
+  return parseLog(readFileSync(join(ROOT, rel), "utf-8"));
+}
+function loadSidecar(rel: string): SidecarFinding[] {
+  return readFileSync(join(ROOT, rel), "utf-8")
+    .split("\n")
+    .filter((l) => l.trim().length > 0)
+    .map((l) => JSON.parse(l) as SidecarFinding);
+}
+
+const cleanEvents = loadLog(join("run", "events.jsonl"));
+const findingsEvents = loadLog(join("run-findings", "events.jsonl"));
+const findingsSidecar = loadSidecar(join("run-findings", "findings.jsonl"));
+
+const T_START = parseAtMs("2026-12-25T06:00:00");
+const T_SHIFT_END = parseAtMs("2026-12-25T10:06:00"); // clean log's last event
+const T_BEFORE_DESYNC = parseAtMs("2026-12-25T12:00:00"); // after cycle, before the demo
+const T_END = parseAtMs("2026-12-25T14:14:15"); // after finding_resolved
+
+// --- throughput (replaces test_throughput_is_cumulative_per_step) ----------------
+
+test("throughput over the committed clean log is cumulative per step and never resets", () => {
+  // GIVEN the clean cycle's canonical log:
+  // WHEN folding step_passed counts at every sample minute:
+  const samples: Array<Record<string, number>> = [];
+  for (let m = 0; m <= 246; m += 10) {
+    samples.push(throughputAt(cleanEvents, T_START + m * 60_000));
+  }
+  // THEN counts only climb, and the end state matches M4's summary:
+  const steps = ["quality", "cut", "canning", "packing", "loading"];
+  for (const step of steps) {
+    let prev = 0;
+    for (const s of samples) {
+      const n = s[step] ?? 0;
+      assert.ok(n >= prev, `${step} went backwards: ${prev} -> ${n}`);
+      prev = n;
+    }
+  }
+  const end = throughputAt(cleanEvents, T_END);
+  assert.equal(end["quality"], 24);
+  assert.equal(end["cut"], 24);
+  assert.equal(end["canning"], 24);
+  assert.equal(end["packing"], 4);
+  assert.equal(end["loading"], 4);
+  // AND before the shift starts, nothing has passed:
+  assert.deepEqual(throughputAt(cleanEvents, T_START - 1), {});
+});
+
+// --- orders (replaces test_orders_panel_tracks_the_lifecycle) ---------------------
+
+test("orders panel tracks the full lifecycle: placed -> shipped -> closed", () => {
+  // GIVEN the clean cycle's log:
+  // BEFORE the order exists:
+  assert.deepEqual(ordersAt(cleanEvents, T_START - 1), []);
+  // WHEN crossing order_placed (06:00):
+  const placed = ordersAt(cleanEvents, T_START);
+  assert.equal(placed.length, 1);
+  assert.equal(placed[0].order_id, "ORD-2026-0001");
+  assert.equal(placed[0].status, "placed");
+  assert.equal(placed[0].customer, "Demo Grocer Co.");
+  // WHEN crossing order_shipped (09:50):
+  const shipped = ordersAt(cleanEvents, parseAtMs("2026-12-25T09:50:00"));
+  assert.equal(shipped[0].status, "shipped");
+  assert.ok(shipped[0].shipped_at !== null);
+  // THEN at the end of the log the order shows its full lifecycle:
+  const final = ordersAt(cleanEvents, T_END);
+  assert.equal(final[0].order_id, "ORD-2026-0001");
+  assert.equal(final[0].status, "closed");
+  assert.ok(final[0].closed_at !== null);
+  assert.ok(final[0].shipped_at !== null);
+});
+
+// --- quality gates ------------------------------------------------------------------
+
+test("quality gates count pass/conditional/fail and list every non-pass", () => {
+  // GIVEN the clean cycle — every gate passed:
+  const end = gatesAt(cleanEvents, T_END);
+  assert.equal(end.counts.pass, 80);
+  assert.equal(end.counts.conditional, 0);
+  assert.equal(end.counts.fail, 0);
+  assert.deepEqual(end.non_pass, []);
+  // AND before the shift:
+  const start = gatesAt(cleanEvents, T_START - 1);
+  assert.deepEqual(start.counts, { pass: 0, conditional: 0, fail: 0 });
+});
+
+test("gatesAt captures conditional and fail gates in the non_pass list", () => {
+  // GIVEN a synthetic log with one conditional and one fail inspection:
+  const synthetic: EventRecord[] = [
+    {
+      at: "2026-12-25T08:00:00",
+      event_id: "EV-1",
+      type: "inspection_recorded",
+      payload: {
+        entity_id: "PIN-099", step: "quality", gate: "conditional",
+        decision: "manual", score_total: 5.5, reasons: ["discolouration"],
+      },
+    },
+    {
+      at: "2026-12-25T08:01:00",
+      event_id: "EV-2",
+      type: "inspection_recorded",
+      payload: {
+        entity_id: "CAN-099", step: "canning", gate: "fail",
+        decision: "auto", score_total: 9.0, reasons: ["seal"],
+      },
+    },
+  ];
+  // WHEN folding after both:
+  const g = gatesAt(synthetic, parseAtMs("2026-12-25T09:00:00"));
+  // THEN counts split and non_pass carries both, with reasons:
+  assert.deepEqual(g.counts, { pass: 0, conditional: 1, fail: 1 });
+  assert.equal(g.non_pass.length, 2);
+  assert.deepEqual(g.non_pass[0], {
+    entity_id: "PIN-099", step: "quality", gate: "conditional",
+    score_total: 5.5, reasons: ["discolouration"],
+  });
+  assert.equal(g.non_pass[1].gate, "fail");
+});
+
+// --- findings (replaces test_findings_panel_log_outranks_sidecar_status
+//            and test_clean_run_findings_panel_is_empty) ----------------------------
+
+test("findings: the log's finding_resolved outranks the sidecar's stale open status", () => {
+  // GIVEN the committed ts_desync evidence: the watchdog sidecar still
+  // says FND-W-001 is open, while the log carries the agent demo's
+  // finding_resolved (real MCP resolve_escalation, wall-clock ts):
+  assert.equal(findingsSidecar[0].finding_id, "FND-W-001");
+  assert.equal(findingsSidecar[0].status, "open");
+  // WHEN folding before the demo ran (shift end is 10:06, demo 14:14):
+  const mid = findingsAt(findingsEvents, findingsSidecar, T_BEFORE_DESYNC);
+  // THEN the sidecar fact is visible (whole-log merge), still open:
+  assert.equal(mid.length, 1);
+  assert.equal(mid[0].finding_id, "FND-W-001");
+  assert.equal(mid[0].status, "open");
+  assert.equal(mid[0].check, "timing_plausibility");
+  // WHEN crossing the finding_resolved event:
+  const end = findingsAt(findingsEvents, findingsSidecar, T_END);
+  // THEN the log wins — resolved, with the human's resolution text:
+  assert.equal(end[0].status, "resolved");
+  assert.equal(end[0].resolved_by, "human");
+  assert.ok((end[0].resolution ?? "").includes("CAN-003"));
+});
+
+test("clean run findings panel is empty — no findings anywhere", () => {
+  // GIVEN the committed clean run: no finding events, no sidecar file:
+  const rows = findingsAt(cleanEvents, [], T_END);
+  // THEN the panel is empty:
+  assert.deepEqual(rows, []);
+});
+
+// --- escalations ----------------------------------------------------------------------
+
+test("escalations track opened -> resolved over the demo's real MCP call", () => {
+  // GIVEN the ts_desync evidence (ESC-W-001 opened at 14:14:12 by the
+  // watchdog scan, resolved at 14:14:14 by the agent demo):
+  const before = escalationsAt(findingsEvents, T_BEFORE_DESYNC);
+  assert.deepEqual(before, []); // nothing before the watchdog ran
+  const end = escalationsAt(findingsEvents, T_END);
+  // THEN the full lifecycle is on the panel:
+  assert.equal(end.length, 1);
+  assert.equal(end[0].escalation_id, "ESC-W-001");
+  assert.equal(end[0].severity, "high");
+  assert.equal(end[0].entity_id, "CAN-003");
+  assert.ok(end[0].resolved_at !== null);
+  assert.equal(end[0].resolved_by, "human");
+});
+
+// --- telemetry ------------------------------------------------------------------------
+
+test("cold-store telemetry: series, latest value, and the quality band", () => {
+  // GIVEN the clean log's telemetry_read events:
+  const series = telemetryAt(cleanEvents, T_END, "cold_store", "temp_c");
+  // THEN one series, three points, latest 3.9 — inside [2.0, 6.0]:
+  assert.equal(series.length, 1);
+  assert.equal(series[0].points.length, 3);
+  assert.equal(series[0].latest, 3.9);
+  for (const p of series[0].points) {
+    assert.ok(p.value >= 2.0 && p.value <= 6.0, `out of band: ${p.value}`);
+  }
+  // AND before the first reading there is no series:
+  assert.deepEqual(telemetryAt(cleanEvents, parseAtMs("2026-12-25T07:00:00")), []);
+});
+
+// --- purity / scrub determinism -----------------------------------------------------------
+
+test("panels are pure: same (events, t) twice, and scrubbing back and forth, agree exactly", () => {
+  const ts = [T_START, T_SHIFT_END, T_END];
+  for (const t of ts) {
+    assert.deepEqual(throughputAt(cleanEvents, t), throughputAt(cleanEvents, t));
+    assert.deepEqual(ordersAt(cleanEvents, t), ordersAt(cleanEvents, t));
+    assert.deepEqual(gatesAt(cleanEvents, t), gatesAt(cleanEvents, t));
+    assert.deepEqual(
+      findingsAt(findingsEvents, findingsSidecar, t),
+      findingsAt(findingsEvents, findingsSidecar, t),
+    );
+  }
+  // Scrub forward -> back -> forward: the findings panel must land on the
+  // same rows every time (no accumulated state).
+  const a = findingsAt(findingsEvents, findingsSidecar, T_END);
+  findingsAt(findingsEvents, findingsSidecar, T_SHIFT_END);
+  const b = findingsAt(findingsEvents, findingsSidecar, T_END);
+  assert.deepEqual(a, b);
+});

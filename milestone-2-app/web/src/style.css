@@ -60,27 +60,45 @@ h1 {
   outline: none;
 }
 
-/* --- WIP panel (N3) ---------------------------------------------------------- */
+/* --- sidebar: WIP + N4 panels -------------------------------------------------- */
 
-#wip {
+#sidebar {
   position: fixed;
   top: 3rem;
   right: 1rem;
-  width: 13.5rem;
+  bottom: 3.4rem;
+  width: 16.5rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
   padding: 0.6rem 0.75rem;
   background: rgba(20, 22, 26, 0.88);
   border: 1px solid #262a31;
   border-radius: 0.5rem;
+  scrollbar-width: thin;
 }
 
-#wip h2 {
+#sidebar section {
+  flex: none;
+}
+
+#sidebar h2 {
   font-size: 0.68rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--muted);
-  margin: 0 0 0.5rem;
+  margin: 0 0 0.4rem;
 }
+
+.panel-note {
+  font-size: 0.68rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* --- WIP rows (N3) ---------------------------------------------------------- */
 
 .wip-row {
   display: flex;
@@ -121,11 +139,120 @@ h1 {
 }
 
 #wipTotal {
-  margin-top: 0.5rem;
-  padding-top: 0.4rem;
+  margin-top: 0.4rem;
+  padding-top: 0.35rem;
   border-top: 1px solid #262a31;
   font-size: 0.7rem;
   color: var(--muted);
+}
+
+/* --- quality gate chips (N4) --------------------------------------------------- */
+
+#gateChips {
+  display: flex;
+  gap: 0.35rem;
+  margin-bottom: 0.35rem;
+}
+
+.gate-chip {
+  flex: 1 1 0;
+  text-align: center;
+  font-size: 0.66rem;
+  padding: 0.22rem 0;
+  border-radius: 0.35rem;
+  border: 1px solid #2c313a;
+  background: #1b1e24;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.gate-chip b {
+  font-size: 0.78rem;
+  color: var(--fg);
+}
+
+.gate-chip.pass b { color: #7fbf7f; }
+.gate-chip.conditional b { color: #d9b36c; }
+.gate-chip.fail b { color: #d97f7f; }
+
+/* --- cold store (N4) ----------------------------------------------------------- */
+
+.cold-temp {
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 0.2rem;
+}
+
+.cold-temp.out-of-band {
+  color: #d97f7f;
+}
+
+#coldSpark {
+  width: 100%;
+  height: 48px;
+  display: block;
+}
+
+/* --- orders / escalations / findings rows (N4) ----------------------------------- */
+
+.panel-row {
+  font-size: 0.68rem;
+  line-height: 1.4;
+  padding: 0.3rem 0;
+  border-top: 1px solid #22262d;
+}
+
+.panel-row:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.panel-row .row-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
+.panel-row .row-id {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-row .row-sub {
+  color: var(--muted);
+}
+
+.panel-row .row-detail {
+  color: var(--muted);
+  margin-top: 0.1rem;
+}
+
+.status-badge {
+  flex: none;
+  font-size: 0.6rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.08rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid #2c313a;
+  color: var(--muted);
+}
+
+.status-badge.open {
+  color: #d9b36c;
+  border-color: #4a3f2a;
+}
+
+.status-badge.resolved,
+.status-badge.closed,
+.status-badge.shipped {
+  color: #7fbf7f;
+  border-color: #2a4a2f;
+}
+
+.status-badge.placed {
+  color: #8fb0d9;
+  border-color: #2c3a4a;
 }
 
 /* --- scrub controls (N3) ------------------------------------------------------ */

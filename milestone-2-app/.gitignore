@@ -4,6 +4,7 @@ __pycache__/
 # Derived SQL projection — rebuildable by replaying run/events.jsonl (the
 # canonical log). Committed evidence is the log, not the binary database.
 run/*.db
+run-findings/*.db
 # Web app build artifacts (N2+): node_modules + Vite output are
 # rebuildable; the canonical log is the committed evidence.
 web/node_modules/
