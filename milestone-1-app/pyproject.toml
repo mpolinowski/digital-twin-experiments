@@ -1,0 +1,22 @@
+[project]
+name = "milestone-1-app"
+version = "0.1.0"
+description = "Digital shadow of a Food Processing Plant: 12-step order-to-cash cycle, SQL store of record, quality gates, read-only watchdog, MCP tools."
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+milestone-1-app = "milestone_1_app:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"

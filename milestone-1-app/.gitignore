@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# Derived SQL projection — rebuildable by replaying run/events.jsonl (the
+# canonical log). Committed evidence is the log, not the binary database.
+run/*.db

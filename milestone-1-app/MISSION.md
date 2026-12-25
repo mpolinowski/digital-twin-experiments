@@ -1,0 +1,260 @@
+# MISSION — milestone-1-app · Food Processing Plant digital shadow
+
+> Source of truth for the build. Drafted from `../DRAFT.md` (Mike's 12-step
+> "Four Boxes Pineapple" spec, 2026-12-25) + the repo foundations. Every gate
+> below is verified with tool output before the phase closes — never
+> self-certified. Keyword-packed on purpose: these are the goals.
+
+## Mission
+
+Build a **digital shadow** (Kritzinger ladder 1–3: data + model, no closed
+loop back into the physical plant) of a **Food Processing Plant** running the
+full order-to-cash cycle for cut-and-preserved pineapples:
+
+**24 cans = 4 boxes × 6 cans ← 24 pineapples ← 2 boxes × 12 fresh fruit**,
+one customer order flowing through 12 steps: order → billing → farm PO →
+farm invoice → arrival (plate OCR + driver face) → receiving (invoice OCR,
+three-way match, CV box inspection, QR assign, cold storage) → unpack +
+quality CV → cut CV → canning + label CV → pack (weight window, label CV) →
+load (truck verify, final inspection) → payment + cycle-close reconciliation.
+
+Every entity stays traceable to the order ID across all 12 steps. Every count
+reconciles. Every rejection is recorded and escalated. A **read-only watchdog**
+watches the SQL store at intervals; an **MCP toolset** lets an agent
+investigate with evidence; a **human approves** every gate escalation and
+recommendation. Nothing executes autonomously.
+
+**Naming guard:** the plant is never named — "Food Processing Plant" only.
+
+## Non-negotiables (inherited from the erp-hello-world leg)
+
+- **Motion honesty, extended to the AI layer:** every finding, answer and
+  recommendation cites the events/inspections it derives from. Evidence rows,
+  not verdicts.
+- **Read-only shadow:** the twin never mutates the store of record. The
+  canonical event log is append-only and never mutated; SQL mirrors it as a
+  projection and may track lifecycle status columns; the agent never writes to
+  either — its only write path is `report_finding` → findings sidecar.
+- **Human approves:** gate escalations, releases, reorders, write-offs are
+  advisory to the agent, decided by a human, recorded as events.
+- **Stdlib only** — no new runtime dependencies. `sqlite3` for SQL,
+  hand-rolled MCP stdio server (JSON-RPC 2.0), pytest as the dev/test dep
+  (same posture as the erp leg).
+- **Tests via extracted helpers, no mocks.** Build + assert against real
+  sqlite files and real event logs.
+- **Entity-map discipline:** paths fixed below; never improvise mid-project.
+- **Mike's files:** screenshots land in `assets/`, never regenerated or
+  renamed by the agent.
+- **Keyword-packed docs:** README + this MISSION point at the goals above.
+
+## Entity map (fixed)
+
+```
+milestone-1-app/
+├── MISSION.md                  ← this file; gates + verification log
+├── README.md                   ← keyword-packed, points at MISSION goals
+├── pyproject.toml              ← uv; console scripts added per phase
+├── src/milestone_1_app/
+│   ├── store.py                ← single write path: events.jsonl + SQL sink
+│   ├── schema.sql              ← tables (M1)
+│   ├── process.py              ← 12-step emitter, seeded RNG, entity lineage
+│   ├── quality.py              ← scales, gates, escalations, disposals
+│   ├── watchdog.py             ← interval cross-step checks → sentences
+│   ├── sentences.py            ← sentence templates → first-action routing
+│   ├── mcp_server.py           ← hand-rolled stdio MCP, 10 tools (M3)
+│   ├── ask.py / advise.py      ← adapted from erp leg (grounded Q&A)
+│   └── viewer.py               ← Rerun blueprint, replay from events (M4)
+├── tests/                      ← pytest, one file per phase
+├── run/                        ← events.jsonl, plant.db, findings.jsonl, .rrd
+└── assets/                     ← Mike's evidence screenshots
+```
+
+Reused from `../erp-hello-world/src/erp_hello_world/`: state/motion/zones
+projection pattern, anomaly detector trio, ask/advise grounding, scenario
+factory seeding, viewer blueprint recipes (skill `creating-a-digital-twin` →
+`references/rerun-viewer.md`).
+
+## Data model (SQL = store of record; events.jsonl = replay source)
+
+One write path (`store.py`): every step emits an event (JSONL, append-only,
+canonical) **and** its SQL row(s) in `run/plant.db`. The Rerun viewer replays
+events; the watchdog and the agent tools query SQL. Same two-tier pattern the
+erp leg proved (`events.jsonl` + `events-db.jsonl`), and it satisfies the
+draft's "the SQL data has to be able to feed the live view" without the
+viewer losing deterministic replay.
+
+Tables: `orders` · `purchase_orders` · `invoices` · `deliveries` ·
+`entities` (lineage tree: box_in → pineapple → can → box_out; **every row
+carries `order_id`** and `origin` = initial | emergency_draw) · `inspections`
+(entity × step × model: scores, gate, decision, reason codes) · `counts`
+(per-step expected vs counted vs delta — the watchdog's bread and butter) ·
+`disposals` (every rejection recorded) · `escalations` · `telemetry` (zone
+temp/humidity — cold chain) · `emergency_stock` (pre-certified spare pool per
+stage — pineapple | can | box — plus `emergency_movements`: draw | return |
+reorder_in | garbage_confirm) · `payments` · `findings` (sidecar mirror).
+
+Fixed per-step data record (the traceability contract): entity IDs (lineage),
+timestamp, actor (worker/machine/vehicle ID), measured values (count / weight
+/ scores), gate decision + reason codes, document/photo references (synthetic
+refs in the demo — paths/hashes, not bytes), escalation link.
+
+## Phase gates
+
+### M1 — Process core + SQL store
+
+- [x] `schema.sql` covers all 12 steps' data (tables above) — including the
+      exception model (`entities.origin`, `disposals`, `escalations`,
+      `emergency_stock` + movements) so M2 needs no schema migration
+- [x] `store.py`: one write path; events.jsonl ↔ plant.db stay in sync —
+      test: every event has its SQL row and every SQL row cites its event
+- [x] `process.py`: happy-path cycle for one order (24 cans = 4 boxes =
+      24 pineapples = 2 farm boxes × 12); all 12 steps emit; per-step counts
+      reconcile (`counts` delta = 0 everywhere); entity lineage complete
+      (24 pineapples → 24 cans → 4 boxes, every row carries the order ID)
+- [x] Cycle closes: order → shipment → sales invoice → payment matched
+      (three-way match + cycle-close event)
+- [x] pytest green (stdlib, no mocks, real sqlite files); missing-step
+      additions from the draft review are IN: shortfall/replenishment loop
+      hooks, disposal records, three-way match, cold-chain telemetry writes,
+      emergency-storage schema hooks (pool + movements; mechanics land in M2)
+- Gate: test output + SQL query dump (data phase — no viewer shot yet)
+
+### M2 — Quality gates + exceptions
+
+- [ ] `quality.py`: deduction-from-10 scales; gate bands **≥7.0 pass /
+      5.0–6.9 conditional (agent reviews, human may release) / <5.0 hard
+      fail (reject + escalate, removed from further steps until cleared —
+      automatic or human)**
+- [ ] Discolouration sub-scale 0–3: 0 none / 1 slight browning (trim +
+      re-inspect) / 2 moderate (reject unit) / 3 severe (reject + quarantine
+      lot + telemetry correlation check)
+- [ ] Incoming pineapple: size uniformity 0–2, colour/maturity 0–2, damage
+      0–2, defects 0–2, discolouration 0–2
+- [ ] Cut: binary 1/0 + reason codes (damaged_flesh, interior_discolouration,
+      wrong_shape) — binary gate, granular investigation
+- [ ] Can/label: seal 0–3, label 0–2, dents 0–2, fill 0–1, contents 0–2;
+      same bands
+- [ ] Packed box: weight window binary (target ±3%), label match binary,
+      exterior defects 0–2 → pass = window ∧ match ∧ defects ≤ 1; pre-load
+      re-check (step 11) same bands
+- [ ] Invoice OCR: per-field confidence; ≥0.85 + three-way match → auto-
+      verify, else exception queue (confidence-gate pattern)
+- [ ] **Emergency storage** (Mike's design, 2026-12-25): gate catches a miss
+      → problematic item sorted out (escalation + disposal pending) →
+      certified spare **automatically drawn from the emergency store** (line
+      keeps running, no human wait; spare carries the order lineage,
+      `origin=emergency_draw`) → removed item **human-gated**: into garbage
+      (disposal final, pool −1) or back into emergency storage on false
+      detection (pool restored, finding flagged `false_positive` — detector
+      tuning signal). Pool below threshold → reorder PO to farm (slow path,
+      ties to step 3). Pool identity tested at cycle end:
+      qty = stock − garbage + returns + reorders.
+- [ ] Shortfall loop: pool empty or below threshold → escalation → human
+      decision (reorder / partial-ship / substitute / write-off) recorded as
+      event
+- [ ] Disposals: every rejection writes a disposal record (reason,
+      disposition) — rejected units never vanish from traceability
+- [ ] Seeded CV/OCR simulation + scenario factory: `--inject
+      discolouration_lot` / `mislabel` / `weight_outlier` / `count_shortfall`
+      / `cold_chain_excursion`
+- [ ] Tests: each injection trips its intended gate; conditional band routes
+      to human; clean run = 0 findings
+- Gate: test output + scenario run logs (no viewer shot yet)
+
+### M3 — Watchdog + MCP tools
+
+- [ ] `watchdog.py`: interval runner, **read-only** SQL cross-step checks
+      (count reconciliation, lineage completeness, timing plausibility,
+      telemetry↔quality correlation) → prepared sentences → findings sidecar
+- [ ] `sentences.py`: sentence template → first-inspection-action routing
+      table (the draft's "agent finetuned to those sentences", demo-grade:
+      routing table now, finetune on the sentence corpus is a later seam)
+- [ ] **≥1 injection passes ALL per-step gates and is caught ONLY
+      cross-step** — the draft's core scenario ("each step passes inspection
+      but comparing all steps suddenly show irregularities"), proven by test
+- [ ] `mcp_server.py`: hand-rolled stdio JSON-RPC 2.0 server, 10 tools:
+      `sql_readonly` (SELECT-only, LIMIT, timeout) · `get_lineage` ·
+      `check_consistency` · `get_inspection` · `get_anomalies` ·
+      `get_telemetry` · `search_documents` · `get_activity` ·
+      `report_finding` (**only write** — sidecar, never the store of record) ·
+      `resolve_escalation` (human decision → recorded event → process reacts)
+- [ ] Tool discipline tested: read-only enforcement, result caps, every
+      result carries evidence refs (event/inspection IDs)
+- [ ] Pattern sources (grounded in `~/Projects/rag-experiments`):
+      `erp_p2p_reconciliation_agent` (reconcile/evidence/queue),
+      `rag_for_invoices` (extraction + confidence seam + retry loop),
+      `netops_iot_alarmserver_agent` (rules → incidents → dispatcher),
+      `postgresql` (read-only SQL discipline, later migration path)
+- [ ] Agent-loop demo in a test: watchdog sentence → agent investigates via
+      tools → `report_finding` → human resolves via `resolve_escalation` →
+      process reacts (recorded end-to-end)
+- Gate: test output + captured agent-loop transcript
+
+### M4 — Live view + evidence
+
+- [ ] `viewer.py`: Rerun blueprint — Floor tab (dock, cold store, cut,
+      canning, pack, load zones; entity motion from events) + ERP tabs
+      (orders, quality gates, findings, telemetry charts) — erp leg recipes
+      reused (named timeline, `Points3D`/`Arrows3D` for flow, static
+      TextDocuments for findings/advice)
+- [ ] Replay from events.jsonl reproduces the full cycle; `rrd verify` clean
+- [ ] End-to-end demo: clean cycle + injected anomaly caught end-to-end,
+      both recorded, both verifiable in the viewer
+- [ ] Mike's evidence screenshots to `assets/` (his files — never
+      regenerated/renamed); vision-verified against gate criteria before close
+- [ ] README keyword-packed, points at MISSION goals; verification log filled
+- Gate: Mike's screenshots (Floor + ERP + findings/quality tabs)
+
+## Success criteria (whole app)
+
+- [ ] One order flows through all 12 steps with full lineage + count
+      reconciliation, cycle closed (M1)
+- [ ] Every quality/OCR/weight gate works, escalates, records disposals, and
+      the emergency-storage flow closes the loop: auto-replacement keeps the
+      line running, the human gate sorts garbage vs false detection, pool
+      identity holds (M2)
+- [ ] Watchdog catches cross-step irregularities that per-step gates miss;
+      MCP toolset investigates with evidence; human approves every resolution
+      (M3)
+- [ ] Live Rerun view replays the whole thing; evidence committed (M4)
+- [ ] pytest green at every phase; stdlib only; read-only invariant never
+      broken in any test
+
+## Out of scope (later seams)
+
+- Real cameras / CV models — seeded simulation stands in; the seams are the
+  model interfaces
+- Real OCR — `rag-experiments/rag_for_invoices` is the documented upgrade
+- Postgres — sqlite is the demo store; `rag-experiments/postgresql`
+  `MIGRATION.md` is the migration path
+- Finetuned agent — routing table stands in; finetune on the sentence corpus
+  later
+- Multi-order concurrency, supplier scorecards, returns/RMA, equipment
+  maintenance, closed-loop control back into the plant (Kritzinger ladder 4 —
+  not this milestone)
+- Auth/roles for the MCP surface (local stdio, single trust domain)
+
+## Verification log
+
+*(filled per phase: date, commits, gate evidence, deviations — never
+self-certified without tool output)*
+
+### M1 — process core + SQL store (2026-12-25)
+
+- pytest 12/12 green (`tests/test_m1.py`): schema coverage; event↔SQL
+  citation both directions; replay determinism (fresh DB == live store,
+  row-for-row); zero-delta counts; complete lineage (2 box_in → 24
+  pineapple → 24 can → 4 box_out, every row carries the order); three-way
+  match; matched payments; cold-chain telemetry; unknown-event rejection
+  leaves the canonical log untouched.
+- Happy path run via the `milestone-1-app` console script: 264 events in
+  `run/events.jsonl`; `run/plant.db` SQL dump — all 7 count boundaries
+  delta 0; order ORD-2026-0001 status closed; INV-F-0001 verified
+  (three-way match); PAY-FARM-0001 + PAY-CUST-0001 matched.
+- Deviations (deliberate): outbound truck plate/face verification deferred
+  to M2 with the verification/escalation paths; M1 inspections carry fixed
+  passing scores — seeded scales, gate bands and failure injections arrive
+  in M2.
+- `run/plant.db` is a derived projection, rebuildable by replay (proven by
+  test) — gitignored; the canonical `run/events.jsonl` is committed as
+  evidence.
