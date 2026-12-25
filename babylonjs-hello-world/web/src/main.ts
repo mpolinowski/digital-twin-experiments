@@ -72,6 +72,8 @@ const app = {
 
 const clockEl = document.getElementById("clock");
 const badgeEl = document.getElementById("badge");
+const scrubEl = document.getElementById("scrub") as HTMLInputElement | null;
+const liveBtn = document.getElementById("liveBtn");
 
 function flatLabelMaterial(name: string, layoutZone: { color: string; label: string }): StandardMaterial {
   const tex = new DynamicTexture(`${name}Tex`, { width: 512, height: 256 }, scene, false);
@@ -159,6 +161,8 @@ function renderMinute(tMin: number): void {
     }
   }
   if (clockEl) clockEl.textContent = `shift minute ${tMin.toFixed(1)}`;
+  // The scrub bar follows the live clock; dragging it takes over (B2).
+  if (scrubEl && app.live) scrubEl.value = String(tMin);
 }
 
 // --- log polling ---------------------------------------------------------------
@@ -183,10 +187,33 @@ async function poll(): Promise<void> {
 
 // --- boot ------------------------------------------------------------------------
 
+function setBadge(text: string): void {
+  if (badgeEl) badgeEl.textContent = text;
+}
+
+function goLive(): void {
+  reanchor(app.tailMin);
+  app.live = true;
+  setBadge("live");
+}
+
 async function boot(): Promise<void> {
   const layout = await fetchLayout();
   app.layout = layout;
   buildScene(layout);
+
+  // Scrub bar: one client clock, two modes. Dragging pauses live and
+  // drives the same positionAt() the render loop uses — scrubbing twice
+  // to the same minute must land on the same numbers (B2's contract).
+  if (scrubEl) {
+    scrubEl.max = String(layout.shiftLenMin);
+    scrubEl.addEventListener("input", () => {
+      app.live = false;
+      app.scrubMin = Number(scrubEl.value);
+      setBadge("scrub");
+    });
+  }
+  liveBtn?.addEventListener("click", goLive);
 
   // Anchor the live clock from the first poll: wall-time now == log tail.
   await poll();
@@ -199,7 +226,7 @@ async function boot(): Promise<void> {
   window.setInterval(poll, 500);
   window.addEventListener("resize", () => engine.resize());
 
-  if (badgeEl) badgeEl.textContent = "live";
+  setBadge("live");
 }
 
 boot().catch((err) => {

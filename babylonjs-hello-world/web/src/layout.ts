@@ -12,7 +12,7 @@ export type Zone = {
   color: string;
 };
 
-export type Tote = { id: string; color: string };
+export type Tote = { id: string; color: string; startMin: number };
 
 export type Layout = {
   shiftStart: string; // naive UTC ISO — the timeline's minute 0 reference

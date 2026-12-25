@@ -13,6 +13,11 @@
         <span id="clock">shift minute —</span>
       </header>
       <canvas id="renderCanvas"></canvas>
+      <footer id="timeline">
+        <button id="liveBtn" type="button" title="Follow the live log tail">LIVE</button>
+        <input id="scrub" type="range" min="0" max="120" step="0.1" value="0"
+               aria-label="Scrub the shift timeline" />
+      </footer>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

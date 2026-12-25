@@ -181,7 +181,10 @@ def layout_json() -> dict:
              "color": _hex(rgb)}
             for zid, (x, z, rgb) in ZONES.items()
         ],
-        "totes": [{"id": t["id"], "color": _hex(t["color"])} for t in TOTES],
+        "totes": [
+            {"id": t["id"], "color": _hex(t["color"]), "startMin": t["start"]}
+            for t in TOTES
+        ],
     }
 
 
