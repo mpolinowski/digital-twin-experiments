@@ -458,6 +458,11 @@ normal, and censoring it at log end would manufacture an anomaly
   is 11:00 — the whole-log scan is timeline-independent, as designed.
 - Sidecar: `run/anomalies.jsonl` — 1 finding with full evidence
   events; canonical log untouched.
+- Official shot: `assets/erp-hello-world_08.jpg` (Mike, Floor tab @
+  11:20) — Findings + Advice panels verified by vision: the
+  dwell_outlier row and the ADVISORY recommendation with evidence
+  line render beside Orders/Alerts; STREAMS lists `erp/anomalies` +
+  `erp/recommendations`. P4 closed.
 
 ## Out of scope (later steps)
 

@@ -76,6 +76,10 @@ P3 evidence — Floor tab at 10:27, mid-shift. The sidebar shows the named 2×2 
 
 P3 gate — ERP tab at 11:20. The 2×2 layout: throughput + WIP time series on top; current-state WIP bars and the Flow panel below. Bars show process = 1 (TOTE-00419 parked at the mixer, every other zone 0) — values come only from `state.wip()`, no fabricated counts. Flow renders the factory topology as five labeled zone nodes at their floor-plan positions joined by the four directed seams — a static 3D projection that survives Rerun 0.47's named-timeline GraphView collapse. This shot closes P3.
 
+![P4 gate — Floor tab at 11:20: Findings and Advice panels from the AI layer](./assets/erp-hello-world_08.jpg)
+
+P4 gate — Floor tab at 11:20, the AI layer live in the viewer. The Findings panel shows the anomaly scan's one honest result: TOTE-00419's `dwell_outlier` — 45 min in cold_store vs the 14-min cohort median, caught by the hybrid detector (process-knowledge topology + dwell-cohort statistics), with the derived-layer note stating it cites evidence events. The Advice panel below it turns that finding into an ADVISORY recommendation — inspect the cold_store chain before the next batch — with its evidence line (the unit's stage events) attached: recommend / explain / human approves, nothing executed, no write-back anywhere. Orders and Alerts keep rendering beside them, and the STREAMS list carries `erp/anomalies` + `erp/recommendations` — the twin's AI layer is derived from the canonical log, never authoritative over it. This shot closes P4.
+
 ## The loop
 
 ```
