@@ -83,6 +83,12 @@ body {
   accent-color: var(--accent);
 }
 
+#stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
 #renderCanvas {
   width: 100%;
   height: 100%;
@@ -90,4 +96,105 @@ body {
   display: block;
   touch-action: none;
   outline: none;
+}
+
+#panels {
+  width: 300px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  padding: 0.75rem 0.9rem;
+  font-size: 0.82rem;
+}
+
+#panels section {
+  margin-bottom: 1.1rem;
+}
+
+#panels h2 {
+  margin: 0 0 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+#ordersTable {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+#ordersTable th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--dim);
+  border-bottom: 1px solid var(--line);
+  padding: 0.15rem 0.3rem 0.15rem 0;
+  font-size: 0.72rem;
+}
+
+#ordersTable td {
+  padding: 0.2rem 0.3rem 0.2rem 0;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+#ordersTable td.status-shipped {
+  color: #8fd694;
+}
+
+.scalars {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.scalar {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+  padding: 0.4rem 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.scalar .value {
+  font-size: 1.3rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.scalar .label {
+  font-size: 0.68rem;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.temp {
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 0.3rem;
+}
+
+.temp.out-of-range {
+  color: #e06c75;
+}
+
+#tempSpark {
+  width: 100%;
+  height: 36px;
+  display: block;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.dim {
+  color: var(--dim);
+  font-size: 0.72rem;
+  margin-top: 0.25rem;
 }

@@ -17,6 +17,7 @@ import { CreateLines } from "@babylonjs/core/Meshes/Builders/linesBuilder.js";
 import { fetchLayout, type Layout } from "./layout.ts";
 import { fetchLog, type EventRecord } from "./log.ts";
 import { buildTimeline, positionAt, type Timeline } from "./position.ts";
+import { ordersState, throughput, coldStore } from "./panels.ts";
 
 // --- scene frame -------------------------------------------------------------
 
@@ -74,6 +75,15 @@ const clockEl = document.getElementById("clock");
 const badgeEl = document.getElementById("badge");
 const scrubEl = document.getElementById("scrub") as HTMLInputElement | null;
 const liveBtn = document.getElementById("liveBtn");
+
+// Panel DOM (B3) — rebuilt from the pure derivations in panels.ts.
+const ordersBody = document.querySelector("#ordersTable tbody")!;
+const shippedEl = document.getElementById("shippedCount")!;
+const wipEl = document.getElementById("wipCount")!;
+const arrivedEl = document.getElementById("arrivedCount")!;
+const tempLatestEl = document.getElementById("tempLatest")!;
+const tempLineEl = document.getElementById("tempLine")!;
+const tempRangeEl = document.getElementById("tempRange")!;
 
 function flatLabelMaterial(name: string, layoutZone: { color: string; label: string }): StandardMaterial {
   const tex = new DynamicTexture(`${name}Tex`, { width: 512, height: 256 }, scene, false);
@@ -141,6 +151,61 @@ function reanchor(minute: number): void {
   app.anchorMin = minute;
 }
 
+// Panels: same clock, same log, recomputed at t — never forward-only,
+// so scrubbing back shows exactly what scrubbing forward showed.
+let lastPanelMin = Number.NaN;
+
+function updatePanels(tMin: number): void {
+  if (!app.timeline) return;
+  const t0Ms = app.timeline.t0Ms;
+
+  ordersBody.replaceChildren();
+  for (const order of ordersState(app.events, tMin, t0Ms)) {
+    const row = document.createElement("tr");
+    const cells = [order.orderId, order.toteId, String(order.qty), order.status, order.currentZone ?? "—"];
+    for (const text of cells) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      row.appendChild(td);
+    }
+    if (order.status === "shipped") row.lastElementChild?.classList.add("status-shipped");
+    ordersBody.appendChild(row);
+  }
+
+  const tp = throughput(app.events, tMin, t0Ms);
+  shippedEl.textContent = String(tp.shipped);
+  wipEl.textContent = String(tp.wip);
+  arrivedEl.textContent = String(tp.arrivals);
+
+  const cs = coldStore(app.events, tMin, t0Ms);
+  if (cs.latest === null) {
+    tempLatestEl.textContent = "—";
+    tempLatestEl.classList.remove("out-of-range");
+    tempLineEl.setAttribute("points", "");
+    tempRangeEl.textContent = "no readings yet";
+  } else {
+    tempLatestEl.textContent = `${cs.latest.toFixed(1)} °C`;
+    // Safe band for this toy: 2.0–6.0 °C (the seeded wobble lives inside).
+    tempLatestEl.classList.toggle("out-of-range", cs.latest < 2.0 || cs.latest > 6.0);
+    const n = cs.series.length;
+    const lo = cs.min!;
+    const hi = Math.max(cs.max!, lo + 0.1); // flat series still gets a visible band
+    const yOf = (v: number) => 30 - ((v - lo) / (hi - lo)) * 28;
+    let pts: string;
+    if (n === 1) {
+      // A single point draws nothing as a polyline — show a stub segment.
+      const y = yOf(cs.series[0]).toFixed(1);
+      pts = `58,${y} 62,${y}`;
+    } else {
+      pts = cs.series
+        .map((v, i) => `${((i / (n - 1)) * 120).toFixed(1)},${yOf(v).toFixed(1)}`)
+        .join(" ");
+    }
+    tempLineEl.setAttribute("points", pts);
+    tempRangeEl.textContent = `min ${lo.toFixed(1)} / max ${hi.toFixed(1)} · ${n} readings`;
+  }
+}
+
 function renderMinute(tMin: number): void {
   if (!app.timeline || !app.layout) return;
   for (const [toteId, view] of app.totes) {
@@ -163,6 +228,13 @@ function renderMinute(tMin: number): void {
   if (clockEl) clockEl.textContent = `shift minute ${tMin.toFixed(1)}`;
   // The scrub bar follows the live clock; dragging it takes over (B2).
   if (scrubEl && app.live) scrubEl.value = String(tMin);
+
+  // Panels refresh at 0.1-min granularity — same clock, just not every
+  // frame (the table rebuild is the expensive part, and 10 Hz is plenty).
+  if (Number.isNaN(lastPanelMin) || Math.abs(tMin - lastPanelMin) >= 0.1) {
+    lastPanelMin = tMin;
+    updatePanels(tMin);
+  }
 }
 
 // --- log polling ---------------------------------------------------------------

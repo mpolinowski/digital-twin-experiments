@@ -12,7 +12,36 @@
         <span id="badge" class="badge">booting…</span>
         <span id="clock">shift minute —</span>
       </header>
-      <canvas id="renderCanvas"></canvas>
+      <div id="stage">
+        <canvas id="renderCanvas"></canvas>
+        <aside id="panels">
+          <section>
+            <h2>Orders</h2>
+            <table id="ordersTable">
+              <thead>
+                <tr><th>Order</th><th>Tote</th><th>Qty</th><th>Status</th><th>Zone</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </section>
+          <section>
+            <h2>Throughput</h2>
+            <div class="scalars">
+              <div class="scalar"><span class="value" id="shippedCount">0</span><span class="label">shipped</span></div>
+              <div class="scalar"><span class="value" id="wipCount">0</span><span class="label">WIP</span></div>
+              <div class="scalar"><span class="value" id="arrivedCount">0</span><span class="label">arrivals</span></div>
+            </div>
+          </section>
+          <section>
+            <h2>Cold store °C</h2>
+            <div id="tempLatest" class="temp">—</div>
+            <svg id="tempSpark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true">
+              <polyline id="tempLine" fill="none" stroke="#e8a33d" stroke-width="1.5" points="" />
+            </svg>
+            <div id="tempRange" class="dim"></div>
+          </section>
+        </aside>
+      </div>
       <footer id="timeline">
         <button id="liveBtn" type="button" title="Follow the live log tail">LIVE</button>
         <input id="scrub" type="range" min="0" max="120" step="0.1" value="0"
