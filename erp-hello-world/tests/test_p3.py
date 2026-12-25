@@ -15,7 +15,7 @@ from erp_hello_world import motion, viewer
 from erp_hello_world.adapter import LineError, alert_event, normalize_line
 from erp_hello_world.fake_erp import SCENARIO
 from erp_hello_world.viewer import State
-from erp_hello_world.zones import ZONES, zone_rgb
+from erp_hello_world.zones import UNIT_Z, ZONES, zone_rgb
 
 
 # --- helpers ----------------------------------------------------------------
@@ -54,6 +54,21 @@ def _bar_values(chart) -> list:
     """The numeric bar values of a captured rr.BarChart, in order."""
     values = _component_batches(chart)["BarChart:values"]
     return values[0]["buffer"]
+
+
+def _flat(batch: list) -> list:
+    """Flatten a captured component batch to a plain list of values.
+
+    Component arrays arrive as [{"buffer": [...]}, ...] (BarChart:values)
+    or as plain lists, depending on the component — this normalizes both.
+    """
+    out = []
+    for item in batch:
+        if isinstance(item, dict) and "buffer" in item:
+            out.extend(item["buffer"])
+        else:
+            out.append(item)
+    return out
 
 
 # --- flow topology ----------------------------------------------------------
@@ -103,6 +118,62 @@ def test_log_flow_graph_logs_nodes_and_edges_in_one_static_call(monkeypatch):
     pairs = [(e["first"], e["second"]) for e in edges["GraphEdges:edges"]]
     assert pairs == [tuple(seam) for seam in motion.SEAMS]
     assert edges["GraphEdges:graph_type"] == [rr.GraphType.Directed.value]
+
+
+def test_flow_3d_components_project_zones_to_floor_coordinates():
+    # GIVEN the zone layout and the motion seam table:
+    # WHEN the 3D flow components are extracted:
+    positions, colors, seams = viewer.flow_3d_components()
+
+    # THEN each zone becomes one 3D point at (plan x, plan y, UNIT_Z),
+    # zone-colored, and the seams are exactly motion.SEAMS — the same
+    # topology as the GraphNodes/GraphEdges contract at erp/flow:
+    assert positions == [(*ZONES[z][:2], UNIT_Z) for z in ZONES]
+    assert colors == [zone_rgb(z) for z in ZONES]
+    assert seams == list(motion.SEAMS)
+
+
+def test_log_flow_graph_3d_logs_static_labeled_nodes_and_seams(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        rr, "log", lambda path, *a, **k: calls.append((path, a, k)))
+
+    # WHEN the 3D flow rendering is logged:
+    viewer.log_flow_graph_3d()
+
+    # THEN it is one coordinate frame + two static entities under
+    # erp/flow_3d (topology is structure, it must not scrub):
+    by_path = {path: (args, kwargs) for path, args, kwargs in calls}
+    assert sorted(by_path) == [
+        "erp/flow_3d", "erp/flow_3d/nodes", "erp/flow_3d/seams"]
+    assert all(kw.get("static") is True for _, kw in by_path.values())
+
+    # AND the nodes are five zone-colored Points3D carrying the zone
+    # ids as visible labels at the floor-plan positions:
+    nodes, _ = by_path["erp/flow_3d/nodes"]
+    assert isinstance(nodes[0], rr.Points3D)
+    batches = _component_batches(nodes[0])
+    got_pos = [tuple(round(c, 5) for c in item)
+               for item in _flat(batches["Points3D:positions"])]
+    assert got_pos == [tuple(round(c, 5) for c in p)
+                       for p in viewer.flow_3d_components()[0]]
+    assert _flat(batches["Points3D:labels"]) == list(ZONES)
+    assert batches["Points3D:show_labels"] == [True]
+
+    # AND the seams are four Arrows3D — one per directed hop, vector =
+    # target minus origin in 3D:
+    seams, _ = by_path["erp/flow_3d/seams"]
+    assert isinstance(seams[0], rr.Arrows3D)
+    sb = _component_batches(seams[0])
+    got_vec = [tuple(round(c, 5) for c in item)
+               for item in _flat(sb["Arrows3D:vectors"])]
+    positions = viewer.flow_3d_components()[0]
+    index = {z: i for i, z in enumerate(ZONES)}
+    expected = [tuple(round(positions[index[b]][k]
+                            - positions[index[a]][k], 5)
+                      for k in range(3))
+                for a, b in motion.SEAMS]
+    assert got_vec == expected
 
 
 # --- WIP bars ---------------------------------------------------------------

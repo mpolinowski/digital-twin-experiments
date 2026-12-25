@@ -312,6 +312,49 @@ force-layout params — only tune them if the fixed positions drift).
 - **Pending**: Mike's visual gate (viewer relaunched with
   `--from-snapshot` on the new blueprint).
 
+### P3 rendering fix (2026-12-25, Flow panel)
+
+Mike's screenshot (and every headless repro) showed the Flow panel
+collapsed to a single "ship" dot. Root cause isolated by a probe
+battery (scratch: `graph_probe{2,3,4a,4b,5}.py` + screenshots):
+
+- **0.47 viewer bug, named-timeline triggered**: a static GraphView
+  carrying recorded `positions` collapses to the last node whenever
+  ANY named timeline exists in the recording — even entities logged
+  before any `set_time` call, even timelines never written to (v4a P1
+  control, v5 S5). Not shift-specific, not order-specific, not
+  payload-shape-specific (v5 S1–S6 all collapse). Clean recordings
+  render the exact same data perfectly (v3 `h_pos`); recorded
+  positions ARE honored when resolution succeeds (v4b p6 far-edge).
+- **Force layout is immune** (v5 S2: 5 nodes + labels + edges under a
+  named timeline) — but it abandons floor-plan positions, which this
+  gate requires, so it is not the fix.
+- **Fix — render the topology through a 3D projection.** `erp/flow`
+  (GraphNodes + GraphEdges, ONE call, `static=True`) is UNCHANGED: it
+  stays the data contract and the test target. New static `erp/flow_3d`
+  renders what the eye sees: `nodes` = 5 zone-colored `Points3D` at
+  (plan x, plan y, UNIT_Z) with zone-id labels (`show_labels=True`),
+  `seams` = 4 `Arrows3D` along `motion.SEAMS` (neutral gray, like the
+  conveyor lines). The Flow panel is
+  `Spatial3DView(origin="erp/flow_3d")`. Static 3D renders fine under
+  any timeline — the Floor tab (mesh + conveyors) is the in-product
+  proof. If a future Rerun fixes the GraphView resolution, the panel
+  can flip back to `GraphView(origin="erp/flow")` with no data change.
+- **Bar color correction**: the 0.47 BarChart visualizer resolves
+  `BarChart:color` via `get_mono_with_fallback` — mono, not per-bar.
+  The logged per-zone color list renders as its first entry (receiving
+  steel blue) on every bar; values are unaffected and correct. The
+  gate criterion is values-only; per-bar coloring would need one
+  BarChart entity per zone — later step, out of scope here.
+- **Verification**: 44/44 tests (2 new: `flow_3d_components()`
+  projection; static labeled nodes/seams capture-decode); full
+  re-record + `rerun rrd verify` clean; `[view]` summary UNCHANGED;
+  headless screenshot (ERP tab forced in a scratch recording) shows
+  the Flow panel rendering 5 labeled zone nodes at floor-plan
+  positions joined by the 4 seams under the "shift" timeline. Empty
+  WIP bars at the 09:00 cursor are expected — all WIP is 0 at shift
+  start; the gate reads at 11:20.
+
 ## Out of scope (later steps)
 
 - vision unit ids / detection overlays (P1') — DTS slot 1 perception;

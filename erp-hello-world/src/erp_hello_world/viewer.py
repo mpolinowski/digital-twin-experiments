@@ -9,8 +9,11 @@ order table, throughput and WIP scrub together. The static Blender mesh
 (from ../blender-hello-world/run/mesh.npz, if built) is the floor the
 units move over: totes dwell on zone anchors and interpolate along the
 seam centerlines between events (motion.py), derived only from the
-canonical ERP log. The factory-flow graph (erp/flow) is static
-structure — topology, not timeline data.
+canonical ERP log. The factory-flow topology (erp/flow: GraphNodes +
+GraphEdges) is static structure — topology, not timeline data — and is
+rendered through a 3D projection at erp/flow_3d because rerun 0.47
+collapses static graphs that carry recorded positions whenever ANY
+named timeline exists in the recording (the driver logs on "shift").
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from . import motion
 from .adapter import read_events
 from .snapshot import load_snapshot, restore as restore_snapshot
 from .state import State  # re-exported: snapshot builder + tests use it
-from .zones import ZONES, unit_anchor, zone_rgb
+from .zones import UNIT_Z, ZONES, unit_anchor, zone_rgb
 
 APP_ID = "erp_hello_world"
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -92,8 +95,13 @@ def blueprint() -> rrb.Blueprint:
     )
     # ERP tab is a 2x2: time-series on top (throughput + WIP history),
     # current-state charts below (WIP bars + flow topology). Both time
-    # series stay pinned to the full shift; the bar chart and graph
-    # follow the time cursor / static structure respectively.
+    # series stay pinned to the full shift; the bar chart follows the
+    # time cursor and the flow topology is static structure. The Flow
+    # panel is a Spatial3DView over erp/flow_3d, NOT a GraphView over
+    # erp/flow: 0.47 collapses static GraphViews that carry recorded
+    # positions whenever any named timeline exists (probes v2/v3/v4a/
+    # v5 — the driver logs on "shift"), while static 3D renders fine
+    # under any timeline (the Floor tab proves it).
     erp = rrb.Vertical(
         rrb.Horizontal(
             rrb.TimeSeriesView(origin="erp/throughput", name="Throughput",
@@ -108,7 +116,7 @@ def blueprint() -> rrb.Blueprint:
             rrb.BarChartView(
                 origin="erp/wip_bars",
                 name="WIP (receiving→cold_store→process→pack→ship)"),
-            rrb.GraphView(origin="erp/flow", name="Flow"),
+            rrb.Spatial3DView(origin="erp/flow_3d", name="Flow"),
             name="ERP charts",
         ),
         name="ERP",
@@ -204,6 +212,51 @@ def log_flow_graph() -> None:
                          labels=node_ids, show_labels=True),
            rr.GraphEdges(edges, graph_type=rr.GraphType.Directed),
            static=True)
+
+
+def flow_3d_components():
+    """(positions, colors, seams) for the 3D flow rendering at erp/flow_3d.
+
+    Same topology as flow_components() — the GraphNodes/GraphEdges data
+    contract at erp/flow stays the source of truth — projected to 3D
+    floor coordinates (plan x, plan y, UNIT_Z) so a Spatial3DView can
+    render it: 0.47 collapses static GraphViews carrying recorded
+    positions under any named timeline, while static 3D renders fine.
+    """
+    positions = [(*ZONES[zone_id][:2], UNIT_Z) for zone_id in ZONES]
+    colors = [zone_rgb(zone_id) for zone_id in ZONES]
+    seams = list(motion.SEAMS)
+    return positions, colors, seams
+
+
+def log_flow_graph_3d() -> None:
+    """Render the flow topology in 3D at erp/flow_3d (the Flow panel).
+
+    Five zone-colored Points3D at the floor-plan positions with the
+    zone ids as labels, joined by four Arrows3D along motion.SEAMS
+    (neutral gray, like the conveyor lines). Static: topology is
+    structure, not operational data — it must not scrub with the shift.
+    """
+    rr.log("erp/flow_3d", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+    positions, colors, seams = flow_3d_components()
+    pos3 = np.array(positions, dtype=np.float32).reshape(-1, 3)
+    rr.log("erp/flow_3d/nodes", rr.Points3D(
+        positions=pos3,
+        colors=np.array(colors, dtype=np.uint8).reshape(-1, 3),
+        labels=list(ZONES),
+        show_labels=True,
+        radii=rr.Radius.ui_points(10)), static=True)
+    index = {zone_id: i for i, zone_id in enumerate(ZONES)}
+    origins = np.array([pos3[index[a]] for a, _ in seams], dtype=np.float32)
+    vectors = np.array(
+        [pos3[index[b]] - pos3[index[a]] for a, b in seams],
+        dtype=np.float32)
+    rr.log("erp/flow_3d/seams", rr.Arrows3D(
+        vectors=vectors,
+        origins=origins,
+        colors=(150, 155, 165),
+        radii=rr.Radius.ui_points(4),
+        show_labels=False), static=True)
 
 
 def wip_bar_values(state: State) -> list[int]:
@@ -343,6 +396,7 @@ def main(argv: list[str] | None = None) -> None:
     log_scene()
     log_conveyors()
     log_flow_graph()
+    log_flow_graph_3d()
     snapshot_path = (pathlib.Path(args.from_snapshot)
                      if args.from_snapshot else None)
     state = replay(EVENTS_PATH, snapshot_path)
