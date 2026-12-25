@@ -5,3 +5,5 @@ __pycache__/
 # canonical log). Committed evidence is the log, not the binary database.
 run/*.db
 run-m2/*.db
+run-m3/*.db
+run-m3-cold/*.db

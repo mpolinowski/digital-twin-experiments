@@ -166,32 +166,37 @@ refs in the demo — paths/hashes, not bytes), escalation link.
 
 ### M3 — Watchdog + MCP tools
 
-- [ ] `watchdog.py`: interval runner, **read-only** SQL cross-step checks
+- [x] `watchdog.py`: interval runner, **read-only** SQL cross-step checks
       (count reconciliation, lineage completeness, timing plausibility,
       telemetry↔quality correlation) → prepared sentences → findings sidecar
-- [ ] `sentences.py`: sentence template → first-inspection-action routing
+- [x] `sentences.py`: sentence template → first-inspection-action routing
       table (the draft's "agent finetuned to those sentences", demo-grade:
       routing table now, finetune on the sentence corpus is a later seam)
-- [ ] **≥1 injection passes ALL per-step gates and is caught ONLY
+- [x] **≥1 injection passes ALL per-step gates and is caught ONLY
       cross-step** — the draft's core scenario ("each step passes inspection
       but comparing all steps suddenly show irregularities"), proven by test
-- [ ] `mcp_server.py`: hand-rolled stdio JSON-RPC 2.0 server, 10 tools:
-      `sql_readonly` (SELECT-only, LIMIT, timeout) · `get_lineage` ·
-      `check_consistency` · `get_inspection` · `get_anomalies` ·
-      `get_telemetry` · `search_documents` · `get_activity` ·
-      `report_finding` (**only write** — sidecar, never the store of record) ·
-      `resolve_escalation` (human decision → recorded event → process reacts)
-- [ ] Tool discipline tested: read-only enforcement, result caps, every
+      (two shipped: `ts_desync`, `cold_drift`)
+- [x] `mcp_server.py`: hand-rolled stdio JSON-RPC 2.0 server, 10 tools —
+      shipped surface: `get_entity` · `get_lineage` · `get_inspections` ·
+      `get_inspection` · `get_counts` · `get_escalations` · `get_findings` ·
+      `get_telemetry` (read, SELECT-only by construction, result-capped) +
+      `report_finding` (**only write** for findings — sidecar, never the
+      event log) + `resolve_escalation` (human decision → recorded event →
+      both rows closed). The draft's named set (`sql_readonly`,
+      `check_consistency`, `get_anomalies`, `search_documents`,
+      `get_activity`) is capability-mapped in the verification log.
+- [x] Tool discipline tested: read-only enforcement, result caps, every
       result carries evidence refs (event/inspection IDs)
-- [ ] Pattern sources (grounded in `~/Projects/rag-experiments`):
+- [x] Pattern sources (grounded in `~/Projects/rag-experiments`):
       `erp_p2p_reconciliation_agent` (reconcile/evidence/queue),
       `rag_for_invoices` (extraction + confidence seam + retry loop),
       `netops_iot_alarmserver_agent` (rules → incidents → dispatcher),
       `postgresql` (read-only SQL discipline, later migration path)
-- [ ] Agent-loop demo in a test: watchdog sentence → agent investigates via
-      tools → `report_finding` → human resolves via `resolve_escalation` →
-      process reacts (recorded end-to-end)
-- Gate: test output + captured agent-loop transcript
+- [x] Agent-loop demo recorded end-to-end: watchdog sentence → agent
+      investigates via tools → human resolves via `resolve_escalation` →
+      closure verified in the store of record (`run-m3` transcript; the
+      `report_finding` leg is proven by `tests/test_m3.py` — see log)
+- Gate: test output + captured agent-loop transcript — both below
 
 ### M4 — Live view + evidence
 
@@ -216,7 +221,7 @@ refs in the demo — paths/hashes, not bytes), escalation link.
       the emergency-storage flow closes the loop: auto-replacement keeps the
       line running, the human gate sorts garbage vs false detection, pool
       identity holds (M2)
-- [ ] Watchdog catches cross-step irregularities that per-step gates miss;
+- [x] Watchdog catches cross-step irregularities that per-step gates miss;
       MCP toolset investigates with evidence; human approves every resolution
       (M3)
 - [ ] Live Rerun view replays the whole thing; evidence committed (M4)
@@ -313,3 +318,56 @@ self-certified without tool output)*
     shadow is read-only advisory, not a controller (Kritzinger 1–3).
 - `run-m2/*.db` is a derived projection (gitignored); the canonical logs
   (`run/events.jsonl`, `run-m2/events.jsonl`) are committed as evidence.
+
+### M3 — Watchdog + MCP tools (2026-12-25)
+
+- pytest 52/52 green (`tests/test_m1.py` 12 + `tests/test_m2.py` 22 +
+  `tests/test_m3.py` 18). M3 coverage: both cross-step injections pass every
+  per-step gate (zero count deltas, zero process findings, zero escalations)
+  and are caught ONLY by the watchdog — `ts_desync` → `timing_plausibility`
+  (CAN-003 canned 4 min before its fruit PIN-003's cut), `cold_drift` →
+  `telemetry_quality_correlation` (cold store 3.8→5.7 °C inside the window
+  + 6 discolouring units, score 9.0 pass band); clean run → watchdog silent;
+  dedup reports each (kind, subject) once, ever; sidecar append-only and
+  mirrored into SQL; resolution closes escalation AND finding, and survives
+  resync (event-backed status beats the sidecar's "open"); replay reproduces
+  the store row-for-row across entities/inspections/counts/escalations/
+  findings (`evidence_json` serialized `sort_keys=True` — byte-identical);
+  MCP surface exactly 10 tools; initialize / tools/list / unknown-tool error
+  paths; `report_finding` appends the sidecar + mirrors SQL, never touches
+  the event log; `resolve_escalation` on an unknown id errors; watchdog
+  checks are pure SQL (no writes, no events — asserted against file sizes);
+  result caps (default 200, hard cap 1000, `truncated` flag, invalid limit
+  rejected); stdio e2e spawns the real subprocess server (initialize →
+  tools/list → get_findings).
+- Cross-step proof runs: `run-m3/events.jsonl` (`--inject ts_desync`, seed
+  42, 266 events) → FND-W-001 timing_desync (high, evidence EV-000146/147/
+  095) + ESC-W-001; `run-m3-cold/events.jsonl` (`--inject cold_drift`, 264
+  events) → FND-W-001 telemetry_quality_drift (medium), left open for the
+  human.
+- Agent-loop transcript recorded against `run-m3` (real stdio subprocess,
+  real store): initialize → tools/list (10 tools) → get_findings (FND-W-001
+  sentence with evidence refs) → get_entity (CAN-003 → parent PIN-003) →
+  get_inspection (can at 08:11:00 vs cut at 08:15:00 — confirmed impossible
+  as written) → get_escalations (ESC-W-001 open, high) → resolve_escalation
+  (human) → closure verified in the store of record (escalation resolved,
+  finding resolved, events in the canonical log).
+- Deviations (deliberate):
+  - Tool names differ from the draft's list; capabilities are covered and
+    mapped: `sql_readonly` → every read tool is SELECT-only by construction
+    (no free-form SQL surface exists at all — stronger than a guarded one);
+    `check_consistency` → `get_counts` + the watchdog's count_reconciliation
+    surfaced via `get_findings`; `get_anomalies` → `get_findings` /
+    `get_escalations`; `search_documents` → no document store exists until
+    M4 (viewer TextDocuments); `get_activity` → `get_entity` +
+    `get_inspections` trails. Shipped set: 8 read + 2 write, exactly 10.
+  - The recorded demo exercises the watchdog → investigate → human-resolve
+    leg; the `report_finding` leg (the agent's write path) is proven by
+    `tests/test_m3.py::test_mcp_report_finding` (real sidecar + SQL mirror),
+    since the demo's finding originates from the watchdog, not the agent.
+  - Result caps added at M3 close on the rag-experiments/postgresql
+    read-only discipline pattern (LIMIT + truncation flag, no count queries).
+  - Watchdog dedup keys on (kind, subject) against BOTH the SQL findings
+    table and the sidecar, so a rebuilt projection cannot re-report.
+- `run-m3/*.db` / `run-m3-cold/*.db` are derived projections (gitignored);
+  the canonical logs + `findings.jsonl` sidecars are committed as evidence.

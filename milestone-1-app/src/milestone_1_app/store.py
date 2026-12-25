@@ -20,12 +20,65 @@ class Store:
     """Append-only event log + deterministic SQL projection."""
 
     def __init__(self, db_path: str | Path, events_path: str | Path):
+        self.db_path = Path(db_path)
         self.events_path = Path(events_path)
         self.events_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_PATH.read_text())
         self._seq = self._resume_sequence()
+
+    @property
+    def findings_path(self) -> Path:
+        """The findings sidecar, next to the canonical log.
+
+        The agent's ONLY write path (report_finding) lands here — never in
+        events.jsonl, never directly in plant.db. The findings table in the
+        projection is the mirror of this file (Store.sync_findings).
+        """
+        return self.events_path.parent / "findings.jsonl"
+
+    def sync_findings(self, sidecar_path: str | Path | None = None) -> int:
+        """Mirror the findings sidecar into the findings table.
+
+        The sidecar (findings.jsonl) is append-only and written by the
+        watchdog and by report_finding — the agent's only write path. This
+        sync is the store mirroring its own sidecar, exactly like events are
+        mirrored into SQL; the agent never writes plant.db itself. Sidecar
+        rows carry event_id NULL and cite their evidence events inside
+        evidence_json. Returns the number of rows mirrored.
+        """
+        path = Path(sidecar_path) if sidecar_path else self.findings_path
+        if not path.exists():
+            return 0
+        count = 0
+        with path.open() as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                record = json.loads(line)
+                # ON CONFLICT (not REPLACE): a finding resolved through the
+                # log must survive a later re-sync — the event-backed state
+                # wins over the append-only sidecar's "open".
+                self.conn.execute(
+                    "INSERT INTO findings (finding_id, source,"
+                    " sentence, evidence_json, reported_at, status, event_id)"
+                    " VALUES (?, ?, ?, ?, ?, ?, NULL)"
+                    " ON CONFLICT(finding_id) DO UPDATE SET"
+                    " sentence = excluded.sentence,"
+                    " evidence_json = excluded.evidence_json,"
+                    " reported_at = excluded.reported_at,"
+                    " status = CASE WHEN findings.status = 'resolved'"
+                    " THEN 'resolved' ELSE excluded.status END",
+                    (record["finding_id"], record["source"],
+                     record["sentence"],
+                     json.dumps(record.get("evidence", {}), sort_keys=True),
+                     record["reported_at"], record.get("status", "open")),
+                )
+                count += 1
+        self.conn.commit()
+        return count
 
     def _resume_sequence(self) -> int:
         # Keep event ids monotonic across appends and replays so the log and
@@ -81,6 +134,10 @@ class Store:
                         raise ValueError(f"no projector for event type {record['type']!r}")
                     projector(self.conn, record["payload"], record["event_id"])
         self.conn.commit()
+        # M3: the findings sidecar is part of the store of record's shape —
+        # mirror it last so a rebuilt database matches the live one row for
+        # row, sidecar-mirrored findings and their resolutions included.
+        self.sync_findings()
 
     def close(self) -> None:
         self.conn.close()
@@ -237,9 +294,10 @@ def _cycle_closed(conn, p, event_id):
 def _escalation_opened(conn, p, event_id):
     conn.execute(
         "INSERT INTO escalations (escalation_id, entity_id, step, severity,"
-        " opened_at, status, event_id) VALUES (?, ?, ?, ?, ?, 'open', ?)",
+        " opened_at, status, finding_id, event_id)"
+        " VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
         (p["escalation_id"], p.get("entity_id"), p.get("step"),
-         p["severity"], p["opened_at"], event_id),
+         p["severity"], p["opened_at"], p.get("finding_id"), event_id),
     )
 
 
@@ -351,6 +409,29 @@ def _finding_reported(conn, p, event_id):
     )
 
 
+def _finding_resolved(conn, p, event_id):
+    # Upsert. When the finding row already exists (a process finding created
+    # by finding_reported, or a sidecar row mirrored by sync_findings), stamp
+    # the resolution onto it. When it does not exist — replaying a log into a
+    # database whose sidecar was never mirrored — rebuild the row from the
+    # payload so a replay still reproduces the store of record row for row.
+    # event_id stays NULL: the row is sidecar-mirrored, and the resolving
+    # event lives in the log, never stamped onto the finding itself.
+    conn.execute(
+        "INSERT INTO findings (finding_id, source, sentence, evidence_json,"
+        " reported_at, status, resolution, resolved_by, resolved_at, event_id)"
+        " VALUES (?, ?, ?, ?, ?, 'resolved', ?, ?, ?, NULL)"
+        " ON CONFLICT(finding_id) DO UPDATE SET"
+        " status = 'resolved', resolution = excluded.resolution,"
+        " resolved_by = excluded.resolved_by,"
+        " resolved_at = excluded.resolved_at",
+        (p["finding_id"], p.get("source", "watchdog"), p.get("sentence", ""),
+         json.dumps(p.get("evidence", {}), sort_keys=True),
+         p.get("reported_at", ""), p["resolution"],
+         p.get("resolved_by"), p.get("resolved_at", "")),
+    )
+
+
 PROJECTORS = {
     "order_placed": _order_placed,
     "invoice_issued": _invoice_issued,
@@ -380,4 +461,6 @@ PROJECTORS = {
     "emergency_return": _emergency_return,
     "emergency_reorder_in": _emergency_reorder_in,
     "finding_reported": _finding_reported,
+    # M3: findings lifecycle (sidecar-mirrored rows close through the log)
+    "finding_resolved": _finding_resolved,
 }

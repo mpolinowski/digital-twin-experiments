@@ -28,6 +28,21 @@ human"):
 ``false_positive``       1 detection adjudicated false -> spare returned to
                          the pool, original reinstated, finding flagged
                          ``false_positive`` (detector tuning signal).
+
+M3 cross-step injections (visible only to the watchdog, never to a per-step
+gate — MISSION: "at least one injection passes every per-step gate and is
+caught only cross-step"):
+
+``ts_desync``            the canning feed's clock lags the cut station: one
+                         can's records are backdated before its source fruit
+                         passed cut. Every gate, count and lineage check
+                         passes; only cross-entity timing sees it.
+``cold_drift``           cold store warms during the wait (stays inside the
+                         2.0-6.0 window, so the per-step excursion gate stays
+                         silent) and six units show slight browning
+                         (discolouration 1 -> trim_reinspect, score 9.0 ->
+                         pass). Only the telemetry<->quality correlation
+                         check connects the two.
 """
 from __future__ import annotations
 
@@ -47,7 +62,14 @@ TEST_SEAMS = (
     "false_positive",
 )
 
-ALL_SCENARIOS = ("clean",) + INJECTIONS + TEST_SEAMS
+# M3 cross-step injections: every per-step gate passes; the watchdog's
+# cross-entity / cross-table checks are the only detectors (see tests).
+CROSS_STEP_INJECTIONS = (
+    "ts_desync",
+    "cold_drift",
+)
+
+ALL_SCENARIOS = ("clean",) + INJECTIONS + TEST_SEAMS + CROSS_STEP_INJECTIONS
 
 # --- deterministic injection targets (picked so tests can assert them) ----
 # The whole of box_in 2 (PIN-013..PIN-024) discolours: moderate browning
@@ -62,6 +84,19 @@ CONDITIONAL_RELEASE_UNIT = "PIN-007"
 FALSE_POSITIVE_UNIT = "PIN-005"
 OCR_LOW_CONFIDENCE_FIELD = "invoice_no"
 OCR_LOW_CONFIDENCE_VALUE = 0.72
+
+# ts_desync: the can from PIN-003 is backdated TS_DESYNC_OFFSET_MIN minutes
+# before PIN-003's cut inspection — the can appears to have been canned
+# before the fruit it came from was cut.
+TS_DESYNC_UNIT = "PIN-003"
+TS_DESYNC_OFFSET_MIN = 4
+
+# cold_drift: the store warms 3.8 -> 5.7 C during the wait (inside the
+# 2.0-6.0 window: the per-step excursion gate stays silent) and these six
+# units carry slight browning (discolouration 1 -> trim_reinspect, score
+# exactly 9.0 -> pass band). Deterministic scores, no rng consumed.
+COLD_DRIFT_UNITS = frozenset(f"PIN-{i:03d}" for i in range(4, 10))
+COLD_DRIFT_READINGS = ((80, 3.8), (100, 4.9), (120, 5.7))
 
 # --- score dimensions (deductions from a perfect 10; see quality.py) ------
 PINEAPPLE_DIMS = ("size", "colour", "damage", "defects")
@@ -104,6 +139,13 @@ def pineapple_scores(rng: random.Random, unit_id: str,
         # Four 1-point deductions -> 6.0: conditional band, human releases.
         return {"size": 1, "colour": 1, "damage": 1, "defects": 1,
                 "discolouration": 0}
+    if scenario == "cold_drift" and unit_id in COLD_DRIFT_UNITS:
+        # Slight browning from the warming store: discolouration 1 ->
+        # trim_reinspect action, score exactly 9.0 -> pass band. Every
+        # per-step gate passes; only the watchdog's telemetry<->quality
+        # correlation connects the drift to the warming (M3).
+        return {"size": 0, "colour": 0, "damage": 0, "defects": 0,
+                "discolouration": 1}
     scores = _clean_profile(rng, PINEAPPLE_DIMS, cap=3)
     scores["discolouration"] = 0  # a clean lot carries no surface anomaly
     return scores
@@ -139,4 +181,9 @@ def telemetry_readings(scenario: str) -> tuple[tuple[int, float], ...]:
     """Cold-store temperature readings (minutes, deg C) for the scenario."""
     if scenario == "cold_chain_excursion":
         return ((80, 3.8), (100, COLD_CHAIN_EXCURSION_C), (120, 3.9))
+    if scenario == "cold_drift":
+        # Warms during the wait but stays inside the 2.0-6.0 window: the
+        # per-step excursion gate stays silent, the watchdog's correlation
+        # check picks up the trend + the quality drift (M3).
+        return COLD_DRIFT_READINGS
     return COLD_CHAIN_READINGS

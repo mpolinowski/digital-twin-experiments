@@ -1,11 +1,13 @@
 """milestone-1-app — Food Processing Plant digital shadow.
 
 CLI: run one order-to-cash cycle through the plant, optionally with an
-injected anomaly (MISSION M2 seeded failure injections).
+injected anomaly (MISSION M2 seeded failure injections) and/or a watchdog
+scan afterwards (M3 cross-step detection).
 
     milestone-1-app                      # clean cycle
     milestone-1-app --inject mislabel    # seeded anomaly at the canning gate
     milestone-1-app --inject discolouration_lot --seed 7 --run-dir run-m2
+    milestone-1-app --inject ts_desync --run-dir run-m3 --scan
 """
 from __future__ import annotations
 
@@ -24,7 +26,8 @@ def main(argv: list[str] | None = None) -> None:
         description="Run one order-to-cash cycle through the plant digital "
                     "shadow and print the reconciliation summary.")
     parser.add_argument(
-        "--inject", choices=scenarios.INJECTIONS, default=None,
+        "--inject", choices=scenarios.INJECTIONS + scenarios.CROSS_STEP_INJECTIONS,
+        default=None,
         help="run with an injected anomaly (seeded failure injection)")
     parser.add_argument(
         "--scenario", choices=scenarios.ALL_SCENARIOS, default=None,
@@ -33,6 +36,9 @@ def main(argv: list[str] | None = None) -> None:
                         help="rng seed for the CV/OCR simulation (default 42)")
     parser.add_argument("--run-dir", default="run",
                         help="where plant.db + events.jsonl land (default: run)")
+    parser.add_argument("--scan", action="store_true",
+                        help="after the cycle, run one cross-step watchdog "
+                             "scan (M3) and report new findings")
     args = parser.parse_args(argv)
 
     scenario = args.inject or args.scenario or "clean"
@@ -47,6 +53,15 @@ def main(argv: list[str] | None = None) -> None:
             f"{run_dir} already contains a cycle — use a fresh --run-dir.")
 
     summary = run_cycle(store, scenario=scenario, seed=args.seed)
+    if args.scan:
+        from .watchdog import scan_once
+        findings = scan_once(store)
+        summary["watchdog_findings"] = [
+            {"finding_id": f["finding_id"], "escalation_id": f["escalation_id"],
+             "kind": f["kind"], "severity": f["severity"],
+             "sentence": f["sentence"]}
+            for f in findings
+        ]
     store.close()
     print(json.dumps(summary, indent=2, sort_keys=True))
 

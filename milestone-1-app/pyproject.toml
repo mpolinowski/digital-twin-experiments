@@ -1,6 +1,6 @@
 [project]
 name = "milestone-1-app"
-version = "0.1.0"
+version = "0.3.0"
 description = "Digital shadow of a Food Processing Plant: 12-step order-to-cash cycle, SQL store of record, quality gates, read-only watchdog, MCP tools."
 readme = "README.md"
 authors = [
@@ -11,6 +11,8 @@ dependencies = []
 
 [project.scripts]
 milestone-1-app = "milestone_1_app:main"
+watchdog = "milestone_1_app.watchdog:main"
+mcp-server = "milestone_1_app.mcp_server:main"
 
 [dependency-groups]
 dev = [

@@ -114,6 +114,10 @@ CREATE TABLE IF NOT EXISTS escalations (
     resolution    TEXT,
     resolved_by   TEXT,                          -- agent | human
     resolved_at   TEXT,
+    -- Watchdog escalations link the sidecar finding they report (M3), so a
+    -- human resolution closes both rows together; process escalations keep
+    -- NULL (their evidence lives in the log).
+    finding_id    TEXT,
     event_id      TEXT NOT NULL
 );
 
@@ -163,10 +167,21 @@ CREATE TABLE IF NOT EXISTS payments (
 
 CREATE TABLE IF NOT EXISTS findings (
     finding_id    TEXT PRIMARY KEY,
-    source        TEXT NOT NULL,            -- watchdog | agent | injection
+    source        TEXT NOT NULL,            -- process | watchdog | agent | injection
     sentence      TEXT NOT NULL,            -- prepared sentence for the agent
     evidence_json TEXT,
     reported_at   TEXT NOT NULL,
-    status        TEXT NOT NULL DEFAULT 'open',
-    event_id      TEXT NOT NULL
+    status        TEXT NOT NULL DEFAULT 'open',   -- open | resolved
+    -- Resolution lifecycle (M3): a finding closes via the finding_resolved
+    -- event path (human decision through resolve_escalation), so who/when
+    -- live in SQL while the log keeps the history.
+    resolution    TEXT,
+    resolved_by   TEXT,                          -- agent | human
+    resolved_at   TEXT,
+    -- The event that created this finding. Process findings cite their
+    -- finding_reported event; watchdog/agent findings are mirrored from the
+    -- findings sidecar (findings.jsonl) and cite their evidence events in
+    -- evidence_json instead -- the sidecar is the agent's only write path,
+    -- it never appends to the canonical log. NULL = sidecar-mirrored row.
+    event_id      TEXT
 );

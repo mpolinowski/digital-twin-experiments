@@ -65,6 +65,17 @@ _COUNT_STEPS = [
 ]
 
 
+def _rewind_minutes(iso_ts: str, minutes: float) -> str:
+    """Shift an ISO timestamp back by `minutes` (same format, second precision).
+
+    Used by the ts_desync injection (M3): the canning feed's clock lags the
+    cut station, so one can's records are backdated before its source fruit
+    passed cut. Pure function of its inputs — the log stays deterministic.
+    """
+    return (datetime.fromisoformat(iso_ts)
+            - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
 class _Clock:
     """Deterministic shift clock: advances by fixed deltas, never wall time."""
 
@@ -102,13 +113,19 @@ class _Cycle:
         self.cans: list[str] = []           # surviving cans
         self.can_parent: dict[str, str] = {}    # can -> pineapple
         self.boxes: list[str] = []          # boxes that passed packing+loading
+        # Cut-station timestamps per unit (M3): the ts_desync injection
+        # backdates one can's records relative to its parent's cut time.
+        self.cut_ts: dict[str, str] = {}
         # Id sequences (deterministic per run).
         self.n = {"esc": 0, "dsp": 0, "mov": 0, "fnd": 0, "po": 0,
                   "pineapple": 0, "can": 0, "box": 0}
 
     # --- event plumbing ----------------------------------------------------
-    def _emit(self, event_type: str, payload: dict) -> None:
-        self.store.emit(event_type, payload, at=self.clock.now())
+    def _emit(self, event_type: str, payload: dict, *,
+              at: str | None = None) -> None:
+        # `at` overrides the envelope timestamp (M3 ts_desync backdates one
+        # can's records); the shift clock remains the default for everything.
+        self.store.emit(event_type, payload, at=at or self.clock.now())
 
     def _spare_id(self, stage: str) -> str:
         self.n[stage] += 1
@@ -503,6 +520,9 @@ class _Cycle:
                 "decision": result["decision"], "reasons": result["reasons"],
                 "actions": result["actions"], "inspected_at": self.clock.now(),
             })
+            # M3: remember the cut-station time — the ts_desync injection
+            # backdates the can records relative to this anchor.
+            self.cut_ts[unit_id] = self.clock.now()
             if result["gate"] == "pass":
                 self._emit("entity_step_passed",
                            {"entity_id": unit_id, "step": "cut"})
@@ -528,11 +548,24 @@ class _Cycle:
             can_id = f"CAN-{len(self.cans) + 1:03d}"
             self.cans.append(can_id)
             self.can_parent[can_id] = unit_id
+            # ts_desync (M3): the canning feed's clock lags the cut station,
+            # so THIS can's records are backdated before its source fruit
+            # passed cut. Every per-step gate is single-entity and single-step,
+            # so all of them pass and the counts still reconcile; only the
+            # watchdog's cross-entity timing check can see this.
+            at = None
+            created_at = self.clock.now()
+            if (self.scenario == "ts_desync"
+                    and unit_id == scenarios.TS_DESYNC_UNIT
+                    and unit_id in self.cut_ts):
+                at = _rewind_minutes(self.cut_ts[unit_id],
+                                     scenarios.TS_DESYNC_OFFSET_MIN)
+                created_at = at
             self._emit("entity_created", {
                 "entity_id": can_id, "kind": "can", "order_id": self.order_id,
-                "parent_id": unit_id, "created_at": self.clock.now(),
+                "parent_id": unit_id, "created_at": created_at,
                 "step": "canning",
-            })
+            }, at=at)
             scores = scenarios.can_scores(self.rng, can_id, self.scenario)
             result = quality.evaluate_can(scores)
             self._emit("inspection_recorded", {
@@ -540,11 +573,11 @@ class _Cycle:
                 "step": "canning", "model": "cv_label", "scores": scores,
                 "score_total": result["score_total"], "gate": result["gate"],
                 "decision": result["decision"], "reasons": result["reasons"],
-                "actions": result["actions"], "inspected_at": self.clock.now(),
-            })
+                "actions": result["actions"], "inspected_at": created_at,
+            }, at=at)
             if result["gate"] == "pass":
                 self._emit("entity_step_passed",
-                           {"entity_id": can_id, "step": "canning"})
+                           {"entity_id": can_id, "step": "canning"}, at=at)
             elif result["gate"] == "conditional":
                 self._conditional_release(
                     can_id, "canning",
