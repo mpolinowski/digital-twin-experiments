@@ -7,3 +7,6 @@ run/*.db
 run-m2/*.db
 run-m3/*.db
 run-m3-cold/*.db
+# Same philosophy for viewer recordings: rebuildable from the canonical
+# log via `m1-viewer --run-dir <dir> --save <dir>/view.rrd`.
+*.rrd

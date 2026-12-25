@@ -1,16 +1,18 @@
 # milestone-1-app — pineapple factory digital twin (event-sourced)
 
-**Status: M1–M3 complete · M4 (live Rerun viewer) next.**
+**Status: M1–M4 code complete · M4 gate: Mike's screenshots.**
 
 One order flows through a pineapple factory — receiving, cold store, cut,
 canning, packing, loading — with full lineage, count reconciliation, quality
 gates, an exception loop that pages a human, a read-only watchdog that catches
 what per-step gates structurally cannot, and a hand-rolled MCP tool surface an
 agent can investigate with. Every resolution is approved by a human and
-recorded as an event.
+recorded as an event. A Rerun live view replays the whole shift — floor
+motion, orders, WIP, telemetry, findings — from that same canonical log.
 
-Stdlib only. No mocks, anywhere: real sqlite files, real event logs, real
-stdio subprocesses in the tests.
+Stdlib-only core; the viewer layer adds `rerun-sdk` + `numpy`. No mocks,
+anywhere: real sqlite files, real event logs, real stdio subprocesses in
+the tests.
 
 ## Quickstart
 
@@ -31,8 +33,15 @@ uv sync
 # standalone MCP server (stdio, newline-delimited JSON-RPC 2.0)
 .venv/bin/mcp-server --run-dir run-m3
 
+# live view: replay the canonical log into Rerun (Floor + ERP tabs)
+.venv/bin/m1-viewer --run-dir run-m3
+
+# …or record only, then verify
+.venv/bin/m1-viewer --run-dir run-m3 --save run-m3/view.rrd --headless
+.venv/bin/rerun rrd verify run/view.rrd run-m3/view.rrd
+
 # tests
-.venv/bin/python -m pytest tests/ -q        # 52 tests, no mocks
+.venv/bin/python -m pytest tests/ -q        # 64 tests, no mocks
 ```
 
 ## Architecture
@@ -53,6 +62,9 @@ reproduces the store of record row-for-row — proven by test, and why the
 | `sentences.py` | violation → (sentence, first-inspection-action) routing table |
 | `mcp_server.py` | hand-rolled stdio MCP, exactly 10 tools, result caps |
 | `agent_demo.py` | the agent loop, end-to-end, against the real server |
+| `viewer.py` | Rerun replay: Floor tab (zones + entity motion) + ERP tabs (orders, WIP, telemetry, findings) |
+| `motion.py` | honest entity motion from the log — dwell + straight-line between zone anchors, nothing fabricated |
+| `zones.py` | zone anchors: dock, cold store, cut, canning, pack, load, ship |
 
 ## The watchdog (M3's point)
 
@@ -101,7 +113,13 @@ carries a finding — one decision closes both rows).
 
 ## Conventions
 
-- **Stdlib only** — no runtime dependencies; `uv` is for the dev env only.
+- **Stdlib-only core** — the app core (process, store, watchdog, mcp_server)
+  has zero runtime dependencies; the viewer layer adds `rerun-sdk` +
+  `numpy` for replay only — the engine never imports them.
+- **Recordings are not evidence** — `.rrd` files are derived artifacts,
+  rebuildable from the canonical log (`m1-viewer --save`) and gitignored,
+  like `plant.db`. The committed visual evidence is Mike's screenshots in
+  `assets/`.
 - **No mocks** — tests run the real engine against real sqlite/log files;
   the MCP e2e test spawns a real subprocess server.
 - **Committed evidence is the event log** — `events.jsonl` + `findings.jsonl`
@@ -120,12 +138,21 @@ tests/test_m1.py   12   process core, schema, replay determinism, lineage
 tests/test_m2.py   22   quality gates, exception loop, pool identity, injections
 tests/test_m3.py   18   cross-step watchdog, MCP surface + caps, resolution
                         lifecycle, replay determinism, stdio e2e
+tests/test_m4.py   12   viewer replay, entity motion, panels, read-only
+                        invariant, headless recording + rrd verify
 ```
 
-Run: `.venv/bin/python -m pytest tests/ -q` → **52 passed**.
+Run: `.venv/bin/python -m pytest tests/ -q` → **64 passed**.
 
-## Next: M4
+## M4 — live view (built; gate: Mike's screenshots)
 
-Live Rerun view — Floor tab (zones + entity motion from events) and ERP tabs
-(orders, gates, findings, telemetry), replay from `events.jsonl`, `rrd verify`
-clean, Mike's evidence screenshots. See `MISSION.md` → `### M4`.
+`m1-viewer --run-dir run-m3` replays the canonical log into Rerun:
+**Floor tab** — zone pads, labeled anchors, conveyor seams, entity motion
+from events — plus Orders / Findings / Escalations panels; **ERP tab** —
+cold-store °C against the 2–6 gate window, cumulative throughput per
+step, WIP bars, quality gates. Both committed runs record + verify clean
+(`run/view.rrd`, `run-m3/view.rrd` — gitignored, rebuildable). The
+findings panel merges process `finding_reported` events with the
+watchdog sidecar; the log's `finding_resolved` outranks the sidecar's
+status. Gate: Mike's screenshots to `assets/`, vision-verified before
+close. See `MISSION.md` → `### M4`.

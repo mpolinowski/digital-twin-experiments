@@ -200,17 +200,17 @@ refs in the demo — paths/hashes, not bytes), escalation link.
 
 ### M4 — Live view + evidence
 
-- [ ] `viewer.py`: Rerun blueprint — Floor tab (dock, cold store, cut,
+- [x] `viewer.py`: Rerun blueprint — Floor tab (dock, cold store, cut,
       canning, pack, load zones; entity motion from events) + ERP tabs
       (orders, quality gates, findings, telemetry charts) — erp leg recipes
       reused (named timeline, `Points3D`/`Arrows3D` for flow, static
       TextDocuments for findings/advice)
-- [ ] Replay from events.jsonl reproduces the full cycle; `rrd verify` clean
-- [ ] End-to-end demo: clean cycle + injected anomaly caught end-to-end,
+- [x] Replay from events.jsonl reproduces the full cycle; `rrd verify` clean
+- [x] End-to-end demo: clean cycle + injected anomaly caught end-to-end,
       both recorded, both verifiable in the viewer
 - [ ] Mike's evidence screenshots to `assets/` (his files — never
       regenerated/renamed); vision-verified against gate criteria before close
-- [ ] README keyword-packed, points at MISSION goals; verification log filled
+- [x] README keyword-packed, points at MISSION goals; verification log filled
 - Gate: Mike's screenshots (Floor + ERP + findings/quality tabs)
 
 ## Success criteria (whole app)
@@ -371,3 +371,57 @@ self-certified without tool output)*
     table and the sidecar, so a rebuilt projection cannot re-report.
 - `run-m3/*.db` / `run-m3-cold/*.db` are derived projections (gitignored);
   the canonical logs + `findings.jsonl` sidecars are committed as evidence.
+
+### M4 — Live Rerun view (2026-12-25)
+
+- pytest 64/64 green (`test_m1` 12 + `test_m2` 22 + `test_m3` 18 +
+  `test_m4` 12). M4 coverage: entity trails derived from real events
+  (fruit dock→cut, cans canning→pack, boxes pack→load→ship, box_in
+  dock-parked); position None before creation and after disposal;
+  strictly-between-anchors mid-transit + exact anchors at stops on the
+  real 5-min gaps (clean-cycle step spacing = `TRAVEL_MIN` → continuous
+  flow) and the dwell branch on a synthetic 20-min gap; WIP bars end
+  state [2, 24, 0, 24, 0, 4] matching the trails and ≤ entity total at
+  every logged moment; throughput cumulative per step (cut 1..24, never
+  resets); orders panel lifecycle placed→shipped→closed; findings panel
+  merges process `finding_reported` events with the watchdog sidecar and
+  the log's `finding_resolved` outranks the sidecar's "open" (run-m3's
+  FND-W-001 shows RESOLVED — the MCP-resolution precedent); clean run →
+  "No findings"; replay never writes the run dir (sha256 of every file
+  before == after); blueprint builds; headless recording through the real
+  CLI verifies clean.
+- Recordings (gitignored — derived, rebuildable from the canonical logs):
+  `run/view.rrd` (263 events, 54 entities, 1 order, 0 escalations,
+  0 findings) + `run-m3/view.rrd` (266 events, 1 escalation, 1 finding);
+  `rerun rrd verify run/view.rrd run-m3/view.rrd` → *"2 files verified
+  without error."*
+- Viewer CLI: `m1-viewer --run-dir <dir>` (spawn) / `--save <f>.rrd`
+  (record) / `--headless`. Named `shift` timeline drives everything —
+  Floor tab: 3D view (zone pads, labeled zone anchors, conveyor seams,
+  moving entity dots) + Orders / Findings / Escalations panels; ERP tab:
+  cold-store °C vs the 2–6 gate window, cumulative throughput per step,
+  WIP bars (dock→cut→canning→pack→load→ship), quality-gates panel.
+  Panels re-log at every event so they scrub with the cursor; findings
+  panel is static (full-log merge, visible at any cursor).
+- Deviations (deliberate):
+  - Flow renders as moving `Points3D` entities + static `LineStrips3D`
+    conveyor seams + labeled `Points3D` zone labels; no `Arrows3D` —
+    seams + motion carry the direction (the recipe's archetype list is a
+    hint, not a contract).
+  - `TRAVEL_MIN` = 5.0 min equals the clean cycle's step spacing, so
+    entities flow continuously instead of dwelling. Honest either way —
+    the log records *where* entities were at stops, not where they were
+    between them; the dwell branch is proven by the synthetic-gap test.
+  - Timestamp normalization: the M3 agent demo emitted tz-aware `at`
+    values into the run-m3 log; `motion.parse_ts` normalizes every
+    timestamp to naive UTC — mixing kinds broke interpolation (and would
+    break per-entity sorts the moment one entity carried both).
+  - `/time_panel` "Dropping chunk without components" WARN at record
+    start is cosmetic (the empty TimePanel blueprint chunk); recordings
+    verify clean.
+  - `.rrd` files gitignored (same decision as `plant.db`: derived
+    artifacts, rebuildable via `m1-viewer --save`); Mike's screenshots
+    are the committed visual evidence.
+- Gate status: awaiting Mike's screenshots (Floor + ERP + findings /
+  quality tabs) → `assets/`; vision-verified against the gate criteria
+  before close.

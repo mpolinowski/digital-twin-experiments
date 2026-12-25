@@ -7,12 +7,18 @@ authors = [
     { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    # M4 viewer layer only — the app core (process, store, watchdog,
+    # mcp_server) stays stdlib-only; the Rerun projection needs these.
+    "numpy>=2.5.5",
+    "rerun-sdk==0.47.*",
+]
 
 [project.scripts]
 milestone-1-app = "milestone_1_app:main"
 watchdog = "milestone_1_app.watchdog:main"
 mcp-server = "milestone_1_app.mcp_server:main"
+m1-viewer = "milestone_1_app.viewer:main"
 
 [dependency-groups]
 dev = [
