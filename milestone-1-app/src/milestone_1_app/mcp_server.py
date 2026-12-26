@@ -19,7 +19,7 @@ explicit:
                                   the human decision, event-sourced like
                                   everything else.
 
-Run it:  python -m milestone_2_app.mcp_server --run-dir run-m3
+Run it:  python -m milestone_1_app.mcp_server --run-dir run-m3
 """
 from __future__ import annotations
 
