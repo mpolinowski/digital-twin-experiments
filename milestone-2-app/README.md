@@ -222,5 +222,5 @@ web/test/           floorplan wall derivation, layout + position oracles
                     dirs
 ```
 
-Run: `.venv/bin/python -m pytest tests/ -q` → **65 passed**.
-`cd web && npm test` → **35 passed**; `npm run build` → clean.
+Run: `.venv/bin/python -m pytest tests/ -q` → **76 passed**.
+`cd web && npm test` → **43 passed**; `npm run build` → clean.

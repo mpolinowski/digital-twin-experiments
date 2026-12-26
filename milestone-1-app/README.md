@@ -142,15 +142,17 @@ M4 gate — ERP tab. WIP bars at the end-state heights; quality gates "pass 80 �
 ## Tests
 
 ```
-tests/test_m1.py   12   process core, schema, replay determinism, lineage
+tests/test_m1.py   19   process core, schema, replay determinism, lineage;
+                        store durability (torn tail, corrupt replay, drift)
 tests/test_m2.py   22   quality gates, exception loop, pool identity, injections
-tests/test_m3.py   18   cross-step watchdog, MCP surface + caps, resolution
-                        lifecycle, replay determinism, stdio e2e
+tests/test_m3.py   22   cross-step watchdog, MCP surface + caps, resolution
+                        lifecycle, replay determinism, stdio e2e; ID-collision
+                        and wire-hardening cases
 tests/test_m4.py   12   viewer replay, entity motion, panels, read-only
                         invariant, headless recording + rrd verify
 ```
 
-Run: `.venv/bin/python -m pytest tests/ -q` → **64 passed**.
+Run: `.venv/bin/python -m pytest tests/ -q` → **75 passed**.
 
 ## M4 — live view (built; gate passed — evidence above)
 

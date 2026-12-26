@@ -403,7 +403,7 @@ cd milestone-1-app && uv sync
 .venv/bin/python -m milestone_1_app.agent_demo --run-dir run-m3        # agent loop via the real MCP server
 .venv/bin/mcp-server --run-dir run-m3                                  # standalone stdio MCP server
 .venv/bin/m1-viewer --run-dir run-m3                                   # Rerun: Floor + ERP tabs
-.venv/bin/python -m pytest tests/ -q                                   # 64 tests, no mocks
+.venv/bin/python -m pytest tests/ -q                                   # 75 tests, no mocks
 ```
 
 ### milestone-2-app
@@ -416,6 +416,6 @@ cd milestone-2-app && uv sync
 
 cd web && npm install && npm run build && cd ..     # viewer build, once (Vite + TS)
 .venv/bin/m2-viewer --run-dir run-findings          # Babylon.js web app on :8000
-.venv/bin/python -m pytest tests/ -q                # 65 tests, no mocks
-cd web && npm test                                  # 35 headless TS tests (node --test)
+.venv/bin/python -m pytest tests/ -q                # 76 tests, no mocks
+cd web && npm test                                  # 43 headless TS tests (node --test)
 ```
