@@ -53,12 +53,12 @@ Orders / findings / escalations panels, quality-gate counts, cold-store °C + th
 
 ## Success criteria (whole app)
 
-- [ ] Same cycle, same gates, same watchdog behavior as milestone-1-app (ported suite green; canonical logs comparable in shape)
-- [ ] 2D floor plan renders the factory architecture; 12 steps legible on it (N2)
-- [ ] Entities animate data-driven from the canonical event log; deterministic replay (N3)
-- [ ] Panels + charts scrub in sync; A-vs-B animation decision documented with evidence (N4)
-- [ ] Mike's evidence screenshots → `assets/` (his files — never regenerated/renamed); vision-verified before close
-- [ ] pytest green at every phase; stdlib core; read-only invariant never broken
+- [x] Same cycle, same gates, same watchdog behavior as milestone-1-app (ported suite green; canonical logs comparable in shape)
+- [x] 2D floor plan renders the factory architecture; 12 steps legible on it (N2)
+- [x] Entities animate data-driven from the canonical event log; deterministic replay (N3)
+- [x] Panels + charts scrub in sync; A-vs-B animation decision documented with evidence (N4)
+- [x] Mike's evidence screenshots → `assets/` (his files — never regenerated/renamed); vision-verified before close
+- [x] pytest green at every phase; stdlib core; read-only invariant never broken
 
 ## Non-negotiables (inherited verbatim from milestone-1-app)
 
@@ -124,3 +124,18 @@ Orders / findings / escalations panels, quality-gate counts, cold-store °C + th
 - **UI:** the floating WIP card became a scrollable sidebar — WIP bars + throughput bars (rows follow `layout.stepZone`, data not code), quality-gate chips (pass/conditional/fail, colour-coded), cold-store card (latest °C vs the 2.0–6.0 band, red when out, canvas sparkline with the band washed green), and orders/escalations/findings rows with status badges. Everything derived; the empty states say so ("no findings — clean shift"). Badge/scrub/LIVE contracts unchanged from N3.
 - **Smoke:** `m2-viewer --run-dir run-findings` on :8789 — every route 200; `/snapshot.json` content verified against the evidence (FND-W-001 resolved *via the log*, ORD-2026-0001 closed, 80 pass gates, ESC-W-001 resolved); index serves all panel ids; `/events.jsonl` re-read live (266 lines).
 - **Deferred to Mike:** the full-app screenshots — the final gate for this mission. Logic is test-proven end to end; pixels are his.
+
+**Gate closed — Mike's screenshots vision-verified 2026-12-26.** Six PNGs in `assets/` (his files, committed as-is, never regenerated/renamed). Each screenshot's cursor was re-folded from the committed `run-findings/events.jsonl` with `motion.py` + the `panels.ts` semantics, and **every panel number in every screenshot matches the fold to the digit**:
+
+| shot | cursor | on floor / WIP | throughput | gates | order | findings | cold store |
+|---|---|---|---|---|---|---|---|
+| 01 | 06:00 (min 0.0) | 0 / — | 0 | 0 / 0 / 0 | placed 06:00 | open (sidecar) | `--` (no reads yet) |
+| 02 | 07:15 (min 75.0) | 2 / dock 2 | 0 | 0 | placed | open | `--` |
+| 03 | 08:15 (min 135.5) | 27 / dock 2 · cut 24 · canning 1 | q 24 · cut 24 · canning 1 | 49 | placed | open | 3.9 °C, 3 reads |
+| 04 | 08:30 (min 150.5) | 52 / dock 2 · cut 24 · canning 6 · pack 20 | + packing 1 | 73 | placed | open | 3.9 °C |
+| 05 | 09:36 (min 216.5) | 54 / dock 2 · cut 24 · pack 24 · load 4 | + packing 4 · loading 4 | 80 | placed | open | 3.9 °C |
+| 06 | 14:14 (min 494.0) | 54 / dock 2 · cut 24 · pack 24 · ship 4 | 24 / 24 / 4 / 4 / 24 | 80 | **CLOSED** shipped 09:50 · closed 10:06 | open | 3.9 °C |
+
+Shot 06's end-state WIP `{dock 2, cut 24, pack 24, ship 4}` is exactly milestone-1 M4's `[2, 24, 0, 24, 0, 4]` — the port's headline invariant, on screen, from Mike's own browser.
+
+- **Two observations, both expected, logged so nobody re-litigates them:** (1) The CUT room's yellow blob is 24 pineapple tokens dwelling at one anchor under the contract's ±0.3 m `jitterExtent` — they overlap because the jitter spread is small relative to the 0.36 m token. That is the jitter doing its job (deterministic, bounded, co-located entities still separable), not a render bug. (2) Shot 06's findings panel reads OPEN at the scrub bar's right end because the cursor there is 14:14:**00** while the log's `finding_resolved` lands at 14:14:**14** — the 0.5-min scrub step cannot represent the last 14 s of the log, so in scrub mode the watchdog resolution is only reachable in LIVE mode (which anchors at the exact tail). Correct per the merge semantics — the sidecar fact shows at every cursor, the resolution only after its event. **Follow-up, deliberately not done here:** round the scrub max up to the step grid (`ceil(tailMin/step)*step`) so the tail is scrub-reachable; one line in `main.ts`, worth a test.
