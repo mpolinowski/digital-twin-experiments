@@ -1,4 +1,4 @@
-# milestone-2-app — pineapple factory digital shadow (Babylon.js web viewer)
+# Milestone-2 App — Pineapple factory digital shadow (Babylon.js web viewer)
 
 **Status: N1–N4 complete — all gates passed; evidence committed (code + Mike's screenshots).**
 
