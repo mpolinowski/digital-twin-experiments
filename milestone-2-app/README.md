@@ -51,6 +51,13 @@ cd web && npm test                          # 35 headless TS tests (node --test)
 
 ## Architecture
 
+![milestone-2-app architecture — the milestone-1 backend ported as-is feeding the canonical event log, a read-only watchdog writing the findings sidecar, the MCP + agent layer, and the stdlib HTTP server serving the Babylon.js 2D web viewer](./assets/milestone-2-app_architecture.png)
+
+The whole shadow in one picture: the milestone-1 backend ported as-is feeds
+the canonical log, the stdlib HTTP server tails it to the Babylon.js web app,
+and the read-only twin renders the floor plan with scrub + LIVE — no V2P,
+ever.
+
 **The event log is canonical; SQL is a projection.** Same discipline as
 milestone-1-app: every business fact is an event appended to `events.jsonl`,
 projected into `plant.db` with the `event_id` that created it. Replaying the

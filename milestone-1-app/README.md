@@ -46,6 +46,12 @@ uv sync
 
 ## Architecture
 
+![milestone-1-app architecture — scenario engine driving the 12-step cycle into the canonical event log and SQL projection, a read-only watchdog feeding findings to the 10-tool MCP server and agent demo, and the Rerun viewer replaying the log as the twin](./assets/milestone-1-app_architecture.png)
+
+The whole plant in one picture: seeded scenarios drive the engine, every
+business fact lands in the canonical log, the watchdog scans it read-only,
+agents interrogate it over MCP, and the Rerun viewer replays it as the twin.
+
 **The event log is canonical; SQL is a projection.** Every business fact is an
 event appended to `events.jsonl`; every event is projected into `plant.db`
 with the `event_id` that created it. Replaying the log into a fresh database
