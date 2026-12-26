@@ -28,13 +28,21 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 # --- versioning key ---------------------------------------------------------
 # Bump policy: MAJOR = breaking model change (existing logs stop validating),
 # MINOR = new entity kind / event class, PATCH = classification or doc fix.
-REGISTRY_VERSION = "3.0.0"
+#
+# 3.1.0 (L2): model finalized against the locked source interface spec —
+# `detection` is camera_source *telemetry*, not an entity kind (a detection
+# has no lifecycle and no lineage of its own; correlation is a read-side
+# concern, so `detection_observed` carries family=camera_source). No
+# committed log contains ingestion events, so nothing stops validating.
+# `snapshot_captured` declared for the L2 adapter; entity-reference
+# validation hardened (every *_id field must resolve to a declared kind).
+REGISTRY_VERSION = "3.1.0"
 
 # Control-vs-input roles (NIST AMS 300-1 convention, applied in mapping.json).
 CONTROL = "control"
@@ -73,8 +81,9 @@ class EventClass:
 
 # --- entity kinds -------------------------------------------------------------
 # Plant floor entities (ported from m1 — the lineage the migration test
-# replays): box_in lot -> pineapple -> can; box_out is the packed product
-# (root: created at packing, ships as a whole).
+# replays). Spare units (PIN-SPARE-nnn, CAN-SPARE-nnn) share their stage's
+# prefix family and inherit the failed unit's parent lot, so the hierarchy
+# constraints cover them unchanged.
 KINDS: dict[str, EntityKind] = {
     k.name: k
     for k in (
@@ -121,22 +130,17 @@ KINDS: dict[str, EntityKind] = {
             parent_kinds=(),
             ends=("source_offline",),
         ),
-        EntityKind(
-            name="detection", id_prefix="DET",
-            created_by=("detection_observed",),
-            attributes=("box", "score", "class"),
-            telemetry=(),
-            parent_kinds=("camera_source",),
-            ends=(),  # observations are never deleted; gaps are recorded
-        ),
     )
 }
 
 # --- event classes -------------------------------------------------------------
-# The full emitter vocabulary: everything the ported process.py can emit plus
-# the store's projectors (finding_resolved). The clean committed log
-# exercises 17 of these; injected scenarios exercise the exception classes.
-# The ingestion classes are declared ahead of L2/L3.
+# The 17 plant classes are exactly the vocabulary of m1's committed log
+# (migration-tested); the exception-machinery classes are exercised by the
+# seeded injections. The ingestion classes are declared ahead of L2/L3.
+#
+# Role convention (AMS 300-1): CONTROL directs or adjudicates the run
+# (documents, setpoints, human decisions); INPUT reports what the plant
+# did or observed (lifecycle, sensor samples, documents' verification).
 _CLASSES = (
     # commercial documents (family = document, no floor lineage)
     EventClass("order_placed", "*", CONTROL, PHASE_PLANT),
@@ -177,15 +181,28 @@ _CLASSES = (
     EventClass("source_offline", "camera_source", INPUT, PHASE_INGESTION),
     EventClass("source_gap", "camera_source", INPUT, PHASE_INGESTION),
     EventClass("heartbeat", "camera_source", INPUT, PHASE_INGESTION),
-    EventClass("detection_observed", "detection", INPUT, PHASE_INGESTION),
+    EventClass("detection_observed", "camera_source", INPUT, PHASE_INGESTION),
+    EventClass("snapshot_captured", "camera_source", INPUT, PHASE_INGESTION),
 )
 CLASSES: dict[str, EventClass] = {c.name: c for c in _CLASSES}
+
+# Payload fields that carry entity references — every string value must
+# resolve to a declared kind prefix (lineage is encoded in the id itself).
+_ENTITY_REF_FIELDS = ("entity_id", "parent_id", "box_out_id", "can_id",
+                      "source_entity_id")
 
 
 # --- validation ----------------------------------------------------------------
 def _prefix_matches(entity_id: str, kind: EntityKind) -> bool:
     return (entity_id == kind.id_prefix
             or entity_id.startswith(kind.id_prefix + "-"))
+
+
+def _kind_of_prefix(entity_id: str) -> EntityKind | None:
+    for kind in KINDS.values():
+        if _prefix_matches(entity_id, kind):
+            return kind
+    return None
 
 
 def validate_record(record: dict) -> list[str]:
@@ -196,6 +213,14 @@ def validate_record(record: dict) -> list[str]:
     if etype not in CLASSES:
         problems.append(f"undeclared event type {etype!r}")
         return problems  # nothing else about this record is checkable
+
+    # Every entity reference on every record resolves to a declared kind.
+    for field_name in _ENTITY_REF_FIELDS:
+        value = payload.get(field_name)
+        if isinstance(value, str) and value and not _kind_of_prefix(value):
+            problems.append(
+                f"{field_name} {value!r} does not match any declared "
+                f"entity kind prefix")
 
     if etype == "entity_created":
         kind_name = payload.get("kind")
@@ -211,13 +236,19 @@ def validate_record(record: dict) -> list[str]:
                 f"(expected prefix {kind.id_prefix!r})")
         parent_id = payload.get("parent_id")
         if parent_id:
-            parent_prefix = str(parent_id).split("-")[0]
-            allowed = {KINDS[p].id_prefix for p in kind.parent_kinds
-                       if p in KINDS}
-            if kind.parent_kinds and parent_prefix not in allowed:
+            parent_kind = _kind_of_prefix(parent_id)
+            if parent_kind is None:
+                problems.append(
+                    f"entity_id {entity_id!r} parent {parent_id!r} matches "
+                    f"no declared kind")
+            elif parent_kind.name not in kind.parent_kinds:
                 problems.append(
                     f"entity_id {entity_id!r} parent {parent_id!r} violates "
                     f"hierarchy (allowed: {sorted(kind.parent_kinds)})")
+        elif kind.parent_kinds:
+            problems.append(
+                f"entity_id {entity_id!r} of kind {kind.name!r} requires a "
+                f"parent (allowed: {sorted(kind.parent_kinds)})")
     return problems
 
 

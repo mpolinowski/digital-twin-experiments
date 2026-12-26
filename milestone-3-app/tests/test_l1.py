@@ -73,6 +73,34 @@ def test_registry_dump_is_versioned_and_serializable():
     json.dumps(dump)  # gate evidence must be pure data
 
 
+def test_registry_covers_the_full_emitter_vocabulary():
+    """Every event the ported store can emit is declared in the model —
+    the registry is the schema everything keys off, so it cannot lag the
+    store's projector table."""
+    from milestone_3_app.store import PROJECTORS
+
+    undeclared = set(PROJECTORS) - set(registry.CLASSES)
+    assert not undeclared, f"store can emit undeclared types: {undeclared}"
+
+
+def test_declared_telemetry_matches_the_quality_model():
+    """The registry's telemetry dimensions are the real inspection
+    vocabulary — pinned to quality.py's deduction model and the cut/box
+    emissions, so the model cannot drift from the emitter."""
+    from milestone_3_app import quality
+
+    pineapple = registry.KINDS["pineapple"].telemetry
+    assert set(quality.PINEAPPLE_DEDUCTIONS) <= set(pineapple)
+    assert "cut_ok" in pineapple  # the cut step's emission
+
+    can = registry.KINDS["can"].telemetry
+    assert set(quality.CAN_DEDUCTIONS) <= set(can)
+
+    box_out = registry.KINDS["box_out"].telemetry
+    assert {"weight_g", "label_match", "exterior_defects"} <= set(box_out)
+
+
+# --- migration: the committed log survives the model ----------------------------
 def test_committed_m1_log_validates_against_registry():
     """Migration test, model half: every record of m1's committed log is a
     declared event class, and every lineage it encodes satisfies the
@@ -136,11 +164,10 @@ def test_ported_core_reproduces_committed_log_event_for_event(tmp_path):
     committed log event-for-event: same ids, same types, same payloads, same
     instants.
 
-    The one allowed difference is timestamp FORM: the committed log predates
-    the tz-aware shift clock (process.py's own convention — "naive = UTC",
-    documented in schema.sql; the tz migration touched both envelope `at`
-    stamps and nested `certified_at` payloads), while the ported core stamps
-    tz-aware UTC. Both sides normalize to the same naive-UTC instants — the
+    The one allowed difference is the timestamp FORM: the committed log
+    predates the tz-aware shift clock (process.py's own convention — "naive
+    = UTC", documented in schema.sql), while the ported core stamps tz-aware
+    UTC. Both sides normalize to the same naive-UTC instants — the
     convention motion.parse_ts applies to every consumer — before diffing.
     Replay IS the recovery mechanism (ROADMAP §5) — this test rehearses it.
     """

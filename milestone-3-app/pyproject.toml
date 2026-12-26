@@ -7,11 +7,17 @@ authors = [
     { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    # L2 sole new runtime dep (MISSION L2 deviation: m1/m2 were stdlib-only;
+    # MQTT is the product here, a hand-rolled 3.1.1 client is ~400 lines of
+    # protocol code for zero product value). Pure Python, no native deps.
+    "paho-mqtt>=2,<3",
+]
 
 [project.scripts]
 milestone-3-app = "milestone_3_app:main"
 m3-registry = "milestone_3_app.registry:main"
+m3-adapter = "milestone_3_app.adapter:main"
 
 [dependency-groups]
 dev = [

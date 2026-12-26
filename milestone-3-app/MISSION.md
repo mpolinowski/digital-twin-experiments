@@ -132,6 +132,69 @@ milestone-3-app/
 └── assets/                     ← Mike's evidence screenshots/recordings
 ```
 
+## Source interface specs (layer cake — written before the adapter exists)
+
+AMS 300-1 convention: every source gets its interface spec down before a
+line of adapter code. Three layers per source; INSTAR cam 224 is the first
+(and only) source this leg, the seam stays per-source for the fleet
+(open decision 4).
+
+### Source: INSTAR cam 224 (`cameras/224/`)
+
+**Layer 1 — physical connection.** IP camera on the plant LAN
+(`CAM_1_IP`), powered 24/7. Publishes to — and only to — the shared MQTT
+broker at `MQTT_BROKER:MQTT_PORT` (observed: same host as the camera,
+192.168.2.224:1883). The broker is shared with other devices (~1743
+topics): the twin subscribes **narrow** (`cameras/<mqtt_id>/status/#` +
+`cameras/<mqtt_id>/mute/state/#`, QoS 1), never `#`.
+
+**Layer 2 — reliable transmission.** MQTT 3.1.1 over plain TCP, username/
+password auth (`MQTT_USER`/`MQTT_PASSWORD`). QoS 1 (at-least-once) for all
+subscriptions. **No TLS on this source** — LAN-only broker, recorded as a
+limitation, not glossed. Retained config tree (~660 topics under
+`status/**`) replays on subscribe: a fresh twin gets full camera config
+for free, and reconnects resync (subscribe happens in `on_connect`, so
+retained state re-arrives on every reconnect — netops p2 discipline).
+Per-source sequence numbers are stamped by the adapter at ingest (Sparkplug
+discipline); gaps between consecutive seqs are L3's `source_gap` business.
+
+**Layer 3 — function-access protocol.** Two directions:
+- *Ingest (camera → twin):* topics `cameras/224/status/**` and
+  `cameras/224/mute/state/**`. Payload contract (observed on the wire,
+  never guessed): `{"val": "…"}` wrapper everywhere, **values are
+  strings**; `triggers`/`object` are bitmasks (decode bitwise; unknown
+  bits preserved and reported, never dropped); `objects` is the 8-slot
+  YOLO array (`class`/`confidence`/`x`/`y`/`w`/`h`, `"none"` pads unused
+  slots); `snap/base64` carries `data:image/jpeg;base64,…` data URIs;
+  `mute/state/*` are keepalive heartbeats.
+- *Injection (twin → camera, evidence runs only):*
+  `GET /param.cgi?cmd=testmqtt&active=1&object=1` with HTTP Basic auth
+  (`CAM_1_HTTP_USER`/`CAM_1_HTTP_PASSWORD`) → HTTP 200 `response="200"` →
+  the camera publishes a simulated detection within seconds. This is the
+  evidence-run trigger; **never a test dependency, never autonomous.**
+
+**Fail-closed rules.** A message that cannot be decoded is recorded
+loudly (stderr + counter), never silently dropped and never invented into
+the log. A transmission gap is an event (L3), not a shrug. The adapter
+writes to the canonical log and nowhere else — it never actuates the
+camera (read-only shadow; the CGI injection is a human-triggered evidence
+activity, not a loop).
+
+**Canonical event mapping** (applied by `mapping.json`, data not code):
+
+| Wire topic | Canonical event | Notes |
+|---|---|---|
+| `status/alarm/triggered` (`val` 1/0) | `detection_observed` | `alarm_state`: fire / clear — one class, the episode pair correlates at read time (L4) |
+| `status/alarm/triggered/triggers` | `detection_observed` | bitmask → flags + `unknown_bits` preserved |
+| `status/alarm/triggered/object` | `detection_observed` | bitmask → flags |
+| `status/alarm/triggered/objects` (+ `/manual`) | `detection_observed` | decoded 8-slot array |
+| `mute/state/*` | `heartbeat` | keepalive |
+| `status/task/photoseries/snap/base64` | `snapshot_captured` | event cites sha256 + byte count; the JPEG lands in `run/snapshots/` (derived artifact, never the blob in the log) |
+
+One canonical event per wire message — no adapter-side episode buffering:
+the adapter holds no accumulated state, correlation is a read-side concern
+(same discipline as `health.py` being a pure function of events).
+
 ## Phase gates
 
 ### L1 — Ported process core + formal asset model (2.1)
@@ -164,24 +227,24 @@ milestone-3-app/
 
 ### L2 — MQTT adapter + camera emulator (2.2)
 
-- [ ] `paho-mqtt` added as the **sole new runtime dependency** (pure Python, no
+- [x] `paho-mqtt` added as the **sole new runtime dependency** (pure Python, no
       native deps). **Deviation logged:** m1/m2 were stdlib-only; MQTT is the
       product here, a hand-rolled 3.1.1 client is ~400 lines of protocol code for
       zero product value. Pinned in `pyproject.toml` + `uv.lock`.
-- [ ] `adapter.py`: subscribe → declarative mapping table (`mapping.json`) →
+- [x] `adapter.py`: subscribe → declarative mapping table (`mapping.json`) →
       canonical events. Mapping is data, not code (Ditto declarative-payload
       precedent; Fischertechnik `GatewayServiceConfiguration`).
-- [ ] Sparkplug discipline for twin-internal sources: topic namespace
+- [x] Sparkplug discipline for twin-internal sources: topic namespace
       `spBv1.0/{GroupID}/{Verb}/{EdgeNodeID}`, per-source sequence numbers,
       identity-vs-measurement separation. **Not** Sparkplug B protobuf on the wire.
-- [ ] Layer-cake interface spec per source written down **before** the adapter
+- [x] Layer-cake interface spec per source written down **before** the adapter
       exists (AMS 300-1 interface requirements): physical connection → reliable
       transmission (TLS/QoS/retain) → function-access protocol. INSTAR topic
       schema documented from the live broker, not guessed.
-- [ ] `emulator.py`: deterministic (seeded), publishes camera topics, **plants
+- [x] `emulator.py`: deterministic (seeded), publishes camera topics, **plants
       perception failures on demand** (occlusion gap, double-count from overlapping
       cameras, stale detection after unit moved).
-- [ ] **Live-camera evidence run:** real INSTAR camera (192.168.2.224, verified up
+- [x] **Live-camera evidence run:** real INSTAR camera (192.168.2.224, verified up
       2026-12-26) plugs into the same seam as just another source. Credentials via
       env. Evidence = broker connection + topic subscription + events ingested.
       Never a test dependency.
@@ -311,8 +374,11 @@ self-certified without tool output)*
 
 ### L1 — Ported process core + formal asset model (2026-12-26)
 
-- pytest **8/8 green** (`tests/test_l1.py`): ported modules byte-identical to
+- pytest **10/10 green** (`tests/test_l1.py`): ported modules byte-identical to
   m1 (7 files, `cmp`-pinned); registry dump versioned + JSON-serializable;
+  registry covers the full m1 emitter vocabulary and its declared telemetry
+  matches the quality model (both added when the model was finalized at L2 —
+  the original L1 commit carried 8 tests);
   committed m1 log validates against the model (263 events, 0 violations,
   0 undeclared types); hierarchy constraint bites a planted violation (can
   parented to box_in lot → rejected) and passes a valid one; **migration A/B
@@ -329,6 +395,9 @@ self-certified without tool output)*
   classes (28 plant emitter vocabulary + 5 ingestion lifecycle).
   Control-vs-input convention (AMS 300-1) declared in the dump's
   `conventions` block; per-field application lands in `mapping.json` at L2.
+  *(Model finalized at L2 → **3.1.0**: `detection` re-framed as
+  camera_source telemetry, `snapshot_captured` declared, entity-ref
+  validation hardened — see the L2 entry.)*
 - Console-script evidence: `milestone-3-app` clean cycle → 263 events,
   order ORD-2026-0001 closed, lineage 2 box_in → 24 PIN → 24 CAN → 4 BOXOUT,
   0 registry violations; `--inject mislabel --seed 7` → 3 escalations
@@ -345,3 +414,68 @@ self-certified without tool output)*
   migration test takes it deliberately on both stores.
 
 Gate status: **L1 VERIFIED** — proceeding to L2.
+
+### L2 — MQTT adapter + camera emulator (2026-12-26)
+
+- pytest **34/34 green** (L1 10 + L2 24, `tests/test_l2.py`): no mocks, no
+  network. Recorded wire fixtures (the observed INSTAR contract: `{"val"}`
+  single-key wrapper, trigger/object bitmasks, 8-slot YOLO arrays,
+  base64-JPEG snapshots) run through the **real** `IngestPipeline` on real
+  `tmp_path` files; the paho shell itself is proven only by the live run
+  below — the camera is never a test dependency.
+- **Registry finalized at 3.1.0** (MINOR per its own bump policy): 5 kinds,
+  **34 classes** (28 plant + 6 ingestion). `detection` is NOT an entity kind
+  — a detection has no lifecycle and no lineage; correlation is a read-side
+  concern, so `detection_observed` carries family=`camera_source`.
+  `snapshot_captured` declared. Entity-ref validation hardened: every
+  `entity_id`/`parent_id`/`box_out_id`/`can_id`/`source_entity_id` must
+  resolve to a declared kind prefix. No committed log contains ingestion
+  events → nothing stops validating.
+- `mapping.json` (routing is data): exact/prefix rules, first match wins,
+  named decode vocabulary in code; refuses a stale `registry_version` and a
+  bare `#` subscription at load. The retained config tree (~660 topics) is
+  counted-and-ignored by design — the mapping declares interest, nothing else.
+- `adapter.py`: pure `IngestPipeline` core (no MQTT near it) + thin paho 2.x
+  shell (`CallbackAPIVersion.VERSION2`, `ReasonCode.is_failure` — never
+  `int(reason_code)`; narrow subscribe `cameras/<id>/status/#` +
+  `mute/state/#` QoS 1 in `on_connect`). Decode is fail-closed: `ParseError`
+  counted, printed to stderr, run exits non-zero — nothing invented into the
+  log. Per-source `seq` + `ING-` event ids resume from the log (a restart
+  never renumbers). Snapshots: JPEG to `run/snapshots/<sha256>.jpg`, event
+  cites sha256 + byte count + relative path; the blob never enters the log.
+- **Ingestion write path (documented divergence):** `Store.emit()` rejects
+  event types without a projector (the store is byte-identical to m1,
+  test-pinned — it will not be bent), so ingestion events cannot flow
+  through it. The adapter owns a second canonical stream, `ingest.jsonl`:
+  append-only, same torn-tail discipline (`iter_jsonl`), validated against
+  the **same** registry (`validate_log` in every summary), no projection of
+  its own (consumers read events directly — same philosophy as `plant.db`
+  being rebuildable). One discipline, two streams.
+- Sparkplug checkbox, precisely: per-source sequence numbers and
+  identity-vs-measurement separation are implemented (seq per source; the
+  heartbeat's `val` is the measurement). The `spBv1.0/...` wire namespace is
+  for future twin-internal sources — none exist yet; the camera's wire is
+  the camera's wire, not renamed.
+- `emulator.py`: seeded + deterministic; 4 scenarios plant perception
+  failures **at the wire level** (naming them is L3/L4's read-side job):
+  `occlusion` → fire + bitmasks arrive, detection array and snapshot never
+  do; `double` → same frame twice back-to-back; `stale` → detection frozen
+  while trigger masks and heartbeats move on. Evidence (all four, seed 42):
+  10/6/10/11 ingested, 0 decode failures, 0 registry violations.
+- **Live-camera evidence run** (2026-12-26, `m3-adapter --live`, 45 s
+  window, credentials from gitignored `.env`): CGI `testmqtt` → HTTP 200;
+  both narrow subscriptions confirmed on connect; **11 real events**
+  (6 `detection_observed`, 5 `snapshot_captured`), **0 decode failures**,
+  0 registry violations; 725 retained-config topics counted-and-ignored;
+  real fire→clear lifecycle in the log (`ING-000002` fire → `ING-000006`
+  clear); decoded real bitmasks (triggers `area1`, object `person`, 0
+  unknown bits); **5/5 snapshot sha256 citations verified** against real
+  1280×720 JPEGs on disk (`run/ingest.jsonl` + `run/snapshots/` committed —
+  the citations must resolve inside the repo). The `objects` YOLO array was
+  not published by `testmqtt` in this window; that path is proven by
+  fixtures + emulator instead, and the log records what actually arrived.
+- Deviation (logged at build, unchanged): paho-mqtt is the sole new runtime
+  dep; env naming follows `.env.example` (`MQTT_BROKER`, `CAM_1_MQTT_ID`, …)
+  which supersedes the MISSION's `INSTAR_MQTT_*` wording.
+
+Gate status: **L2 VERIFIED** — proceeding to L3.
