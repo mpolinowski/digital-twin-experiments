@@ -8,16 +8,23 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
-    # L2 sole new runtime dep (MISSION L2 deviation: m1/m2 were stdlib-only;
-    # MQTT is the product here, a hand-rolled 3.1.1 client is ~400 lines of
-    # protocol code for zero product value). Pure Python, no native deps.
+    # L2 sole new *core* runtime dep (MISSION L2 deviation: the m1/m2 cores
+    # were stdlib-only; MQTT is the product here, a hand-rolled 3.1.1 client
+    # is ~400 lines of protocol code for zero product value). Pure Python,
+    # no native deps.
     "paho-mqtt>=2,<3",
+    # Viewer layer only (m1 precedent, same comment shape): the Rerun
+    # projection for the L3 health panel + L4 detection overlays. Nothing in
+    # the ingestion path imports rerun; the core stays stdlib + paho.
+    "rerun-sdk==0.47.*",
 ]
 
 [project.scripts]
 milestone-3-app = "milestone_3_app:main"
 m3-registry = "milestone_3_app.registry:main"
 m3-adapter = "milestone_3_app.adapter:main"
+m3-health = "milestone_3_app.health:main"
+m3-viewer = "milestone_3_app.viewer:main"
 
 [dependency-groups]
 dev = [

@@ -252,23 +252,23 @@ the adapter holds no accumulated state, correlation is a read-side concern
 
 ### L3 — Lifecycle + health (2.3 + 2.4)
 
-- [ ] `lifecycle.py`: birth/death → `source_online`/`source_offline`; per-source
+- [x] `lifecycle.py`: birth/death → `source_online`/`source_offline`; per-source
       sequence → gap detection → `source_gap` events; reconnect with backoff;
       **fail-closed** — on reconnect emit gap events + health update, never
       backfill silently (`ingestion-standards.md`).
-- [ ] **Trichotomy proven:** "camera offline" ≠ "broker down" ≠ "torn tail" —
+- [x] **Trichotomy proven:** "camera offline" ≠ "broker down" ≠ "torn tail" —
       three planted scenarios, three distinct health states, each provable from
       the log alone (ROADMAP 2.3: the watchdog can tell them apart).
-- [ ] `health.py`: derived health doc (last-seen, birth/death state, gap count per
+- [x] `health.py`: derived health doc (last-seen, birth/death state, gap count per
       source) = **pure function of (events, t)** — same discipline as m2's panels
       (scrub-safe, no accumulated state).
-- [ ] `viewer.py`: Rerun blueprint — health panel (per-source status + gaps) +
+- [x] `viewer.py`: Rerun blueprint — health panel (per-source status + gaps) +
       floor + detection overlays. **Deviation logged** vs ROADMAP 2.4's "Babylon.js
       panel" wording: Rerun is the perception-native viewer (H1 recipe:
       `cam/<id>/image` + `Boxes2D` detections on a shared timeline); the health
       doc's discipline is renderer-agnostic, and the Babylon health panel is a
       later polish item (m4 consumer surface or post-6), not this leg's gate.
-- [ ] Exit-test seed: broker kill mid-shift → twin names which sources gapped and
+- [x] Exit-test seed: broker kill mid-shift → twin names which sources gapped and
       for how long → broker restart + source rebirth → replays clean.
 - Gate: test output (trichotomy, gap accounting) + broker-kill demo transcript
 
@@ -479,3 +479,98 @@ Gate status: **L1 VERIFIED** — proceeding to L2.
   which supersedes the MISSION's `INSTAR_MQTT_*` wording.
 
 Gate status: **L2 VERIFIED** — proceeding to L3.
+
+### L3 — Lifecycle + health (2026-12-27)
+
+- pytest **57/57 green** (L1 10 + L2 24 + L3 23): no network, no MQTT, no
+  mocks — the REAL `LifecycleMonitor` + `IngestPipeline` drive real
+  `tmp_path` logs, read back with the REAL `health` reader. The monitor is
+  steered through its seams (`transport_connected`/`transport_lost`/
+  `check_silence`/`ingest`) with a fake float clock; birth/death/gap facts
+  are written down, and every verdict is re-derived from records alone.
+- **Trichotomy proven from the log alone:** three planted scenarios → three
+  distinct states. `camera_offline` — transport story intact, source silent
+  (declared `silent_camera`, or derived from the silence threshold when no
+  declaration stands); `broker_down` — the connection side declared
+  `broker_disconnect`, not yet reborn; `torn` — torn tail AND no complete
+  trailing death declaration, so state is unknowable. A complete trailing
+  `source_offline` still stands under a torn log: the doc flags `log_torn`
+  instead of overriding the declaration.
+- Gap accounting is fail-closed: `transport_blind` (broker-caused) and
+  `camera_silent` (camera-caused) keep their own reasons; the window is
+  `gap_start`→`gap_end` (measurable in seconds) and the missed count is
+  honestly noted "unmeasurable: the wire carries no sequence" — the window
+  itself is the evidence, never a backfill. `seq_hole` is named against the
+  log's real seq set (not a stale in-memory counter); the resume-scan dedups
+  already-named ranges by overlap, so restart never duplicates accounting.
+- `health.health_doc(events, t, silence_threshold_s, torn_tail)` is a
+  **pure function**: same inputs → same JSON-serializable doc, no clock/IO/
+  state inside; `t` is a real input — scrubbing changes derived silence,
+  never history. `read_ingest_log` reports torn/corrupt lines **as data**
+  (deliberate deviation from `store.iter_jsonl`, which raises: the observer
+  must not die on dirt). `m3-health` CLI: doc + exit codes.
+- **Broker-kill exit-test demo** (host mosquitto on 18883, REAL paho
+  `MqttSource`, the emulator as wire publisher — nothing mocked): SIGKILL
+  mid-shift → `source_offline(broker_disconnect)`; restart → backoff
+  reconnect → first wire message → `source_gap(transport_blind)` recorded
+  BEFORE `source_online(rebirth)`. **14/14 assertions PASS, exit 0.**
+  The canonical log, the whole incident in order:
+
+      ING-000001  heartbeat            seq=1
+      ING-000002  source_online        reason=birth
+      ING-000003  detection_observed   seq=2
+      ING-000004  detection_observed   seq=3
+      ING-000005  detection_observed   seq=4
+      ING-000006  detection_observed   seq=5
+      ING-000007  snapshot_captured    seq=6
+      ING-000008  heartbeat            seq=7
+      ING-000009  source_offline       reason=broker_disconnect
+      ING-000010  detection_observed   seq=8    <- first wire msg after rebirth
+      ING-000011  source_gap           reason=transport_blind  window 16:09:41->16:09:48 (7 s blind)
+      ING-000012  source_online        reason=rebirth
+      ING-000013  detection_observed   seq=9
+      ING-000014  heartbeat            seq=10
+
+  Assertions: one broker_disconnect declaration; one transport_blind gap
+  with a measurable window; missed count unmeasurable; gap recorded before
+  the rebirth (accounting first); exactly one birth; wire seq contiguous
+  1..10 — nothing fabricated in the blind window; final state `online`,
+  zero open gaps; registry clean; scrub to t+1h → history immutable,
+  derived verdict tracks the silence (`camera_offline`/`silence_threshold`
+  — the pure function doing its job, not a stale "online"); headless viewer
+  replays the incident log cleanly (14 events, exit 0). Transcript:
+  `/tmp/opencode/m3-brokerkill/transcript.txt` — a one-off evidence run in
+  the same category as L2's live-camera run; the re-runnable proof of the
+  same behaviour is `tests/test_l3.py` (no network).
+- Backoff: paho `reconnect_delay_set(min_delay=1, max_delay=30)`; a
+  `_stopping` flag separates planned shutdown (clean DISCONNECT, not a
+  fault) from unplanned drops (which the monitor records with the reason).
+- `viewer.py` (Rerun 0.47): the H1 camera recipe — `cam/<id>/image`
+  (`rr.EncodedImage(path=...)`; `rr.Image(bytes)` fails on encoded JPEG) +
+  `cam/<id>/detections` `Boxes2D` (XYWH enum) on one shared `feed`
+  timeline; the 2D view's origin is the CAMERA ROOT so the image and its
+  sibling boxes share one subtree (an image-path origin silently drops the
+  boxes). Static floor from `zones.py` (pads, labels, conveyor seams — m3
+  ingests camera data, not entity events, so no entity dots; rendering them
+  would be invented). Health panel = `health_doc` at the end of the replay,
+  a markdown `TextDocument`. The wire carries **no correlation id** between
+  a snapshot and a detection frame → each is logged at its own timestamp;
+  pairing them would be fabrication (landing detections on the floor is
+  L4's `registration.py` job). **Deviation (logged):** ROADMAP 2.4's
+  "Babylon.js panel" → Rerun is the perception-native viewer; the health
+  doc's discipline is renderer-agnostic.
+- Registry: **no bump** — 3.1.0 stands. The trichotomy rides on `reason`
+  inside the existing `source_online`/`source_offline`/`source_gap` classes;
+  `validate_record` has no per-class payload schema for ingestion classes,
+  so lifecycle payloads validate freely as long as `source_entity_id`
+  resolves to a `CAM-` prefix. A full lifecycle episode (birth → broker
+  down → rebirth) validates clean: 0 violations, 0 undeclared types.
+- Known limit, documented in `lifecycle.py`: an adapter that dies *silently*
+  (SIGKILL) leaves no disconnect record — from the log alone that is
+  indistinguishable from a silent camera. That is why the exit test runs a
+  real broker against the real adapter process, and why `health.py` reports
+  `silent_for` as a number, not just a verdict.
+- README synced: registry reference 3.0.0 → 3.1.0 (the model was finalized
+  at L2; the README carried the stale number).
+
+Gate status: **L3 VERIFIED** — proceeding to L4.

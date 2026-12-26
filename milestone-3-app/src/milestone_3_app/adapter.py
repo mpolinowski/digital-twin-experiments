@@ -18,7 +18,8 @@ Wire in, canonical events out. Three pieces:
 
 3. **``MqttSource``** — a thin paho-mqtt 2.x shell: narrow subscribe in
    ``on_connect`` (QoS 1, never ``#`` on the shared broker — retained state
-   re-arrives on every reconnect), ``on_message`` feeds the pipeline.
+   re-arrives on every reconnect), ``on_message`` feeds the pipeline, and
+   connection flaps feed the optional ``LifecycleMonitor`` (L3).
 
 Sink: the canonical **ingestion log** (``<run-dir>/ingest.jsonl``),
 append-only, ``ING-`` event ids — the plant log (``events.jsonl``) is owned
@@ -289,7 +290,7 @@ class IngestPipeline:
         self._resume_from_log()
         self.stats = {"ingested": 0, "decode_failures": 0,
                       "unmapped": 0, "foreign": 0, "snapshots": 0,
-                      "by_type": {}}
+                      "lifecycle": 0, "by_type": {}}
 
     def _resume_from_log(self) -> None:
         """seq and event ids continue from the log — the log is the truth,
@@ -357,6 +358,30 @@ class IngestPipeline:
         by_type[rule["event"]] = by_type.get(rule["event"], 0) + 1
         return record
 
+    def emit_lifecycle(self, event_type: str, payload_extra: dict) -> dict:
+        """Append one lifecycle record (``source_online``/``source_offline``/
+        ``source_gap``) — L3's write path, owned by ``lifecycle.py``.
+
+        Lifecycle events are not wire measurements: they carry no ``seq``
+        (that namespace stays a wire-message discipline), but they share
+        the ``ING-`` event-id counter, the clock, and the append path —
+        one log, one discipline. Undeclared types are refused loudly, like
+        every other write here.
+        """
+        if event_type not in registry.CLASSES:
+            raise ValueError(f"undeclared lifecycle event type "
+                             f"{event_type!r}")
+        event_id = f"ING-{self._next_event_id:06d}"
+        self._next_event_id += 1
+        payload = {"source_entity_id": self.source_entity_id,
+                   **payload_extra}
+        record = {"event_id": event_id, "type": event_type,
+                  "at": self._clock(), "payload": payload}
+        with self.log_path.open("a") as fh:
+            fh.write(json.dumps(record, sort_keys=True) + "\n")
+        self.stats["lifecycle"] += 1
+        return record
+
     def _route(self, suffix: str) -> dict | None:
         for rule in self.mapping["rules"]:  # declared order, first match wins
             if rule["match"] == "exact" and suffix == rule["suffix"]:
@@ -396,8 +421,8 @@ class IngestPipeline:
 # --- the paho shell (thin: connect, narrow-subscribe, feed the pipeline) ------
 class MqttSource:
     def __init__(self, pipeline: IngestPipeline, host: str, port: int,
-                 user: str, password: str, mqtt_id: str,
-                 client_id: str | None = None) -> None:
+                 user: str | None, password: str | None, mqtt_id: str,
+                 client_id: str | None = None, monitor=None) -> None:
         self._pipeline = pipeline
         self._topics = narrow_topics(pipeline.mapping, mqtt_id)
         self._client = mqtt.Client(
@@ -405,8 +430,16 @@ class MqttSource:
             client_id=client_id or f"twin-adapter-{os.getpid()}",
             protocol=mqtt.MQTTv311,  # as observed on the wire
         )
-        self._client.username_pw_set(user, password)
+        if user:  # the demo broker is anonymous; production cameras are not
+            self._client.username_pw_set(user, password)
+        # Reconnect with backoff (ROADMAP 2.3): paho retries in the
+        # background after a drop; every flap reaches the lifecycle
+        # monitor through the callbacks below.
+        self._client.reconnect_delay_set(min_delay=1, max_delay=30)
+        self._monitor = monitor
+        self._stopping = False
         self._client.on_connect = self._on_connect
+        self._client.on_disconnect = self._on_disconnect
         self._client.on_message = self._on_message
         self._host = host
         self._port = port
@@ -423,10 +456,30 @@ class MqttSource:
             client.subscribe(topic, qos=qos)
             print(f"[adapter] subscribed {topic} (QoS {qos})",
                   file=sys.stderr, flush=True)
+        if self._monitor is not None:
+            # Connection is not observation: no records here. Birth waits
+            # for the first wire message (Sparkplug discipline — the
+            # device announces itself by speaking, not by the transport
+            # coming up).
+            self._monitor.transport_connected()
+
+    def _on_disconnect(self, client, userdata, disconnect_flags,
+                       reason_code, properties=None):
+        if self._stopping:
+            return  # planned shutdown — not a transport fault
+        detail = str(reason_code)
+        print(f"[adapter] connection lost: {reason_code}",
+              file=sys.stderr, flush=True)
+        if self._monitor is not None:
+            self._monitor.transport_lost(detail=detail)
 
     def _on_message(self, client, userdata, msg):
-        self._pipeline.ingest(msg.topic, msg.payload.decode(
-            "utf-8", errors="replace"))
+        if self._monitor is not None:
+            self._monitor.ingest(msg.topic, msg.payload.decode(
+                "utf-8", errors="replace"))
+        else:
+            self._pipeline.ingest(msg.topic, msg.payload.decode(
+                "utf-8", errors="replace"))
 
     def connect(self) -> None:
         self._client.connect(self._host, self._port, keepalive=30)
@@ -437,8 +490,9 @@ class MqttSource:
         try:
             time.sleep(seconds)
         finally:
+            self._stopping = True
+            self._client.disconnect()  # before loop_stop: flush DISCONNECT
             self._client.loop_stop()
-            self._client.disconnect()
         return self._pipeline.summary()
 
 
@@ -504,20 +558,26 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.emulate:
         from .emulator import CameraEmulator
+        from .lifecycle import LifecycleMonitor
 
         emulator = CameraEmulator(seed=args.seed, scenario=args.scenario)
         pipeline = IngestPipeline(args.run_dir, emulator.mqtt_id)
+        monitor = LifecycleMonitor(pipeline)
         for topic, payload in emulator.messages():
-            pipeline.ingest(topic, payload)
+            monitor.ingest(topic, payload)
         summary = pipeline.summary()
         summary["mode"] = "emulate"
         summary["scenario"] = args.scenario
         summary["seed"] = args.seed
     else:
+        from .lifecycle import LifecycleMonitor
+
         env = _live_env(args)
         pipeline = IngestPipeline(args.run_dir, env["mqtt_id"])
+        monitor = LifecycleMonitor(pipeline)
         source = MqttSource(pipeline, env["host"], env["port"],
-                            env["user"], env["password"], env["mqtt_id"])
+                            env["user"], env["password"], env["mqtt_id"],
+                            monitor=monitor)
         try:
             summary = source.run(args.seconds)
         except (ConnectionRefusedError, OSError) as exc:

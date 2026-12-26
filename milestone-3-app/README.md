@@ -12,7 +12,7 @@ append-only and never mutated, the SQL projection is a rebuildable derived
 read side, tests use no mocks and no network, and every finding cites the
 events it derives from. The ported plant core (process/store/zones/motion)
 is byte-identical to milestone-1-app; the formal asset model
-(`registry.py`, v3.0.0) is the schema everything else keys off.
+(`registry.py`, v3.1.0) is the schema everything else keys off.
 
 **Gates, evidence, and deviations live in [MISSION.md](MISSION.md)** —
 that file is the build spec and the verification log; this README points at
