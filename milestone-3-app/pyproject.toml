@@ -1,0 +1,23 @@
+[project]
+name = "milestone-3-app"
+version = "0.1.0"
+description = "The Honest Listener: MQTT ingestion, Sparkplug-style discipline, and camera-as-sensor perception"
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+milestone-3-app = "milestone_3_app:main"
+m3-registry = "milestone_3_app.registry:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
