@@ -6,9 +6,14 @@
 > Each folder is a self-contained [`uv`](https://docs.astral.sh/uv/) package,
 > building **one idea at a time** on top of the last: from a bare Rerun
 > timeline, through a Blender→Rerun mesh bridge, to an ERP-driven replay
-> where totes actually move across the floor. Every stage shares the same
-> zone layout (receiving, cold_store, process, pack, ship — meters, Z-up),
-> so recordings compare directly.
+> where totes actually move across the floor — then all the way to the full
+> pineapple factory: an event-sourced digital twin with watchdog and MCP
+> agent loop ([milestone-1-app](milestone-1-app/)), and its Babylon.js
+> digital-shadow web app over the same canonical log
+> ([milestone-2-app](milestone-2-app/)). The hello-world stages share one
+> zone layout (receiving, cold_store, process, pack, ship — meters, Z-up)
+> so recordings compare directly; the milestone apps share the **canonical
+> event log + data contract** instead.
 >
 > **Twin identity (source-grounded):** a **process twin** of the floor —
 > deliberately a **digital shadow** on Kritzinger's ladder (automated
@@ -24,7 +29,13 @@
 
 ## Architecture
 
-How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes raw lines into the **canonical event log** — the single source of truth the twin never mutates. Replay projects that log into state + event-derived motion, and the Rerun viewer renders the Floor (spatial 3D) and ERP (charts, orders, alerts) tabs on one shift timeline. The AI layer sits beside the log, **derived and read-only**: hybrid anomaly detectors, grounded ask, and ADVISORY recommendations — a human approves, nothing executes. The data factory (seeded scenarios + the Blender scene) pushes known-bad data through the same pipeline to prove the detectors catch it. The architecture chart lives in the [erp-hello-world README](erp-hello-world/README.md) — every chip in it is a real file or CLI in this repo. The milestone graph lands here when that step closes.
+How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes raw lines into the **canonical event log** — the single source of truth the twin never mutates. Replay projects that log into state + event-derived motion, and the Rerun viewer renders the Floor (spatial 3D) and ERP (charts, orders, alerts) tabs on one shift timeline. The AI layer sits beside the log, **derived and read-only**: hybrid anomaly detectors, grounded ask, and ADVISORY recommendations — a human approves, nothing executes. The data factory (seeded scenarios + the Blender scene) pushes known-bad data through the same pipeline to prove the detectors catch it. The architecture chart lives in the [erp-hello-world README](erp-hello-world/README.md) — every chip in it is a real file or CLI in this repo. The milestone graph, now that the last stage closed:
+
+| Stage | Folders | What it proves |
+| :-- | :-- | :-- |
+| Hello timeline → hello twin | `rerun-hello-world`, `blender-hello-world`, `erp-hello-world` | One timeline, one mesh bridge, one canonical log — the twin pattern at hello-world scale |
+| **The twin** | `milestone-1-app` (M1–M4) | The full 12-step order-to-cash cycle, event-sourced: lineage, count reconciliation, quality gates, a read-only watchdog that catches cross-step failures, an MCP tool surface an agent investigates through — Rerun replays the whole shift |
+| **The digital shadow** | `milestone-2-app` (N1–N4) | The same backend ported unchanged, behind a Babylon.js 2D web app: floor plan derived from layout data, entity motion mirrored from the log, DOM panels that are pure functions of (events, t) |
 
 # Just Imagine
 
@@ -72,6 +83,8 @@ Three technologies do the work:
 📡 rerun-hello-world      H0–H3: log → view → record → replay; one timeline moves 3D + feed + plots + tables    (hello timeline)
 🧊 blender-hello-world    P0:   headless bpy scene → mesh.npz → Rerun Mesh3D bridge                             (hello geometry)
 🏭 erp-hello-world        P1–P4: ERP export → canonical events → totes moving over the real Blender floor; snapshot fast start; AI layer (anomaly scan, grounded ask, advisory recs)   (hello twin)
+🍍 milestone-1-app        M1–M4: 12-step order-to-cash, event-sourced — lineage, count reconciliation, quality gates; watchdog + MCP agent loop; Rerun Floor/ERP replay   (the twin)
+🌐 milestone-2-app        N1–N4: backend ported unchanged; Babylon.js 2D web viewer — layout-as-data floor plan, scrub replay, DOM panels; A-vs-B snapshot verdict   (the digital shadow)
 ```
 
 ### 📁 [rerun-hello-world](rerun-hello-world/)
@@ -155,6 +168,69 @@ ERP file drop ──► adapter ──► events.jsonl ──► viewer ──�
 
 → [README](erp-hello-world/README.md) · [MISSION](erp-hello-world/MISSION.md)
 
+### 📁 [milestone-1-app](milestone-1-app/)
+
+The full pineapple factory, event-sourced. One customer order (24 cans =
+4 boxes) flows through 12 steps — order, billing, purchasing, farm bill,
+arrival, receiving, quality, cut, canning, packing, loading, ship — with
+every fact appended to `events.jsonl` and projected into SQLite by a single
+write path. Per-step quality gates catch single-entity failures; the
+**watchdog** runs four read-only cross-step checks (count reconciliation,
+lineage, timing plausibility, telemetry correlation) that per-step gates
+structurally cannot, pages a human, and hands the case to an agent over a
+hand-rolled 10-tool MCP surface. Every resolution is human-approved and
+recorded. Rerun replays the whole shift — Floor + ERP tabs — from the same
+canonical log. Stdlib-only core; no mocks anywhere.
+
+| Step | What's inside | 🎯 Takeaway |
+| :-- | :-- | :-- |
+| **M1** | process core + SQL store | The event log is canonical, SQL is a projection — replaying the log reproduces the store of record row-for-row, proven by test |
+| **M2** | quality gates + exceptions | Deduction → score → band (pass ≥ 7.0); rejected units leave the flow, pool reorders are human-adjudicated |
+| **M3** | watchdog + MCP + agent loop | Cross-step failures pass every per-step gate — only the watchdog sees them; 8 read + 2 write tools, result-capped; the agent investigates against a real stdio server |
+| **M4** | Rerun live view | Floor + ERP tabs on one shift timeline; entity motion derived from events only — dwell + straight-line, nothing fabricated |
+
+![M4 gate — Floor tab at shift end](milestone-1-app/assets/digital-twin-milestone1_01.jpg)
+
+M4 gate — Floor tab at shift end: entity dots appear only in the zones holding inventory (the `[2, 24, 0, 24, 0, 4]` WIP bars on the ERP tab are the evidence), ORD-2026-0001 closed, FND-W-001 RESOLVED — the log-beats-sidecar merge on screen.
+
+![M4 gate — ERP tab: WIP bars, gates, telemetry, throughput](milestone-1-app/assets/digital-twin-milestone1_02.jpg)
+
+M4 gate — ERP tab: end-state WIP bars, quality gates "pass 80 · conditional 0 · fail 0", cold-store °C against the 2–6 gate window, cumulative throughput per step — all on the same timeline.
+
+→ [README](milestone-1-app/README.md) · [MISSION](milestone-1-app/MISSION.md)
+
+### 📁 [milestone-2-app](milestone-2-app/)
+
+The production lift: the milestone-1 backend ported **unchanged** (same
+behavior, same tests, same data contract), with the Rerun projection replaced
+by a **Babylon.js 2D web app**. Three decisions keep it honest: **layout is
+data** — Python emits rooms and doors only, walls are derived in TypeScript,
+so the floor plan cannot drift from the contract; **jitter is contract data**
+— co-located entities separate under a deterministic ±0.3 m offset computed
+identically (SHA-256, byte-for-byte) in Python and TS; **panels are pure
+functions of (events, t)** — scrub-safe by construction, with DOM rebuilds
+throttled and signature-gated. One clock drives scene, panels and charts;
+LIVE mode polls the log tail every 2 s. The Option-B snapshot spike got a
+written verdict: replay wins — same staleness, no second implementation to
+drift, scrub timeline kept.
+
+| Step | What's inside | 🎯 Takeaway |
+| :-- | :-- | :-- |
+| **N1** | backend port | 4 CLI entries, ported suite green at every phase — the engine never imports the viewer stack |
+| **N2** | 2D floor plan | Rooms + doors from `layout.json`, walls derived in pure TS — the plan *is* the contract; 12 steps legible on the architecture |
+| **N3** | data-driven replay | `motion.py` semantics mirrored in TS with byte-identical jitter; scrub bar (0.5-min steps) + LIVE tail; WIP counters from the same fold |
+| **N4** | panels + spike | Orders, WIP, throughput, quality-gate chips, cold-store °C sparkline, findings/escalations — all scrub-safe; Option-B spike → A verdict with measurements |
+
+![08:15 — mid-flow: cut in progress, first can, cold store in band](milestone-2-app/assets/Digital_Shadow_Industrial_AI_03.png)
+
+08:15 — mid-flow: 24 pineapples at the cut anchor (the overlapping blob is the jitter contract working — the numbers are the evidence), first can through the line, gates 49, cold store 3.9 °C inside the 2.0–6.0 band.
+
+![14:14 — log tail: order closed, end-state WIP](milestone-2-app/assets/Digital_Shadow_Industrial_AI_06.png)
+
+14:14 — the log tail: ORD-2026-0001 CLOSED (shipped 09:50, cycle closed 10:06), end-state WIP {dock 2, cut 24, pack 24, ship 4} — the same bars as milestone-1's M4 gate, derived from the canonical log in Mike's browser. All six screenshots with per-shot descriptions live in the app README.
+
+→ [README](milestone-2-app/README.md) · [MISSION](milestone-2-app/MISSION.md)
+
 ---
 
 ## 🧬 Twin identity & source grounding
@@ -204,12 +280,17 @@ standalone detector [13].
 | P1′ | Vision-derived unit ids + detection overlays on camera feeds | planned |
 | P3 | BarChart WIP views + flow graph | ✅ done |
 | P4 | AI layer: anomaly detection, "ask the factory", synthetic scenarios, advisory recommendations (ladder items 1/2/3/6) | ✅ done |
+| **M1–M4** | milestone-1-app: 12-step event-sourced cycle — lineage, count reconciliation, quality gates, watchdog, MCP agent loop, Rerun replay | ✅ done |
+| **N1–N4** | milestone-2-app: backend port + Babylon.js 2D web viewer — layout-as-data floor plan, scrub replay, pure-function panels; A-vs-B verdict | ✅ done |
 
 Phase numbers follow each repo's `MISSION.md` (build order), not the
 generic P0–P4 list — when in doubt, the MISSION wins. Maturity rungs:
 H0–H3 = viewer de-risk; P0 = static 3D model; P1–P2 = **digital shadow**
 (P2V pipeline); P2.5–P3 = **live-data twin**; P1′ = perception (DTS
-slot 1); P4 = **predictive twin**.
+slot 1); P4 = **predictive twin**; M1–M4 = **full process twin**
+(mirroring, watchdog + human-governed agent loop); N1–N4 =
+**digital-shadow web surface** over the same twin (browser-native,
+scrub timeline).
 
 **P4 — the AI-native ladder** (ranked from the digests):
 
@@ -244,7 +325,10 @@ case's data needs go into the schema *before* the first use case ships.
 
 The milestone: the twin running against **live or simulated data**,
 continuously surfacing flow issues — the read-only projection becomes the
-thing operators actually watch. Outcome framing (directional [13],
+thing operators actually watch. The two milestone apps close that loop
+against the simulated engine: the m2 viewer's LIVE mode polls a running
+log tail — the same loop, one adapter seam away from a real ERP.
+Outcome framing (directional [13],
 [17]): unplanned-downtime reduction, planning-time reduction, early
 quality warning — the named high-value use cases (predictive
 maintenance, quality inspection, line balancing, energy management).
@@ -258,7 +342,8 @@ motion-honest — values come only from state, nothing is fabricated.
 All folders: Python 3.14, own `uv.lock`, deps pinned. **Build order
 matters:** `blender-hello-world` first — its `run/mesh.npz` is the floor
 `erp-hello-world` renders units over (without it, the viewer falls back to
-zone pads only).
+zone pads only). The two milestone apps are standalone — no Blender
+dependency, own logs, own stores.
 
 ### rerun-hello-world
 
@@ -306,4 +391,31 @@ uv run erp-anomaly-scan           # scan the canonical log -> run/anomalies.json
 uv run erp-scenario --seed 7 --inject dwell_jam --inject misroute   # synthetic known-bad stream
 uv run erp-ask "where TOTE-00419" # grounded query — every claim cites events
 uv run erp-recommend              # ADVISORY recommendations — human approves, nothing executes
+```
+
+### milestone-1-app
+
+```sh
+cd milestone-1-app && uv sync
+
+.venv/bin/milestone-1-app --run-dir run                                # clean cycle
+.venv/bin/milestone-1-app --inject ts_desync --run-dir run-m3 --scan   # watchdog catches what the gates can't
+.venv/bin/python -m milestone_1_app.agent_demo --run-dir run-m3        # agent loop via the real MCP server
+.venv/bin/mcp-server --run-dir run-m3                                  # standalone stdio MCP server
+.venv/bin/m1-viewer --run-dir run-m3                                   # Rerun: Floor + ERP tabs
+.venv/bin/python -m pytest tests/ -q                                   # 64 tests, no mocks
+```
+
+### milestone-2-app
+
+```sh
+cd milestone-2-app && uv sync
+
+.venv/bin/milestone-2-app --inject ts_desync --seed 42 --run-dir run-findings --scan
+.venv/bin/python -m milestone_2_app.agent_demo --run-dir run-findings  # human resolution via MCP
+
+cd web && npm install && npm run build && cd ..     # viewer build, once (Vite + TS)
+.venv/bin/m2-viewer --run-dir run-findings          # Babylon.js web app on :8000
+.venv/bin/python -m pytest tests/ -q                # 65 tests, no mocks
+cd web && npm test                                  # 35 headless TS tests (node --test)
 ```
