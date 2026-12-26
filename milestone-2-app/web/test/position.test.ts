@@ -20,6 +20,7 @@ import {
   computeJitter,
   parseAtMs,
   positionAt,
+  scrubGridMax,
   wipAt,
   zoneAt,
   TRAVEL_MIN,
@@ -329,4 +330,22 @@ test("buildPaths over an empty log is empty, not a crash", async () => {
   const empty = await buildPaths([], miniLayout());
   assert.equal(empty.paths.size, 0);
   assert.equal(empty.tailMin, 0);
+});
+
+test("scrubGridMax rounds the log tail UP to the slider's step grid", () => {
+  // GIVEN the committed evidence's tail: 494.2333 min on a 0.5-min grid.
+  // WHEN computing the scrub max:
+  const max = scrubGridMax(494.2333, 0.5);
+  // THEN the tail is reachable: the old floor behaviour (494.0) stranded
+  // the last 0.2333 min — where the demo's resolutions land — out of
+  // scrubbing reach entirely (REVIEW.md).
+  assert.equal(max, 494.5);
+  assert.ok(max >= 494.2333);
+  // Exact grid points are preserved (no drift): 494.0 stays 494.0.
+  assert.equal(scrubGridMax(494.0, 0.5), 494.0);
+  // Edge shapes: empty tail, and a degenerate step falls back to the raw
+  // tail rather than NaN or an infinite loop.
+  assert.equal(scrubGridMax(0, 0.5), 0);
+  assert.equal(scrubGridMax(-3, 0.5), 0);
+  assert.equal(scrubGridMax(494.2333, 0), 494.2333);
 });

@@ -69,10 +69,12 @@ class EntityPath:
 def parse_ts(value: str) -> datetime:
     """Parse an event timestamp, normalizing tz-aware values to naive UTC.
 
-    The simulated plant clock is naive local time; a few real-world
-    events (the M3 agent demo's resolutions) carry tzinfo. Mixing kinds
-    breaks every subtraction — including the per-entity sorts and the
-    viewer's interpolation — so everything lands on one naive-UTC clock.
+    The plant clock is tz-aware UTC going forward, but committed logs
+    predate that and carry naive stamps (the convention — naive = UTC —
+    is documented in schema.sql), and the M3 agent demo's resolutions
+    carry tzinfo. Mixing kinds breaks every subtraction — including the
+    per-entity sorts and the viewer's interpolation — so everything
+    lands on one naive-UTC clock.
     """
     ts = datetime.fromisoformat(value)
     if ts.tzinfo is not None:

@@ -14,7 +14,10 @@ Mike's five injections (MISSION M2):
 ``discolouration_lot``   box_in 2's lot discolours (moderate, sub-scale 2):
                          every unit hard-fails quality; spares replace them.
 ``mislabel``             3 cans mislabelled: hard-fail canning gate.
-``weight_outlier``       BOXOUT-2 lands ~9% over the packed-box weight window.
+``weight_outlier``       BOXOUT-2 lands ~9% over the packed-box weight
+                         window at packing; BOXOUT-3 passes packing but
+                         fails the loading re-check — both gate-recovery
+                         paths exercised (REVIEW.md).
 ``count_shortfall``      1 pineapple never arrives: the quality count gap
                          trips the shortfall loop -> substitute from the pool.
 ``cold_chain_excursion`` one cold-store reading at 8.5 C (outside 2.0-6.0).
@@ -78,6 +81,11 @@ DISCOLOURATION_LOT = frozenset(f"PIN-{i:03d}" for i in range(13, 25))
 MISLABEL_CANS = frozenset({"CAN-002", "CAN-009", "CAN-017"})
 WEIGHT_OUTLIER_BOX = "BOXOUT-2"
 WEIGHT_OUTLIER_G = 2950.0          # vs 2700 target: +9.3%, window is +-3%
+LOADING_OUTLIER_BOX = "BOXOUT-3"   # weight_outlier's second act: passes
+                                   # packing, fails the loading re-check —
+                                   # exercises the loading gate's recovery
+                                   # path, dead code until this injection
+                                   # existed (REVIEW.md).
 SHORTFALL_UNIT_PARENT = "BOXIN-01"  # the lot the missing pineapple came from
 COLD_CHAIN_EXCURSION_C = 8.5
 CONDITIONAL_RELEASE_UNIT = "PIN-007"

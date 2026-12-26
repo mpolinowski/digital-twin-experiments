@@ -10,9 +10,12 @@
 //
 // One deliberate difference from milestone-1's static panels: the
 // watchdog sidecar (findings.jsonl) carries no timestamp, so it merges
-// as a whole-log fact — but resolution status still comes from
-// finding_resolved events as of t. The log outranks the sidecar, at
-// every cursor position.
+// as a whole-log fact. Resolution status, though, comes ONLY from
+// finding_resolved events as of t — enforced, not just claimed: the
+// sidecar's static status field is ignored by the fold, so a stray
+// "resolved" in there can never bypass the time gate and show a finding
+// resolved at t=0. The log outranks the sidecar, at every cursor
+// position, by construction.
 
 import type { EventRecord } from "./log.ts";
 import { parseAtMs } from "./position.ts";
@@ -35,36 +38,47 @@ export type OrderRow = {
 
 // order_placed -> "placed"; order_shipped -> "shipped" + shipped_at;
 // cycle_closed -> "closed" + closed_at (milestone-1 viewer.replay).
+//
+// Two passes, not one: a lifecycle event can sit in the log BEFORE its
+// parent row (a backdated injection — position.ts sorts around the same
+// hazard and has a test for it), and a single pass would silently drop
+// the child, leaving the order stuck one state too early forever. Pass 1
+// creates every parent visible at t; pass 2 applies every transition
+// visible at t. A transition whose parent is absent AT t stays absent —
+// that is scrub honesty (the row does not exist yet at that minute),
+// not a dropped event.
 export function ordersAt(events: EventRecord[], tMs: number): OrderRow[] {
   const orders = new Map<string, OrderRow>();
   for (const ev of events) {
+    if (ev.type !== "order_placed") continue;
     const at = parseAtMs(ev.at);
     if (at > tMs) continue;
     const p = ev.payload as Record<string, unknown>;
-    if (ev.type === "order_placed") {
-      orders.set(p["order_id"] as string, {
-        order_id: p["order_id"] as string,
-        customer: (p["customer"] as string) ?? "?",
-        product: (p["product"] as string) ?? "?",
-        qty_cans: (p["qty_cans"] as number) ?? 0,
-        qty_boxes: (p["qty_boxes"] as number) ?? 0,
-        status: "placed",
-        placed_at: at,
-        shipped_at: null,
-        closed_at: null,
-      });
-    } else if (ev.type === "order_shipped") {
-      const o = orders.get(p["order_id"] as string);
-      if (o) {
-        o.status = "shipped";
-        o.shipped_at = p["shipped_at"] !== undefined ? parseAtMs(p["shipped_at"] as string) : at;
-      }
-    } else if (ev.type === "cycle_closed") {
-      const o = orders.get(p["order_id"] as string);
-      if (o) {
-        o.status = "closed";
-        o.closed_at = at;
-      }
+    orders.set(p["order_id"] as string, {
+      order_id: p["order_id"] as string,
+      customer: (p["customer"] as string) ?? "?",
+      product: (p["product"] as string) ?? "?",
+      qty_cans: (p["qty_cans"] as number) ?? 0,
+      qty_boxes: (p["qty_boxes"] as number) ?? 0,
+      status: "placed",
+      placed_at: at,
+      shipped_at: null,
+      closed_at: null,
+    });
+  }
+  for (const ev of events) {
+    if (ev.type !== "order_shipped" && ev.type !== "cycle_closed") continue;
+    const at = parseAtMs(ev.at);
+    if (at > tMs) continue;
+    const p = ev.payload as Record<string, unknown>;
+    const o = orders.get(p["order_id"] as string);
+    if (!o) continue; // parent not visible at t yet — correct, not lost
+    if (ev.type === "order_shipped") {
+      o.status = "shipped";
+      o.shipped_at = p["shipped_at"] !== undefined ? parseAtMs(p["shipped_at"] as string) : at;
+    } else {
+      o.status = "closed";
+      o.closed_at = at;
     }
   }
   return [...orders.values()].sort((a, b) => a.order_id.localeCompare(b.order_id));
@@ -143,33 +157,39 @@ export type EscalationRow = {
 };
 
 // escalation_opened -> row; escalation_resolved -> resolved_at/by/resolution
-// (milestone-1 viewer.replay).
+// (milestone-1 viewer.replay). Two passes for the same reason as ordersAt:
+// a resolution listed before its opening event in the log must not be
+// silently dropped (REVIEW.md — the backdating hazard position.ts sorts
+// around); the resolution lands on the row as soon as the row exists at t.
 export function escalationsAt(events: EventRecord[], tMs: number): EscalationRow[] {
   const escalations = new Map<string, EscalationRow>();
   for (const ev of events) {
+    if (ev.type !== "escalation_opened") continue;
     const at = parseAtMs(ev.at);
     if (at > tMs) continue;
     const p = ev.payload as Record<string, unknown>;
-    if (ev.type === "escalation_opened") {
-      escalations.set(p["escalation_id"] as string, {
-        escalation_id: p["escalation_id"] as string,
-        severity: (p["severity"] as string) ?? "?",
-        entity_id: (p["entity_id"] as string) ?? null,
-        step: (p["step"] as string) ?? null,
-        detail: (p["detail"] as string) ?? null,
-        opened_at: p["opened_at"] !== undefined ? parseAtMs(p["opened_at"] as string) : at,
-        resolved_at: null,
-        resolved_by: null,
-        resolution: null,
-      });
-    } else if (ev.type === "escalation_resolved") {
-      const e = escalations.get(p["escalation_id"] as string);
-      if (e) {
-        e.resolved_at = p["resolved_at"] !== undefined ? parseAtMs(p["resolved_at"] as string) : at;
-        e.resolved_by = (p["resolved_by"] as string) ?? null;
-        e.resolution = (p["resolution"] as string) ?? null;
-      }
-    }
+    escalations.set(p["escalation_id"] as string, {
+      escalation_id: p["escalation_id"] as string,
+      severity: (p["severity"] as string) ?? "?",
+      entity_id: (p["entity_id"] as string) ?? null,
+      step: (p["step"] as string) ?? null,
+      detail: (p["detail"] as string) ?? null,
+      opened_at: p["opened_at"] !== undefined ? parseAtMs(p["opened_at"] as string) : at,
+      resolved_at: null,
+      resolved_by: null,
+      resolution: null,
+    });
+  }
+  for (const ev of events) {
+    if (ev.type !== "escalation_resolved") continue;
+    const at = parseAtMs(ev.at);
+    if (at > tMs) continue;
+    const p = ev.payload as Record<string, unknown>;
+    const e = escalations.get(p["escalation_id"] as string);
+    if (!e) continue; // opened after t (or never) — correct, not lost
+    e.resolved_at = p["resolved_at"] !== undefined ? parseAtMs(p["resolved_at"] as string) : at;
+    e.resolved_by = (p["resolved_by"] as string) ?? null;
+    e.resolution = (p["resolution"] as string) ?? null;
   }
   return [...escalations.values()].sort((a, b) =>
     a.escalation_id.localeCompare(b.escalation_id),
@@ -226,8 +246,15 @@ export function findingsAt(
       status: "open",
     });
   }
-  // Sidecar rows overwrite same-id process rows (M1 merge order), but
-  // only carry their own static "open" status — resolutions below win.
+  // Sidecar rows overwrite same-id process rows (M1 merge order) and
+  // enter as "open" ONLY: the sidecar carries no timestamp, so honoring
+  // a static "resolved" here would show the finding resolved at every
+  // cursor position — t=0 included — which is exactly the time-gate
+  // bypass REVIEW.md flagged. Resolutions live in the log (the store's
+  // own sync_findings says the same: event-backed state wins over the
+  // append-only sidecar's status), and the loop below applies them with
+  // the gate. The sidecar's status field stays in the type because the
+  // data carries it — the fold just refuses to obey it.
   for (const f of sidecar) {
     const evidence = f.evidence ?? {};
     merged.set(f.finding_id, {
@@ -236,7 +263,7 @@ export function findingsAt(
       sentence: f.sentence ?? "",
       evidence,
       check: checkOf(evidence),
-      status: f.status === "resolved" ? "resolved" : "open",
+      status: "open",
     });
   }
   for (const ev of events) {

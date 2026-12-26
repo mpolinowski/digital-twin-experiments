@@ -4,6 +4,7 @@ Real sqlite files, real event logs, no mocks (MISSION non-negotiable).
 """
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
@@ -12,7 +13,9 @@ from pathlib import Path
 import pytest
 
 from milestone_2_app import scenarios
-from milestone_2_app.mcp_server import handle_message, TOOL_SCHEMAS, HANDLERS
+from milestone_2_app.mcp_server import (
+    handle_message, serve, TOOL_SCHEMAS, HANDLERS,
+)
 from milestone_2_app.process import run_cycle
 from milestone_2_app.store import Store
 from milestone_2_app.watchdog import scan_once, scan_violations, CHECKS
@@ -128,6 +131,85 @@ def test_dedup_same_violation_not_reported_twice(store):
     assert second == []  # already known
 
 
+def _plant_timing_pair(store, *, n):
+    """Plant one timing_plausibility violation straight into SQL.
+
+    check_timing is pure SQL over entities + inspections, so a planted pair
+    is indistinguishable from an emitted one: no fabricated events, the
+    canonical log stays clean until the watchdog itself emits. The
+    zero-sequence event_id stamp keeps horizon math honest -- these rows are
+    fixtures, not log.
+    """
+    order, pin, can = f"ORD-{n}", f"PIN-{n}", f"CAN-{n}"
+    store.conn.execute(
+        "INSERT INTO orders (order_id, customer, product, qty_cans, qty_boxes,"
+        " placed_at, event_id)"
+        " VALUES (?, 'plant-test', 'cans', 0, 0,"
+        " '2026-03-01T00:00:00+00:00', 'EV-000000')", (order,))
+    store.conn.execute(
+        "INSERT INTO entities (entity_id, kind, order_id, parent_id,"
+        " current_step, created_at, event_id)"
+        " VALUES (?, 'pineapple', ?, NULL, 'cut',"
+        " '2026-03-01T02:00:00+00:00', 'EV-000000')", (pin, order))
+    store.conn.execute(
+        "INSERT INTO entities (entity_id, kind, order_id, parent_id,"
+        " current_step, created_at, event_id)"
+        " VALUES (?, 'can', ?, ?, 'canning',"
+        " '2026-03-01T03:00:00+00:00', 'EV-000000')", (can, order, pin))
+    store.conn.execute(
+        "INSERT INTO inspections (inspection_id, entity_id, step, model,"
+        " inspected_at, event_id) VALUES (?, ?, 'cut', 'cv_cut',"
+        " '2026-03-01T02:30:00+00:00', 'EV-000000')", (f"INSP-CUT-{n}", pin))
+    # Canned 90 min before the fruit was cut -> timing_desync.
+    store.conn.execute(
+        "INSERT INTO inspections (inspection_id, entity_id, step, model,"
+        " inspected_at, event_id) VALUES (?, ?, 'canning', 'cv_quality',"
+        " '2026-03-01T01:00:00+00:00', 'EV-000000')", (f"INSP-CAN-{n}", can))
+    store.conn.commit()
+
+
+def test_watchdog_two_pass_ids_do_not_collide_and_replay_survives(store, tmp_path):
+    """The REVIEW.md fault line: len-based ids reused across passes,
+    collided on the escalations PRIMARY KEY mid-emit, and poisoned
+    replay() -- the documented recovery path -- forever."""
+    # GIVEN two violations on the floor:
+    _plant_timing_pair(store, n=900)
+    _plant_timing_pair(store, n=901)
+
+    # WHEN pass 1 reports both, then a new violation arrives and pass 2 runs:
+    first = scan_once(store)
+    _plant_timing_pair(store, n=902)
+    second = scan_once(store)
+
+    # THEN ids never repeat: pass 1 issues 001+002 back-to-back (the old
+    # scheme skipped to 003 -- len(sidecar) grows as the pass appends), and
+    # pass 2 gets 003 instead of colliding with one already issued:
+    assert [f["finding_id"] for f in first] == ["FND-W-001", "FND-W-002"]
+    assert [f["finding_id"] for f in second] == ["FND-W-003"]
+    sidecar = [json.loads(line) for line in
+               store.findings_path.read_text().splitlines() if line.strip()]
+    assert sorted(r["finding_id"] for r in sidecar) == \
+        ["FND-W-001", "FND-W-002", "FND-W-003"]
+
+    # THEN every escalation landed in SQL, exactly once (the old collision
+    # died here: escalation_opened appended to the log, projector hit the
+    # escalations PRIMARY KEY, log and projection diverged):
+    assert [r["escalation_id"] for r in
+            store.query("SELECT escalation_id FROM escalations"
+                        " ORDER BY escalation_id")] == \
+        ["ESC-W-001", "ESC-W-002", "ESC-W-003"]
+
+    # AND the recovery path the collision poisoned still rebuilds the store
+    # from the canonical log:
+    s2 = Store(tmp_path / "plant2.db", store.events_path)
+    s2.replay()
+    assert [r["escalation_id"] for r in
+            s2.query("SELECT escalation_id FROM escalations"
+                     " ORDER BY escalation_id")] == \
+        ["ESC-W-001", "ESC-W-002", "ESC-W-003"]
+    s2.close()
+
+
 def test_sidecar_append_only_and_synced(store):
     _run(store, "ts_desync")
     scan_once(store)
@@ -191,6 +273,39 @@ def test_resolved_finding_survives_resync(store):
     store.sync_findings()
     finding = _findings(store)[0]
     assert finding["status"] == "resolved"
+
+
+def test_resolve_escalation_refusal_leaves_everything_open(store):
+    """REVIEW.md: escalation_resolved was emitted BEFORE the linked-finding
+    lookup, so "refusing to resolve blind" was a lie — the escalation was
+    already resolved, and the agent's retry heard "already resolved". The
+    refusal must fire before any emit."""
+    _run(store, "ts_desync")
+    scan_once(store)
+    esc = _escalations(store)[0]
+    # GIVEN the store of record missing the linked finding — the exact state
+    # the guard exists for (no FK on escalations.finding_id, so the row can
+    # legitimately vanish):
+    store.conn.execute("DELETE FROM findings WHERE finding_id = ?",
+                       (esc["finding_id"],))
+    store.conn.commit()
+
+    # WHEN resolution is attempted:
+    resp = handle_message(store, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "resolve_escalation", "arguments": {
+            "escalation_id": esc["escalation_id"],
+            "resolution": "Done.",
+            "resolved_by": "human",
+        }}
+    })
+
+    # THEN the refusal fires and NOTHING was resolved — no committed event,
+    # no flipped status, retry gets the same honest error:
+    assert resp["result"]["isError"] is True
+    assert "refusing to resolve blind" in resp["result"]["content"][0]["text"]
+    assert _escalations(store)[0]["status"] == "open"
+    assert _log_events(store, "escalation_resolved") == []
 
 
 # --- replay determinism -----------------------------------------------------
@@ -277,6 +392,42 @@ def test_mcp_report_finding(store):
     assert rows[0]["sentence"] == "Manual observation: anomaly at step X."
 
 
+def test_mcp_report_finding_never_reuses_watchdog_id(store):
+    """REVIEW.md: line-count numbering minted FND-W-003 while the sidecar
+    already held FND-W-001 + FND-W-003, and sync_findings' ON CONFLICT DO
+    UPDATE then silently replaced the original watchdog finding. Max-per-
+    prefix skips past every existing id instead."""
+    # GIVEN a watchdog-written sidecar with skipping numbering:
+    store.findings_path.parent.mkdir(parents=True, exist_ok=True)
+    for fid, sentence in (("FND-W-001", "First watchdog finding."),
+                          ("FND-W-003", "Third watchdog finding.")):
+        with store.findings_path.open("a") as fh:
+            fh.write(json.dumps({
+                "finding_id": fid, "source": "watchdog",
+                "sentence": sentence,
+                "evidence": {"check": "timing_plausibility"},
+                "reported_at": "2026-03-01T00:00:00+00:00",
+                "status": "open",
+            }, sort_keys=True) + "\n")
+    store.sync_findings()
+
+    # WHEN the agent reports as watchdog (the tool schema allows it):
+    handle_message(store, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "report_finding", "arguments": {
+            "sentence": "Agent relay: another watchdog-shaped finding.",
+            "source": "watchdog",
+        }}
+    })
+
+    # THEN the new id skips past the max, and the original rows stand:
+    rows = {r["finding_id"]: r for r in _findings(store)}
+    assert set(rows) == {"FND-W-001", "FND-W-003", "FND-W-004"}
+    assert rows["FND-W-003"]["sentence"] == "Third watchdog finding."
+    assert rows["FND-W-004"]["sentence"] == \
+        "Agent relay: another watchdog-shaped finding."
+
+
 def test_mcp_resolve_escalation_unknown_id(store):
     resp = handle_message(store, {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -287,6 +438,27 @@ def test_mcp_resolve_escalation_unknown_id(store):
     })
     assert resp["result"]["isError"] is True
     assert "no escalation" in resp["result"]["content"][0]["text"].lower()
+
+
+def test_mcp_wire_survives_malformed_input(store):
+    """REVIEW.md: a valid-JSON non-object line ([1,2,3], "hello") crashed
+    msg.get in handle_message and killed the server process; anything a
+    handler raises beyond ValueError/LookupError took the wire down too.
+    Both become error responses now — and the loop keeps serving."""
+    stream = [
+        "[1, 2, 3]\n",                                            # not an object
+        '{"id": 1, "method": "tools/call", "params": "boom"}\n',  # AttributeError inside
+        "not json at all\n",                                      # parse error
+        '{"id": 2, "method": "initialize", "params": {}}\n',      # still alive?
+    ]
+    out = io.StringIO()
+    serve(store, stdin=stream, stdout=out)
+    resps = [json.loads(line) for line in out.getvalue().splitlines()]
+    # THEN each malformed line gets its proper error code:
+    assert [r["error"]["code"] for r in resps[:3]] == [-32600, -32603, -32700]
+    assert resps[1]["id"] == 1  # the request id survives the catch-all
+    # AND the server is still serving after all three:
+    assert resps[3]["result"]["serverInfo"]["name"]
 
 
 # --- watchdog checks are pure SQL (no side effects) -------------------------

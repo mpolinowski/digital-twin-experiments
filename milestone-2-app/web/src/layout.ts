@@ -47,6 +47,29 @@ export function validateLayout(raw: unknown): Layout {
     if (!(r.x0 < r.x1) || !(r.y0 < r.y1)) throw new Error(`layout.json: room ${raw.id} is not a rect`);
   }
   if (!Array.isArray(raw.zones)) throw new Error("layout.json: zones missing");
+  // Zone anchors and the step->zone map get the same treatment as rooms:
+  // layout is data, so a bad hand-edit must fail HERE, loudly — not as a
+  // NaN anchor or an unknown-zone throw inside the render loop, every
+  // frame, badge unchanged (REVIEW.md).
+  const zoneIds = new Set<string>();
+  for (const zraw of raw.zones as unknown[]) {
+    if (!isObj(zraw) || typeof zraw.id !== "string") {
+      throw new Error("layout.json: zone without id");
+    }
+    const z = zraw as { x: unknown; y: unknown };
+    if (!Number.isFinite(z.x) || !Number.isFinite(z.y)) {
+      throw new Error(`layout.json: zone ${zraw.id} has a non-finite anchor`);
+    }
+    zoneIds.add(zraw.id);
+  }
+  if (!isObj(raw.stepZone)) throw new Error("layout.json: stepZone missing");
+  for (const [step, zoneId] of Object.entries(raw.stepZone)) {
+    if (!zoneIds.has(zoneId as string)) {
+      throw new Error(
+        `layout.json: step ${step} routes to unknown zone ${String(zoneId)}`,
+      );
+    }
+  }
   if (typeof raw.jitterExtent !== "number" || !(raw.jitterExtent >= 0)) {
     throw new Error("layout.json: bad jitterExtent");
   }

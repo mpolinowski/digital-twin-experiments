@@ -56,8 +56,13 @@ export function parseAtMs(at: string): number {
 }
 
 // sha256(entity_id) -> bounded jitter, byte-for-byte the Python side's
-// zones._jitter (same hash, same scaling). Web Crypto is available in
-// Node 26 and every browser this app targets.
+// zones._jitter (same hash, same scaling).
+//
+// crypto.subtle requires a SECURE context — https, or localhost/127.0.0.1.
+// The Python server's 127.0.0.1 bind is what keeps the shipped path
+// secure; serve dist/ from a bare LAN IP or a file:// URL and
+// crypto.subtle is undefined, and positions fail loudly instead of
+// faking a jitter. Node's test runner has Web Crypto everywhere.
 export async function computeJitter(
   entityIds: Iterable<string>,
   extent: number,
@@ -241,4 +246,18 @@ export function wipAt(paths: Map<string, EntityPath>, tMs: number, ctx: MotionCt
     if (zone !== null) counts[zone] = (counts[zone] ?? 0) + 1;
   }
   return counts;
+}
+
+/**
+ * The scrub slider's max, rounded UP to the step grid (REVIEW.md): a raw
+ * tail of 494.2333 min with a 0.5-min step tops the slider out at 494.0 —
+ * the last half minute, where the demo's resolutions land, unreachable by
+ * scrubbing. Rounding up keeps the whole tail reachable; scrubbing past
+ * the tail is honest by construction (positionAt of an out-of-range t is
+ * the final state, never invented motion).
+ */
+export function scrubGridMax(tailMin: number, stepMin: number): number {
+  if (!Number.isFinite(tailMin) || tailMin <= 0) return 0;
+  if (!Number.isFinite(stepMin) || stepMin <= 0) return tailMin;
+  return Math.ceil(tailMin / stepMin) * stepMin;
 }

@@ -194,3 +194,241 @@ def test_process_arithmetic_matches_the_draft():
     # GIVEN the draft's spec: THEN the module constants agree with it.
     assert QTY_BOXES_OUT * CANS_PER_BOX == QTY_CANS == 24
     assert PINEAPPLES_PER_BOX_IN * 2 == QTY_PINEAPPLES == 24
+
+
+# --- durability (REVIEW.md): the log must survive its own crash remnants ---
+
+def test_torn_tail_is_quarantined_and_the_run_survives(tmp_path):
+    """A SIGKILL mid-write leaves a partial last line. It was never
+    committed, so it is crash debris: quarantine it for forensics, keep
+    the committed records, and carry on — the next append must not turn
+    the debris into mid-file corruption."""
+    db, log = tmp_path / "plant.db", tmp_path / "events.jsonl"
+    store = Store(db, log)
+    store.emit("emergency_stock_set", {"stage": "can", "qty": 6,
+                                       "certified_at": "2026-12-24T22:00:00+00:00"})
+    store.close()
+    debris = '{"event_id": "EV-000002", "type": "order_plac'  # half-written
+    with log.open("a") as fh:
+        fh.write(debris)
+
+    # WHEN the store reopens on the crash remnants:
+    store2 = Store(db, log)
+
+    # THEN the debris moved aside, byte for byte, and the committed line stands:
+    assert (tmp_path / "events.jsonl.torn").read_text() == debris
+    committed = log.read_text().splitlines()
+    assert len(committed) == 1
+    assert json.loads(committed[0])["event_id"] == "EV-000001"
+    # AND the sequence resumes after the last committed record — the next
+    # append lands on a clean line, not inside the old debris:
+    assert store2.emit("emergency_stock_set",
+                       {"stage": "box", "qty": 4,
+                        "certified_at": "2026-12-24T22:00:00+00:00"}) == "EV-000002"
+    store2.close()
+    with log.open() as fh:
+        for line in fh:  # every line parses — no mid-file corruption
+            json.loads(line)
+
+
+def test_replay_of_a_corrupt_log_fails_loudly_and_names_the_offender(tmp_path):
+    """Replay must never rebuild a store that quietly lacks history.
+    Bad JSON mid-file raises with the line number; a record without a
+    projector raises naming the event AND the line. Torn tails are the
+    only tolerated damage (covered above) — anything else is fatal."""
+    db, log = tmp_path / "plant.db", tmp_path / "events.jsonl"
+    store = Store(db, log)
+    store.emit("emergency_stock_set", {"stage": "can", "qty": 6,
+                                       "certified_at": "2026-12-24T22:00:00+00:00"})
+    store.emit("emergency_stock_set", {"stage": "box", "qty": 4,
+                                       "certified_at": "2026-12-24T22:00:00+00:00"})
+    store.close()
+    clean = log.read_text().splitlines()
+
+    # (a) GIVEN bad JSON spliced into the MIDDLE of the log:
+    lines = list(clean)
+    lines.insert(1, '{"event_id": "EV-000002", "type": "order_plac')
+    log.write_text("\n".join(lines) + "\n")
+    # THEN even merely OPENING the store fails loudly — no silent skip:
+    with pytest.raises(ValueError, match=r"corrupt line 2"):
+        Store(tmp_path / "p2.db", log)
+
+    # (b) GIVEN a record with no projector spliced into a clean log:
+    lines = list(clean)
+    lines.insert(1, json.dumps({"event_id": "EV-000099", "type": "time_travel",
+                                "at": "2026-12-25T07:00:00+00:00", "payload": {}}))
+    log.write_text("\n".join(lines) + "\n")
+    store3 = Store(tmp_path / "p3.db", log)  # readers tolerate...
+    # ...but the rebuild refuses, naming the offending event and line:
+    with pytest.raises(ValueError, match=r"EV-000099 at line 2"):
+        store3.replay()
+    store3.close()
+
+
+def test_query_is_read_only_and_says_so(store):
+    """The projection is rebuildable from the log; a write through query()
+    would be lost at the next rebuild — or silently diverge until it did.
+    Only SELECT/WITH pass; every write is refused before it executes."""
+    # Reads work (including CTEs):
+    assert store.query("SELECT name FROM sqlite_master "
+                       "WHERE type = 'table' AND name = 'orders'")
+    assert store.query("WITH t AS (SELECT 1 AS n) SELECT n FROM t")[0]["n"] == 1
+    # Writes are refused, whatever they are:
+    for sql in ("UPDATE orders SET status = 'closed'",
+                "DELETE FROM orders",
+                "INSERT INTO orders (order_id) VALUES ('X')",
+                "DROP TABLE orders",
+                "PRAGMA foreign_keys = OFF"):
+        with pytest.raises(ValueError, match="read-only"):
+            store.query(sql)
+    # AND the projection is untouched — the refusals executed nothing:
+    assert store.query("SELECT COUNT(*) AS n FROM orders")[0]["n"] == 0
+
+
+def _horizon(store) -> int:
+    row = store.conn.execute(
+        "SELECT value FROM meta WHERE key = 'projection_seq'").fetchone()
+    return int(row[0])
+
+
+def test_projection_behind_the_log_rebuilds_loudly(tmp_path, capsys):
+    """REVIEW.md: emit() writes the log BEFORE the projector commits, so a
+    crash in between leaves the log carrying events the projection never
+    got. The horizon row (stamped in the same transaction as the rows)
+    finds that gap at open time — and heals it by rebuilding from the log,
+    loudly, instead of letting the two tiers drift apart silently."""
+    db, log = tmp_path / "plant.db", tmp_path / "events.jsonl"
+    store = Store(db, log)
+    run_happy_cycle(store)
+    n = _horizon(store)
+    assert n > 0
+    orders_before = store.query("SELECT COUNT(*) AS n FROM orders")[0]["n"]
+    # GIVEN the emit() gap: a valid event lands in the canonical log that
+    # the projection never saw (hand-appended — the projector's side):
+    with log.open("a") as fh:
+        fh.write(json.dumps({
+            "event_id": f"EV-{n + 1:06d}", "type": "order_placed",
+            "at": "2026-12-25T09:00:00+00:00",
+            "payload": {"order_id": "ORD-REBUILT", "customer": "Rebuild Co.",
+                        "product": "cut-preserved pineapple", "qty_cans": 24,
+                        "qty_boxes": 4,
+                        "placed_at": "2026-12-25T09:00:00+00:00"},
+        }, sort_keys=True) + "\n")
+    store.close()
+
+    # WHEN the store reopens:
+    store2 = Store(db, log)
+
+    # THEN it says so on stderr and rebuilds from the canonical log:
+    err = capsys.readouterr().err
+    assert "diverged" in err and "rebuilding" in err
+    # The missing event is projected now:
+    assert store2.query(
+        "SELECT order_id FROM orders WHERE order_id = 'ORD-REBUILT'")
+    # Every earlier row survived the wipe-and-replay (nothing is lost that
+    # the log does not hold), and the horizon caught up:
+    assert store2.query("SELECT COUNT(*) AS n FROM orders")[0]["n"] \
+        == orders_before + 1
+    assert _horizon(store2) == n + 1
+    store2.close()
+
+
+def test_projection_ahead_of_the_log_refuses_to_open(tmp_path):
+    """A populated projection AHEAD of the log means the log itself was
+    truncated or removed — that is data loss, and the store of record
+    refuses to paper over it. Restoring the log is the cure: the log is
+    the truth."""
+    db, log = tmp_path / "plant.db", tmp_path / "events.jsonl"
+    store = Store(db, log)
+    run_happy_cycle(store)
+    store.close()
+    backup = tmp_path / "events.backup.jsonl"
+    backup.write_bytes(log.read_bytes())
+
+    # (a) GIVEN the log truncated under the store:
+    log.write_text("\n".join(log.read_text().splitlines()[:3]) + "\n")
+    # THEN opening refuses — projection ahead of the canonical log:
+    with pytest.raises(SystemExit, match="AHEAD"):
+        Store(db, log)
+
+    # (b) GIVEN the log restored: THEN the store opens again, reconciled.
+    log.write_bytes(backup.read_bytes())
+    store2 = Store(db, log)
+    assert store2.query("SELECT COUNT(*) AS n FROM orders")[0]["n"] == 1
+    store2.close()
+
+    # (c) GIVEN the log removed entirely: THEN a populated projection with
+    # no log is data loss, and opening refuses that too.
+    log.rename(tmp_path / "events.removed.jsonl")
+    with pytest.raises(SystemExit, match="is gone"):
+        Store(db, log)
+
+
+def test_legacy_database_without_a_horizon_opens_silently(tmp_path, capsys):
+    """A database predating the horizon — the committed evidence shape:
+    no meta row, possibly no meta table at all — must open WITHOUT
+    reconciliation noise. Divergence detection begins with the first emit,
+    not retroactively. This is the path that keeps the committed run/
+    evidence openable under the new schema (REVIEW.md durability work)."""
+    db, log = tmp_path / "plant.db", tmp_path / "events.jsonl"
+    store = Store(db, log)
+    run_happy_cycle(store)
+    store.close()
+    # Simulate the pre-horizon shape: drop the meta table entirely, the
+    # way a database written before schema.sql grew meta looks.
+    con = sqlite3.connect(db)
+    con.execute("DROP TABLE meta")
+    con.commit()
+    con.close()
+
+    # GIVEN the legacy store: THEN opening recreates the schema, finds no
+    # horizon, and says nothing — no wipe, no rebuild, no warning:
+    store2 = Store(db, log)
+    assert store2.query("SELECT COUNT(*) AS n FROM orders")[0]["n"] == 1
+    captured = capsys.readouterr()
+    assert "diverged" not in captured.err
+    assert "rebuilding" not in captured.err
+    store2.close()
+
+
+def test_replay_of_a_poisoned_log_names_the_offending_event(tmp_path):
+    """A log carrying an event the projection refuses — a duplicate
+    escalation_id, the watchdog-collision failure mode REVIEW.md walked —
+    must fail loudly AT REBUILD TIME WITH THE OFFENDER NAMED, not throw a
+    bare constraint violation at the one moment the operator is already
+    having a bad day. Replay is the last recovery path; it cannot be the
+    one that dies mute."""
+    db, log = tmp_path / "plant.db", tmp_path / "events.jsonl"
+    store = Store(db, log)
+    run_happy_cycle(store)
+    # Emit a real escalation so the table carries exactly one id:
+    store.emit("escalation_opened", {
+        "escalation_id": "ESC-POISON",
+        "severity": "high",
+        "opened_at": "2026-12-25T06:00:00+00:00",
+    })
+    store.close()
+
+    # Poison the log: append a SECOND escalation_opened carrying the same
+    # id — what a colliding watchdog write leaves behind (the sidecar
+    # tolerates duplicates; the escalations PRIMARY KEY does not).
+    poison = json.dumps({
+        "event_id": "EV-999999",
+        "type": "escalation_opened",
+        "at": "2026-12-25T07:00:00+00:00",
+        "payload": {
+            "escalation_id": "ESC-POISON",
+            "severity": "high",
+            "opened_at": "2026-12-25T07:00:00+00:00",
+        },
+    })
+    with log.open("a") as fh:
+        fh.write(poison + "\n")
+
+    # WHEN replaying into a fresh projection:
+    store2 = Store(tmp_path / "plant2.db", log)
+    # THEN the failure names the offending event — not a bare UNIQUE
+    # constraint violation with no pointer into the log:
+    with pytest.raises(ValueError, match=r"EV-999999.*cannot be projected"):
+        store2.replay()
+    store2.close()

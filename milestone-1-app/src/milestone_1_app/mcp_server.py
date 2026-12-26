@@ -19,7 +19,7 @@ explicit:
                                   the human decision, event-sourced like
                                   everything else.
 
-Run it:  python -m milestone_1_app.mcp_server --run-dir run-m3
+Run it:  python -m milestone_2_app.mcp_server --run-dir run-m3
 """
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .store import next_sidecar_id
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "milestone-1-plant", "version": "0.3.0"}
@@ -336,9 +338,12 @@ def tool_report_finding(store, args: dict) -> dict:
     if not isinstance(evidence, dict):
         raise ValueError("evidence must be an object")
     prefix = "FND-W" if source == "watchdog" else "FND-A"
-    n = len(store.findings_path.read_text().splitlines()) + 1 \
-        if store.findings_path.exists() else 1
-    finding_id = f"{prefix}-{n:03d}"
+    # Max-per-prefix, not line count: the sidecar mixes prefixes (watchdog
+    # writes FND-W, the agent writes FND-A) and the watchdog's numbering
+    # skips — a line count mints ids that already exist, and sync_findings'
+    # ON CONFLICT DO UPDATE would then silently overwrite the earlier
+    # finding's sentence and evidence in the store of record.
+    finding_id = next_sidecar_id(store.findings_path, prefix)
     record = {
         "finding_id": finding_id,
         "source": source,
@@ -371,21 +376,28 @@ def tool_resolve_escalation(store, args: dict) -> dict:
     if esc["status"] == "resolved":
         raise ValueError(f"escalation {esc_id} is already resolved")
     now = _now()
-    store.emit("escalation_resolved",
-               {"escalation_id": esc_id, "resolution": resolution,
-                "resolved_by": resolved_by, "resolved_at": now}, at=now)
     finding_id = esc["finding_id"]
+    finding = None
     if finding_id:
-        f = _get(store, "findings", "finding_id", finding_id)
-        if f is None:
+        finding = _get(store, "findings", "finding_id", finding_id)
+        if finding is None:
             raise LookupError(
                 f"escalation {esc_id} links finding {finding_id}, which is"
                 " not in the store of record — refusing to resolve blind")
+    # Every refusal check runs BEFORE the first emit: resolving the
+    # escalation and only then refusing the finding would leave the store
+    # of record with a resolved escalation pointing at a finding that was
+    # never resolved — no rollback, and the agent's retry hears "already
+    # resolved" instead of the truth.
+    store.emit("escalation_resolved",
+               {"escalation_id": esc_id, "resolution": resolution,
+                "resolved_by": resolved_by, "resolved_at": now}, at=now)
+    if finding is not None:
         store.emit("finding_resolved",
-                   {"finding_id": finding_id, "source": f["source"],
-                    "sentence": f["sentence"],
-                    "evidence": json.loads(f["evidence_json"] or "{}"),
-                    "reported_at": f["reported_at"],
+                   {"finding_id": finding_id, "source": finding["source"],
+                    "sentence": finding["sentence"],
+                    "evidence": json.loads(finding["evidence_json"] or "{}"),
+                    "reported_at": finding["reported_at"],
                     "resolution": resolution, "resolved_by": resolved_by,
                     "resolved_at": now}, at=now)
     return {"escalation_id": esc_id, "status": "resolved",
@@ -473,7 +485,28 @@ def serve(store, stdin=None, stdout=None) -> None:
             resp = {"jsonrpc": "2.0", "id": None,
                     "error": {"code": -32700, "message": "parse error"}}
         else:
-            resp = handle_message(store, msg)
+            if not isinstance(msg, dict):
+                # Valid JSON that is not an object ([1,2,3], "hello") would
+                # crash msg.get in handle_message and take the process down.
+                # JSON-RPC 2.0 permits batch arrays, but this server handles
+                # one request per line — reject as invalid request, keep
+                # serving.
+                resp = {"jsonrpc": "2.0", "id": None,
+                        "error": {"code": -32600,
+                                  "message": "invalid request"}}
+            else:
+                try:
+                    resp = handle_message(store, msg)
+                except Exception as exc:
+                    # The wire survives one misbehaving request: anything
+                    # that escapes the handler's own ValueError/LookupError
+                    # net (sqlite3.Error from a write tool, a bug in a
+                    # projector) becomes a -32603 and the loop keeps serving.
+                    print(f"mcp: internal error serving request: {exc}",
+                          file=sys.stderr)
+                    resp = {"jsonrpc": "2.0", "id": msg.get("id"),
+                            "error": {"code": -32603,
+                                      "message": "internal error"}}
         if resp is not None:
             stdout.write(json.dumps(resp) + "\n")
             stdout.flush()

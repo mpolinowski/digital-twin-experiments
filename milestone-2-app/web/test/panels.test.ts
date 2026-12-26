@@ -216,6 +216,87 @@ test("cold-store telemetry: series, latest value, and the quality band", () => {
   assert.deepEqual(telemetryAt(cleanEvents, parseAtMs("2026-12-25T07:00:00")), []);
 });
 
+// --- backdating defence -------------------------------------------------------------------
+
+function ev(type: string, at: string, payload: Record<string, unknown>): EventRecord {
+  return { at, event_id: `${type}#${at}`, type, payload };
+}
+
+test("orders: a lifecycle event listed before its parent is not silently dropped", () => {
+  // GIVEN a log where order_shipped sits BEFORE its order_placed row
+  // (a backdated injection — the hazard position.ts sorts around):
+  const events: EventRecord[] = [
+    ev("order_shipped", "2026-12-25T06:05:00", { order_id: "ORD-BACK", shipped_at: "2026-12-25T06:05:00" }),
+    ev("order_placed", "2026-12-25T06:10:00", { order_id: "ORD-BACK", customer: "C", product: "P", qty_cans: 6, qty_boxes: 1 }),
+  ];
+  // WHEN the cursor is before the parent exists, THEN the row is absent —
+  // scrub honesty, not a dropped event:
+  assert.deepEqual(ordersAt(events, parseAtMs("2026-12-25T06:07:00")), []);
+  // WHEN the cursor passes the parent, THEN the transition applies on top
+  // of the freshly created row — a single-pass fold would have missed it
+  // and left the order stuck at "placed" forever:
+  const rows = ordersAt(events, parseAtMs("2026-12-25T06:20:00"));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, "shipped");
+  assert.ok(rows[0].shipped_at !== null);
+});
+
+test("escalations: a resolution listed before its opening event still lands", () => {
+  // GIVEN escalation_resolved listed BEFORE escalation_opened (same
+  // backdating hazard as ordersAt):
+  const events: EventRecord[] = [
+    ev("escalation_resolved", "2026-12-25T06:05:00", {
+      escalation_id: "ESC-BACK",
+      resolved_by: "human",
+      resolution: "fixed",
+    }),
+    ev("escalation_opened", "2026-12-25T06:10:00", {
+      escalation_id: "ESC-BACK",
+      severity: "warn",
+      entity_id: "BOX-1",
+      step: "packing",
+    }),
+  ];
+  // WHEN the cursor is past both events, THEN the row exists AND is
+  // resolved — the resolution must not vanish into a missing parent:
+  const rows = escalationsAt(events, parseAtMs("2026-12-25T06:20:00"));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].escalation_id, "ESC-BACK");
+  assert.ok(rows[0].resolved_at !== null);
+  assert.equal(rows[0].resolved_by, "human");
+  assert.equal(rows[0].resolution, "fixed");
+});
+
+test("findings: a static 'resolved' in the sidecar cannot bypass the time gate", () => {
+  // GIVEN a sidecar row that (contrary to every current writer) claims
+  // "resolved", with NO finding_resolved event anywhere in the log:
+  const bogusSidecar: SidecarFinding[] = [
+    {
+      finding_id: "FND-W-002",
+      source: "watchdog",
+      sentence: "should not count as resolved",
+      status: "resolved",
+    },
+  ];
+  // THEN at EVERY cursor position the row is open — the fold refuses to
+  // obey the sidecar's status field, because a static "resolved" would
+  // show the finding resolved at t=0, before any log fact exists (the
+  // time-gate bypass REVIEW.md flagged):
+  for (const t of [T_START, T_SHIFT_END, T_END]) {
+    const rows = findingsAt([], bogusSidecar, t);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "open", `t=${t}: static resolved leaked through`);
+  }
+  // AND once the log carries the resolution, the row flips — the log
+  // still outranks the sidecar, just not by accident:
+  const resolved = findingsAt(
+    [ev("finding_resolved", "2026-12-25T07:00:00", { finding_id: "FND-W-002", resolution: "ok" })],
+    bogusSidecar,
+    T_END,
+  );
+  assert.equal(resolved[0].status, "resolved");
+});
+
 // --- purity / scrub determinism -----------------------------------------------------------
 
 test("panels are pure: same (events, t) twice, and scrubbing back and forth, agree exactly", () => {

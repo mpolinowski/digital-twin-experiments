@@ -27,12 +27,14 @@ new finding only when the dedup record is cleared, which the demo never does).
 from __future__ import annotations
 
 import json
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import quality, sentences
 from .process import CANS_PER_BOX
+from .store import iter_jsonl
 
 # Correlation thresholds (documented constants, not magic numbers):
 #   warming  = last reading at least WARM_RISE_MIN_C above the first, while
@@ -261,14 +263,44 @@ def _minutes_between(later_iso: str, earlier_iso: str) -> float:
 # --------------------------------------------------------------------------
 
 def _read_sidecar(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    records = []
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if line:
-            records.append(json.loads(line))
-    return records
+    # Torn-tail tolerant: the watchdog must survive the crash debris its own
+    # appends can leave behind (Store quarantines a torn tail on open; this
+    # covers every window around it).
+    return [rec for _, rec in iter_jsonl(path)]
+
+
+def _id_number(value: object, prefix: str) -> int:
+    """Numeric suffix of a ``PREFIX-###`` id, or 0 for anything else."""
+    if isinstance(value, str) and value.startswith(f"{prefix}-"):
+        tail = value[len(prefix) + 1:]
+        if tail.isdigit():
+            return int(tail)
+    return 0
+
+
+def _next_watchdog_number(store) -> str:
+    """The next collision-free FND-W/ESC-W suffix: max existing number + 1.
+
+    The old scheme — ``len(sidecar) + 1 + len(created)`` — double-counts:
+    the sidecar grows as the pass appends, and a SECOND pass restarts the
+    count over the now-larger file, colliding with ids the first pass
+    already issued. The collision lands on escalations' PRIMARY KEY: the
+    sidecar append succeeds, the escalation_opened projector dies mid-emit,
+    and the canonical log is left carrying an event the projection never
+    got — which poisons replay(), the documented recovery path, forever.
+    Max over BOTH id families (the sidecar AND the escalations table) is
+    collision-free by construction: the new suffix exceeds every FND-W and
+    ESC-W number that exists anywhere, and keeps the FND/ESC pairing the
+    committed evidence established.
+    """
+    best = 0
+    for _, rec in iter_jsonl(store.findings_path):
+        best = max(best, _id_number(rec.get("finding_id"), "FND-W"))
+    for r in store.query("SELECT escalation_id, finding_id FROM escalations"):
+        best = max(best,
+                   _id_number(r["escalation_id"], "ESC-W"),
+                   _id_number(r["finding_id"], "FND-W"))
+    return f"{best + 1:03d}"
 
 
 def _known_dedup_keys(store) -> set[str]:
@@ -317,42 +349,52 @@ def scan_once(store, *, now: datetime | None = None) -> list[dict]:
         if key in known or key in seen:
             continue
         seen.add(key)
-        n = len(_read_sidecar(store.findings_path)) + 1 + len(created)
-        finding_id = f"FND-W-{n:03d}"
-        sentence, (tool, action) = sentences.compose(v)
-        severity = sentences.severity_of(v)
-        record = {
-            "finding_id": finding_id,
-            "source": "watchdog",
-            "sentence": sentence,
-            "evidence": {
-                **v.get("evidence", {}),
-                "check": v["check"],
-                "dedup_key": key,
-                "fields": v.get("fields", {}),
-                "first_action": {"tool": tool, "query": action},
-            },
-            "reported_at": stamp,
-            "status": "open",
-        }
-        _append_sidecar(store.findings_path, record)
-        # Page a human: the escalation is an EVENT (canonical log); the
-        # finding lives in the sidecar. The link is escalations.finding_id.
-        store.emit(
-            "escalation_opened",
-            {
-                "escalation_id": f"ESC-W-{n:03d}",
-                "entity_id": v["subject"],
-                "step": v["check"],
-                "severity": severity,
+        try:
+            suffix = _next_watchdog_number(store)
+            finding_id = f"FND-W-{suffix}"
+            escalation_id = f"ESC-W-{suffix}"
+            sentence, (tool, action) = sentences.compose(v)
+            severity = sentences.severity_of(v)
+            record = {
                 "finding_id": finding_id,
-                "opened_at": stamp,
-            },
-            at=stamp,
-        )
-        created.append({**v, "finding_id": finding_id,
-                        "escalation_id": f"ESC-W-{n:03d}",
-                        "sentence": sentence})
+                "source": "watchdog",
+                "sentence": sentence,
+                "evidence": {
+                    **v.get("evidence", {}),
+                    "check": v["check"],
+                    "dedup_key": key,
+                    "fields": v.get("fields", {}),
+                    "first_action": {"tool": tool, "query": action},
+                },
+                "reported_at": stamp,
+                "status": "open",
+            }
+            _append_sidecar(store.findings_path, record)
+            # Page a human: the escalation is an EVENT (canonical log); the
+            # finding lives in the sidecar. The link is escalations.finding_id.
+            store.emit(
+                "escalation_opened",
+                {
+                    "escalation_id": escalation_id,
+                    "entity_id": v["subject"],
+                    "step": v["check"],
+                    "severity": severity,
+                    "finding_id": finding_id,
+                    "opened_at": stamp,
+                },
+                at=stamp,
+            )
+            created.append({**v, "finding_id": finding_id,
+                            "escalation_id": escalation_id,
+                            "sentence": sentence})
+        except Exception as exc:
+            # The watchdog is the safety net — it must not be the thing
+            # that falls over. One violation that cannot be reported is
+            # warned about loudly and skipped; the rest of this pass, and
+            # every later pass, proceeds. (The dedup key was already seen,
+            # so this violation will not be retried within the run — the
+            # warning is the operator's cue to look.)
+            print(f"watchdog: failed to report {key}: {exc}", file=sys.stderr)
     if created:
         store.sync_findings()
     return created
@@ -376,7 +418,16 @@ def run_watchdog(store, *, interval_s: float = 300.0,
     results: list[dict] = []
     scans = 0
     while True:
-        findings = scan_once(store)
+        try:
+            findings = scan_once(store)
+        except Exception as exc:
+            # Same discipline one level up: a pass that dies before the
+            # per-violation guard (DB trouble, a check that raises) is
+            # warned about and retried next interval — the daemon outlives
+            # its bad days instead of taking the shift down with it.
+            print(f"watchdog: scan pass failed, retrying next interval: {exc}",
+                  file=sys.stderr)
+            findings = []
         results.extend(findings)
         scans += 1
         if on_scan is not None:

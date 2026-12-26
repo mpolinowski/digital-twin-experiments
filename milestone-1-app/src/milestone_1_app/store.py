@@ -10,10 +10,73 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+
+def iter_jsonl(path: str | Path):
+    """Yield ``(line_number, record)`` for every parseable line of a JSONL file.
+
+    Torn-tail discipline: a SIGKILL mid-write can leave a partial LAST line
+    behind — that line was never committed, so drop it, say so loudly, and
+    keep going. The component that owns the canonical log must survive its
+    own crash remnants (the viewers already do); a strict reader turned a
+    survivable crash into a dead run directory. Corruption ANYWHERE ELSE in
+    the file is a real problem and still raises.
+    """
+    path = Path(path)
+    if not path.exists():
+        return
+    lines = path.read_text(encoding="utf-8").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # trailing newline — end of file, not a record
+    for i, line in enumerate(lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            yield i + 1, json.loads(line)
+        except json.JSONDecodeError:
+            if i == len(lines) - 1:
+                print(f"warning: {path}: dropping torn last line {i + 1} "
+                      "(never committed — mid-write flush)", file=sys.stderr)
+                return
+            raise ValueError(f"{path}: corrupt line {i + 1}: {line[:80]!r}")
+
+
+def next_sidecar_id(path: str | Path, prefix: str) -> str:
+    """The next collision-free sidecar id for ``prefix``: max existing + 1.
+
+    Line counts collide the moment two writers share a prefix across passes
+    (the watchdog's numbering skips; report_finding can write FND-W too) —
+    and sync_findings would then silently overwrite the earlier finding in
+    the store of record. Max-per-prefix is collision-free by construction.
+    """
+    path = Path(path)
+    best = 0
+    if path.exists():
+        for _, rec in iter_jsonl(path):
+            fid = rec.get("finding_id")
+            if isinstance(fid, str) and fid.startswith(f"{prefix}-"):
+                tail = fid[len(prefix) + 1:]
+                if tail.isdigit():
+                    best = max(best, int(tail))
+    return f"{prefix}-{best + 1:03d}"
+
+
+def _first_event_above(path: Path, seq: int) -> int:
+    """First log event number above ``seq`` — to name a divergence loudly."""
+    for _, rec in iter_jsonl(path):
+        try:
+            s = int(str(rec.get("event_id", "")).split("-")[1])
+        except (IndexError, ValueError):
+            continue
+        if s > seq:
+            return s
+    return seq
 
 
 class Store:
@@ -23,10 +86,16 @@ class Store:
         self.db_path = Path(db_path)
         self.events_path = Path(events_path)
         self.events_path.parent.mkdir(parents=True, exist_ok=True)
+        # Crash remnants first: a torn tail quarantined before anything
+        # reads the log, so every tool in the system survives a mid-write
+        # SIGKILL (and the next append cannot poison the file mid-line).
+        self._heal_torn_tail(self.events_path)
+        self._heal_torn_tail(self.findings_path)
         self.conn = sqlite3.connect(str(db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_PATH.read_text())
         self._seq = self._resume_sequence()
+        self._reconcile()
 
     @property
     def findings_path(self) -> Path:
@@ -37,6 +106,38 @@ class Store:
         projection is the mirror of this file (Store.sync_findings).
         """
         return self.events_path.parent / "findings.jsonl"
+
+    def _heal_torn_tail(self, path: Path) -> None:
+        """Quarantine a torn LAST line; committed records are never touched.
+
+        A partial last line was never committed — it is not a record, it is
+        crash debris. Left in place it bricks every strict reader AND turns
+        the next append into mid-file corruption. So: move the debris to
+        ``<name>.torn`` for forensics and truncate the log back to the last
+        committed newline. The append-only contract holds — only uncommitted
+        bytes move, and the move is announced on stderr.
+        """
+        if not path.exists():
+            return
+        data = path.read_bytes()
+        if not data:
+            return
+        last_nl = data.rfind(b"\n")
+        committed = data[:last_nl + 1] if last_nl >= 0 else b""
+        debris = data[last_nl + 1:]
+        if not debris.strip():
+            return  # clean ending (or single complete line + newline)
+        try:
+            json.loads(debris.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            pass  # debris — not a committed record
+        else:
+            return  # last line is complete JSON without a newline — committed
+        torn_path = path.parent / (path.name + ".torn")
+        torn_path.write_bytes(data[len(committed):])
+        path.write_bytes(committed)
+        print(f"warning: {path}: torn tail quarantined -> {torn_path} "
+              "(never committed — mid-write flush)", file=sys.stderr)
 
     def sync_findings(self, sidecar_path: str | Path | None = None) -> int:
         """Mirror the findings sidecar into the findings table.
@@ -52,46 +153,148 @@ class Store:
         if not path.exists():
             return 0
         count = 0
-        with path.open() as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                record = json.loads(line)
-                # ON CONFLICT (not REPLACE): a finding resolved through the
-                # log must survive a later re-sync — the event-backed state
-                # wins over the append-only sidecar's "open".
-                self.conn.execute(
-                    "INSERT INTO findings (finding_id, source,"
-                    " sentence, evidence_json, reported_at, status, event_id)"
-                    " VALUES (?, ?, ?, ?, ?, ?, NULL)"
-                    " ON CONFLICT(finding_id) DO UPDATE SET"
-                    " sentence = excluded.sentence,"
-                    " evidence_json = excluded.evidence_json,"
-                    " reported_at = excluded.reported_at,"
-                    " status = CASE WHEN findings.status = 'resolved'"
-                    " THEN 'resolved' ELSE excluded.status END",
-                    (record["finding_id"], record["source"],
-                     record["sentence"],
-                     json.dumps(record.get("evidence", {}), sort_keys=True),
-                     record["reported_at"], record.get("status", "open")),
-                )
-                count += 1
+        for _, record in iter_jsonl(path):
+            # ON CONFLICT (not REPLACE): a finding resolved through the
+            # log must survive a later re-sync — the event-backed state
+            # wins over the append-only sidecar's "open".
+            self.conn.execute(
+                "INSERT INTO findings (finding_id, source,"
+                " sentence, evidence_json, reported_at, status, event_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, NULL)"
+                " ON CONFLICT(finding_id) DO UPDATE SET"
+                " sentence = excluded.sentence,"
+                " evidence_json = excluded.evidence_json,"
+                " reported_at = excluded.reported_at,"
+                " status = CASE WHEN findings.status = 'resolved'"
+                " THEN 'resolved' ELSE excluded.status END",
+                (record["finding_id"], record["source"],
+                 record["sentence"],
+                 json.dumps(record.get("evidence", {}), sort_keys=True),
+                 record["reported_at"], record.get("status", "open")),
+            )
+            count += 1
         self.conn.commit()
         return count
 
     def _resume_sequence(self) -> int:
         # Keep event ids monotonic across appends and replays so the log and
-        # the projection agree on "what happened next".
+        # the projection agree on "what happened next". A torn tail is
+        # quarantined at open (iter_jsonl tolerates it for read-only
+        # consumers) — the sequence resumes after the last committed record.
         if not self.events_path.exists():
             return 0
         seq = 0
-        with self.events_path.open() as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
-                    seq = max(seq, int(json.loads(line)["event_id"].split("-")[1]))
+        for _, rec in iter_jsonl(self.events_path):
+            seq = max(seq, int(str(rec["event_id"]).split("-")[1]))
         return seq
+
+    def _projected_max_seq(self) -> int | None:
+        """Highest event sequence stamped anywhere in the projection.
+
+        Every projected row carries the event_id that created it — that is
+        what makes this comparison possible. None = the projection is empty.
+        NOTE: lifecycle UPDATEs stamp no event_id, so this UNDERCOUNTS a
+        store whose last events were updates — it answers "is the projection
+        populated at all", never "how far has it come". The horizon (below)
+        is the real progress marker.
+        """
+        best: int | None = None
+        for (table,) in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"):
+            cols = {r["name"] for r in
+                    self.conn.execute(f"PRAGMA table_info({table})")}
+            if "event_id" not in cols:
+                continue
+            (val,) = self.conn.execute(
+                f"SELECT MAX(event_id) FROM {table}").fetchone()
+            if val:
+                try:
+                    seq = int(str(val).split("-")[1])
+                except (IndexError, ValueError):
+                    continue
+                best = seq if best is None else max(best, seq)
+        return best
+
+    def _projection_horizon(self) -> int | None:
+        """The sequence the projection last committed through (meta row).
+
+        None = no horizon recorded — a database predating the horizon (or a
+        fresh one). Divergence detection begins with the first emit.
+        """
+        row = self.conn.execute(
+            "SELECT value FROM meta WHERE key = 'projection_seq'").fetchone()
+        return int(row[0]) if row else None
+
+    def _set_horizon(self, seq: int) -> None:
+        """Stamp the horizon. Caller commits — same transaction as the rows."""
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('projection_seq', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(seq),))
+
+    def _reconcile(self) -> None:
+        """Close the emit() gap at open time: log first, projection second.
+
+        emit() writes the canonical log BEFORE the projector commits, so a
+        projector failure can leave the log carrying events the DB never
+        got. The module docstring promises the two tiers "cannot drift apart
+        silently" — this is the check that closes the "silently". Divergence
+        is loud and self-healing: name the missing events, wipe and rebuild
+        the projection from the log (deterministic by contract), and carry
+        on. A projection AHEAD of the log — or a populated projection with
+        no log at all — means the log itself was truncated or removed: that
+        is data loss, and the store refuses to open.
+        """
+        db_max = self._projected_max_seq()
+        if not self.events_path.exists():
+            if db_max:
+                raise SystemExit(
+                    f"{self.db_path}: projection carries events up to "
+                    f"EV-{db_max:06d} but the canonical log "
+                    f"{self.events_path} is gone — the log is the truth: "
+                    "restore it before opening the store."
+                )
+            return
+        log_max = self._seq
+        horizon = self._projection_horizon()
+        if horizon is None:
+            # No horizon recorded: a fresh database (building it via replay
+            # is the caller's call) or one predating the horizon. Either way
+            # there is nothing to compare against — detection begins with
+            # the first emit, which stamps a horizon.
+            return
+        if horizon == log_max:
+            return
+        if horizon > log_max:
+            raise SystemExit(
+                f"{self.db_path}: projection is AHEAD of the canonical log "
+                f"(horizon EV-{horizon:06d} > log EV-{log_max:06d}) — the "
+                "log was truncated or swapped under us. The log is the "
+                "truth: restore it before opening the store."
+            )
+        first = _first_event_above(self.events_path, horizon)
+        print(f"warning: {self.db_path}: projection diverged from the log "
+              f"(horizon EV-{horizon:06d}, log at EV-{log_max:06d}; "
+              f"missing from EV-{first:06d}) — rebuilding the projection "
+              "from the canonical log", file=sys.stderr)
+        # Wipe the diverged projection first: replay is insert-first and a
+        # stale partial row would collide. FKs reference rows the wipe
+        # removes in arbitrary table order, so enforcement goes off for the
+        # duration — the schema turns it back on at the next open, and the
+        # replay below re-establishes referential integrity from the log.
+        # The projection is rebuildable by contract: nothing is lost that
+        # the canonical log does not already hold.
+        self.conn.commit()  # PRAGMA is a no-op inside a transaction
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            for (table,) in self.conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    " AND name NOT LIKE 'sqlite_%'"):
+                self.conn.execute(f"DELETE FROM {table}")
+            self.conn.commit()
+        finally:
+            self.conn.execute("PRAGMA foreign_keys = ON")
+        self.replay()
 
     def emit(self, event_type: str, payload: dict, *, at: str | None = None) -> str:
         # Validate the projector BEFORE touching the log, so an unknown event
@@ -110,10 +313,24 @@ class Store:
         with self.events_path.open("a") as fh:
             fh.write(json.dumps(record, sort_keys=True) + "\n")
         projector(self.conn, payload, event_id)
+        # Horizon in the SAME transaction as the projection: a crash anywhere
+        # in here leaves the horizon behind the log — exactly the divergence
+        # _reconcile is built to find and heal.
+        self._set_horizon(self._seq)
         self.conn.commit()
         return event_id
 
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+        # Read-only contract: the projection is rebuildable from the log, so
+        # a write through here would be lost at the next rebuild — or worse,
+        # survive until it silently diverges from the log. Anything that is
+        # not a SELECT/WITH is refused; writes belong in emit().
+        stmt = sql.strip().lstrip("(").lstrip().lower()
+        if not (stmt.startswith("select") or stmt.startswith("with")):
+            raise ValueError(
+                "query() is read-only — the canonical log is the truth and "
+                f"writes belong in emit(): refusing {sql.strip()[:60]!r}"
+            )
         return self.conn.execute(sql, params).fetchall()
 
     def replay(self, events_path: str | Path | None = None) -> None:
@@ -121,18 +338,49 @@ class Store:
 
         Used by tests to prove the projection is deterministic, and as the
         recovery path if the store of record is ever lost — the log is the
-        truth, the database is rebuildable.
+        truth, the database is rebuildable. The recovery path must not be
+        the one component that dies on a crash remnant: a torn LAST line is
+        quarantined by iter_jsonl, but anything else malformed fails loudly
+        and names the offending event, because a silent skip here would
+        rebuild a store that quietly lacks history.
         """
         path = Path(events_path) if events_path else self.events_path
-        with path.open() as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
-                    record = json.loads(line)
-                    projector = PROJECTORS.get(record["type"])
-                    if projector is None:
-                        raise ValueError(f"no projector for event type {record['type']!r}")
-                    projector(self.conn, record["payload"], record["event_id"])
+        last_seq = 0
+        for line_no, record in iter_jsonl(path):
+            if not isinstance(record, dict):
+                raise ValueError(
+                    f"{path}: line {line_no} is not a JSON object — "
+                    f"cannot rebuild the projection"
+                )
+            event_id = record.get("event_id", f"<line {line_no}>")
+            event_type = record.get("type")
+            projector = PROJECTORS.get(event_type)
+            if projector is None:
+                raise ValueError(
+                    f"{path}: {event_id} at line {line_no} has event type "
+                    f"{event_type!r} with no projector — cannot rebuild"
+                )
+            try:
+                projector(self.conn, record.get("payload", {}), event_id)
+            except sqlite3.IntegrityError as exc:
+                # The poisoned-log case (REVIEW.md, the big one): a valid
+                # line the projection refuses — a duplicate id, most
+                # likely. Name the offender: a bare constraint violation
+                # at rebuild time is the one moment you're already having
+                # a bad day, and it says nothing about what to fix.
+                raise ValueError(
+                    f"{path}: {event_id} at line {line_no} ({event_type}) "
+                    f"cannot be projected — {exc}. The log carries an "
+                    f"event the store of record refuses; this is a "
+                    f"poisoned log, and the fix is upstream of replay."
+                ) from exc
+            try:
+                last_seq = max(last_seq, int(str(record["event_id"]).split("-")[1]))
+            except (KeyError, IndexError, ValueError):
+                pass
+        # The rebuilt projection is current through the last applied event —
+        # stamp the horizon so the next open reconciles cleanly.
+        self._set_horizon(last_seq)
         self.conn.commit()
         # M3: the findings sidecar is part of the store of record's shape —
         # mirror it last so a rebuilt database matches the live one row for

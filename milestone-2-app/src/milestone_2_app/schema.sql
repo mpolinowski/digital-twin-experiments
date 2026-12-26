@@ -5,6 +5,12 @@
 -- two tiers can never drift apart silently (motion honesty, applied to data).
 -- Lifecycle status columns (orders.status, invoices.verified_at, ...) track
 -- state but never erase history — the log does that.
+--
+-- Timestamps: TEXT holding ISO 8601. Committed logs predate the tz-aware
+-- shift clock and carry NAIVE stamps; the convention is naive = UTC, never
+-- local time. New logs are tz-aware UTC (+00:00) throughout — process,
+-- watchdog and MCP alike. Every consumer (motion.parse_ts, the TS viewers)
+-- normalizes both to one naive-UTC clock; do not compare raw strings.
 
 PRAGMA foreign_keys = ON;
 
@@ -184,4 +190,19 @@ CREATE TABLE IF NOT EXISTS findings (
     -- evidence_json instead -- the sidecar is the agent's only write path,
     -- it never appends to the canonical log. NULL = sidecar-mirrored row.
     event_id      TEXT
+);
+
+-- Projection horizon: the last event sequence the projection has committed.
+-- emit() stamps it in the SAME transaction as the projector, so it advances
+-- on EVERY event — including lifecycle UPDATEs (escalation_resolved,
+-- entity_step_passed, cycle_closed, ...) that stamp no event_id on any row,
+-- which is why MAX(event_id) across tables cannot measure the horizon.
+-- Store._reconcile compares it against the canonical log's max on open:
+-- behind = a crash between log write and projection commit (rebuild loudly);
+-- ahead  = the log was truncated or swapped (refuse to open). A database
+-- predating this table simply has no horizon row; divergence detection
+-- begins with its first emit, which stamps one.
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );

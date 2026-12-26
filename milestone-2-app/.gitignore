@@ -9,3 +9,4 @@ run-findings/*.db
 # rebuildable; the canonical log is the committed evidence.
 web/node_modules/
 web/dist/
+REVIEW.md

@@ -22,7 +22,7 @@ import type { Mesh } from "@babylonjs/core/Meshes/mesh.js";
 import { fetchLayout, type Layout, type Room } from "./layout.ts";
 import { wallsFromRooms } from "./floorplan.ts";
 import { fetchLog, fetchSidecar, type EventRecord } from "./log.ts";
-import { buildPaths, positionAt, wipAt, type Sim } from "./position.ts";
+import { buildPaths, positionAt, scrubGridMax, wipAt, type Sim } from "./position.ts";
 import {
   escalationsAt,
   findingsAt,
@@ -540,6 +540,17 @@ function currentMinute(): number {
   return app.live ? sim.tailMin : Math.min(app.scrubMin, sim.tailMin);
 }
 
+// The scrub bar's max: the log tail rounded UP to the slider's own step
+// grid (index.html), so the last partial step — where the demo's
+// resolutions land in the committed evidence — is reachable by scrubbing
+// instead of LIVE-only (REVIEW.md). The step is read from the element:
+// one grid, one source of truth.
+function scrubMaxMin(): number {
+  if (!app.sim) return 0;
+  const step = Number(scrubEl?.step) || 0.5;
+  return scrubGridMax(app.sim.tailMin, step);
+}
+
 function factoryClock(t0Ms: number, tMin: number): string {
   const d = new Date(t0Ms + tMin * 60_000);
   return d.toISOString().slice(11, 16); // HH:MM of the simulated plant clock
@@ -600,27 +611,61 @@ function renderMinute(tMin: number): void {
 
 // --- log polling -------------------------------------------------------------------
 
+// Poll hygiene (REVIEW.md, low cluster + the stale badge): setInterval
+// stacks a new poll on top of a slow one, a corrupt mid-file line stalls
+// the replay forever while the badge keeps claiming "live", and a
+// deterministic re-run into the same run-dir yields the same count and
+// the same final event_id with different payloads. Each gets a guard.
+let pollInFlight = false;
+let pollFailures = 0;
+const STALE_AFTER = 3; // consecutive failed polls (~6 s) before "stale"
+
 async function poll(): Promise<void> {
+  if (pollInFlight) return; // a slow server must not stack polls: two
+                            // overlapping rebuilds leave a stale sim
+                            // under a fresh mesh, and it persists
+  pollInFlight = true;
   try {
     const [events, sidecar] = await Promise.all([fetchLog(), fetchSidecar()]);
-    if (events.length === 0) return;
-    const eventsChanged = !(
-      app.events.length === events.length &&
-      app.events.at(-1)?.event_id === events.at(-1)?.event_id
-    );
     // The sidecar can change without a new event (the agent's
     // report_finding write path) — panels follow both.
     const sidecarChanged = JSON.stringify(sidecar) !== JSON.stringify(app.sidecar);
     app.sidecar = sidecar;
+    if (events.length === 0) {
+      // An empty log can still carry sidecar findings (report_finding is
+      // the one write path that never touches events.jsonl) — sync the
+      // sidecar before returning. Nothing to rebuild: no events, no sim.
+      if (sidecarChanged) updatePanels(currentMinute());
+      return;
+    }
+    // Whole-log comparison, not tail-only: same count + same final
+    // event_id with different payloads is a re-run, not "unchanged".
+    // At this log scale the stringify is noise; the expensive part
+    // (rebuild) stays gated behind eventsChanged.
+    const eventsChanged = JSON.stringify(events) !== JSON.stringify(app.events);
     if (eventsChanged) {
       app.events = events;
       app.sim = await buildPaths(events, app.layout!);
       await rebuildEntities();
-      if (scrubEl) scrubEl.max = String(app.sim.tailMin);
+      if (scrubEl) scrubEl.max = String(scrubMaxMin());
     }
     if (eventsChanged || sidecarChanged) updatePanels(currentMinute());
+    if (pollFailures > 0) {
+      // Readable again — take the stale badge down.
+      pollFailures = 0;
+      setBadge(app.live ? "N4 · replay (live)" : "N4 · scrub");
+    }
   } catch (err) {
+    pollFailures += 1;
     console.warn("poll failed:", err);
+    if (pollFailures === STALE_AFTER) {
+      // The parse layer is deliberately loud; the UI must not hide the
+      // smoke alarm. After STALE_AFTER consecutive failures the data on
+      // screen is frozen, so the badge says so (REVIEW.md).
+      setBadge("replay stale — log unreadable");
+    }
+  } finally {
+    pollInFlight = false;
   }
 }
 
@@ -645,9 +690,10 @@ async function boot(): Promise<void> {
 
   // Scrub bar: one client clock, two modes. Dragging pauses live and
   // drives the same positionAt() the render loop uses — scrubbing twice
-  // to the same minute must land on the same numbers.
+  // to the same minute must land on the same numbers. The max rides the
+  // step grid so the tail's last partial minute stays reachable.
   if (scrubEl) {
-    scrubEl.max = String(app.sim.tailMin);
+    scrubEl.max = String(scrubMaxMin());
     scrubEl.value = String(app.sim.tailMin);
     scrubEl.addEventListener("input", () => {
       app.live = false;

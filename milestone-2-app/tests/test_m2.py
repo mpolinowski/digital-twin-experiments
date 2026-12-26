@@ -14,6 +14,7 @@ import pytest
 from milestone_2_app import quality, scenarios
 from milestone_2_app.process import (
     BOX_WEIGHT_TARGET_G,
+    CANS_PER_BOX,
     POOL_REORDER_BATCH,
     POOL_SEEDS,
     QTY_BOXES_OUT,
@@ -265,23 +266,40 @@ def test_mislabel_rejects_cans_and_draws_can_spares(store):
 
 def test_weight_outlier_fails_the_box_gate_and_reworks(store):
     summary = _run(store, "weight_outlier")
-    # BOXOUT-2 failed the packed-box gate on weight alone.
+    # BOXOUT-2 fails the packed-box gate on weight alone; BOXOUT-3 passes
+    # packing but fails the loading re-check — both recovery paths run
+    # (the loading one was dead code until the injection seeded a second
+    # outlier, REVIEW.md).
     fails = store.query(
         "SELECT entity_id, reason_codes_json FROM inspections "
-        "WHERE model = 'cv_box' AND gate = 'fail'")
-    assert [r["entity_id"] for r in fails] == [scenarios.WEIGHT_OUTLIER_BOX]
-    assert "weight_out_of_window" in fails[0]["reason_codes_json"]
-    # The outlier box was pulled; a certified spare took its place and shipped.
-    assert store.query(
-        "SELECT status FROM entities WHERE entity_id = ?",
-        (scenarios.WEIGHT_OUTLIER_BOX,))[0]["status"] == "disposed"
-    assert _pool_qty(store, "box") == POOL_SEEDS["box"] - 1
+        "WHERE model = 'cv_box' AND gate = 'fail' ORDER BY inspected_at")
+    assert [r["entity_id"] for r in fails] == \
+        [scenarios.WEIGHT_OUTLIER_BOX, scenarios.LOADING_OUTLIER_BOX]
+    assert all("weight_out_of_window" in r["reason_codes_json"]
+               for r in fails)
+    # Both outlier boxes were pulled; certified spares took their places
+    # and shipped.
+    for box_id in (scenarios.WEIGHT_OUTLIER_BOX,
+                   scenarios.LOADING_OUTLIER_BOX):
+        assert store.query(
+            "SELECT status FROM entities WHERE entity_id = ?",
+            (box_id,))[0]["status"] == "disposed"
+    assert _pool_qty(store, "box") == POOL_SEEDS["box"] - 2
     shipped = {r["entity_id"] for r in store.query(
         "SELECT entity_id FROM entities "
         "WHERE kind = 'box_out' AND status = 'shipped'")}
     assert len(shipped) == QTY_BOXES_OUT
     assert summary["order_status"] == "closed"
     assert all(c["delta"] == 0 for c in summary["counts"])
+    # Lineage: every shipped box carries its full six cans. The loading
+    # spare's takeover re-emits entity_packed for the cans it inherits —
+    # without that, the spare would ship with an empty lineage, and the
+    # watchdog's shipped-box count would flag the recovery's own output.
+    for box_id in sorted(shipped):
+        packed = store.query(
+            "SELECT COUNT(*) AS n FROM entities WHERE packed_into = ?",
+            (box_id,))[0]["n"]
+        assert packed == CANS_PER_BOX, f"{box_id} shipped with {packed} cans"
 
 
 def test_count_shortfall_trips_the_substitution_loop(store):

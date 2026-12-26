@@ -8,6 +8,10 @@ export default defineConfig({
     proxy: {
       "/events.jsonl": "http://127.0.0.1:8000",
       "/layout.json": "http://127.0.0.1:8000",
+      // The findings sidecar is served like the log — without this the dev
+      // server 404s it, and 404-is-clean reports "no findings — clean shift"
+      // while the backend has findings (REVIEW.md: the silent lie).
+      "/findings.jsonl": "http://127.0.0.1:8000",
     },
   },
 });

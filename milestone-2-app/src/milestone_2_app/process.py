@@ -28,11 +28,18 @@ The arithmetic is the draft's, verbatim:
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from . import quality, scenarios
 
-BASE_TIME = datetime(2026, 12, 25, 6, 0, 0)  # shift start, deterministic
+# Shift start, deterministic — tz-aware UTC on purpose (REVIEW.md): the log
+# mixes process-clock stamps with watchdog/MCP stamps (wall clock, +00:00),
+# and a naive string is ambiguous to every headless consumer — ES reads
+# naive as LOCAL time, which is how viewers end up hours off on non-UTC
+# boxes. Committed logs predate this and stay naive; the convention
+# "naive = UTC" is documented in schema.sql, and motion.parse_ts (plus the
+# TS viewers) normalize both to one naive-UTC clock.
+BASE_TIME = datetime(2026, 12, 25, 6, 0, 0, tzinfo=timezone.utc)
 
 QTY_BOXES_IN = 2
 PINEAPPLES_PER_BOX_IN = 12
@@ -356,7 +363,7 @@ class _Cycle:
         for stage, qty in POOL_SEEDS.items():
             self._emit("emergency_stock_set", {
                 "stage": stage, "qty": qty,
-                "certified_at": "2026-12-24T22:00:00",
+                "certified_at": "2026-12-24T22:00:00+00:00",
             })
         # Step 1: customer order placed.
         self._emit("order_placed", {
@@ -663,10 +670,22 @@ class _Cycle:
 
     def _step_loading(self) -> None:
         # Step 11: load — final per-box re-check (same bands as packing).
+        # enumerate() because the spare takeover below needs this box's
+        # position: boxes[i] <-> cans[i*CANS_PER_BOX:(i+1)*CANS_PER_BOX]
+        # is the positional invariant _step_packing established.
         self.clock.advance(5)
-        for box_id in list(self.boxes):
+        for i, box_id in enumerate(list(self.boxes)):
             weight_g = scenarios.box_weight_g(self.rng, box_id,
                                               BOX_WEIGHT_TARGET_G)
+            # weight_outlier's second act: BOXOUT-3 passes packing but the
+            # loading re-check catches it — exercising the recovery path
+            # below, which was dead code until this injection existed
+            # (REVIEW.md: untested recovery code in a recovery-focused
+            # system). The draw stays unconditional so rng consumption —
+            # and every downstream number — is scenario-independent.
+            if (self.scenario == "weight_outlier"
+                    and box_id == scenarios.LOADING_OUTLIER_BOX):
+                weight_g = scenarios.WEIGHT_OUTLIER_G
             result = quality.evaluate_box(weight_g, BOX_WEIGHT_TARGET_G,
                                           label_match=1, exterior_defects=0)
             self._emit("inspection_recorded", {
@@ -692,9 +711,19 @@ class _Cycle:
                 if outcome["reinstated_original"]:
                     pass  # stays in the load
                 else:
-                    self._admit_spare(outcome["spare_id"], "loading",
+                    # Lineage: the spare inherits this position's cans, so
+                    # re-emit entity_packed for them (last write wins in the
+                    # projection). Without this the spare would ship with an
+                    # empty lineage — the watchdog's shipped-box count would
+                    # flag the exact box the recovery path produced.
+                    spare_id = outcome["spare_id"]
+                    for can_id in self.cans[i * CANS_PER_BOX:
+                                            (i + 1) * CANS_PER_BOX]:
+                        self._emit("entity_packed",
+                                   {"box_out_id": spare_id, "can_id": can_id})
+                    self._admit_spare(spare_id, "loading",
                                       kind="box_out")
-                    self.boxes[self.boxes.index(box_id)] = outcome["spare_id"]
+                    self.boxes[i] = spare_id
         self.clock.advance(1)
         self._count_check("loading", QTY_BOXES_OUT, len(self.boxes))
 
