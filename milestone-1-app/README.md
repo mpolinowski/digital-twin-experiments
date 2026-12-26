@@ -1,4 +1,4 @@
-# milestone-1-app — pineapple factory digital twin (event-sourced)
+# Milestone-1 App — Pineapple factory digital twin (event-sourced)
 
 **Status: M1–M4 complete — all gates passed; evidence committed (code + Mike's screenshots).**
 
