@@ -37,3 +37,4 @@ at its goals, it does not restate them.
     uv run m5-whatif                # forward sim: bottleneck / machine down / demand spike
     uv run m5-deviation             # plan-vs-actual on the dwell/drift detectors
     uv run m5-predictive            # rules-first recommendations (ADVISORY)
+    uv run m5-viewer --run-dir sim-run --lane sim   # replay a lane in Rerun (--save = headless record)

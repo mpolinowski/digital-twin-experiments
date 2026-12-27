@@ -12,6 +12,10 @@ dependencies = [
     # The sim lane itself is stdlib-only — simulation is pure functions of
     # (seed, scenario), no network, no wall clock.
     "paho-mqtt>=2,<3",
+    # Viewer layer only (m3 precedent, same comment shape): the Rerun
+    # replay for the exit test. Nothing in the sim lane imports rerun;
+    # the engine stays stdlib-only.
+    "rerun-sdk==0.47.*",
 ]
 
 [project.scripts]
@@ -25,6 +29,8 @@ m5-sim = "milestone_5_app.sim.engine:main"
 m5-whatif = "milestone_5_app.sim.whatif:main"
 m5-deviation = "milestone_5_app.deviation:main"
 m5-predictive = "milestone_5_app.predictive:main"
+# Viewer layer (exit test; m3 precedent — script entry, viewer-only dep).
+m5-viewer = "milestone_5_app.viewer:main"
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]

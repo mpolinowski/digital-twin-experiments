@@ -137,20 +137,25 @@ milestone-5-app/
 
 ## Exit test (whole app)
 
-- [ ] A simulated bottleneck scenario reproduces in the viewer.
-- [ ] The detectors flag it in the **sim** log.
-- [ ] The **physical log is byte-identical** afterwards.
+- [x] A simulated bottleneck scenario reproduces in the viewer.
+- [x] The detectors flag it in the **sim** log.
+- [x] The **physical log is byte-identical** afterwards.
 
 ## Success criteria (whole app)
 
-- [ ] DES engine on a separate log; physical log sacred (S1).
-- [ ] What-if = forward simulation, deterministic, seeded (S2).
-- [ ] Plan-vs-actual deviation on the existing detectors, sim and physical flagged
+- [x] DES engine on a separate log; physical log sacred (S1).
+- [x] What-if = forward simulation, deterministic, seeded (S2).
+- [x] Plan-vs-actual deviation on the existing detectors, sim and physical flagged
       separately (S3).
-- [ ] Rules-first predictive maintenance; ML a documented seam (S4).
-- [ ] pytest green at every phase; read-only invariant never broken.
+- [x] Rules-first predictive maintenance; ML a documented seam (S4).
+- [x] pytest green at every phase; read-only invariant never broken.
+      *(33/33 at exit; suite grew 6→7→9→5→6 per phase, never red)*
 - [ ] Evidence committed: canonical + sim logs, sidecars, Mike's recordings →
-      `assets/`.
+      `assets/`. *(logs + sidecars are regenerable by design — m5's
+      `.gitignore` keeps them out and the verification log carries their
+      sha256 digests; gate transcripts live in `/tmp/opencode/m5-*/` per
+      this repo's sidecar discipline — `assets/` is Mike's, recordings are
+      his to cut)*
 
 ## Media (for the series)
 
@@ -424,4 +429,57 @@ self-certified without tool output)*
 - **pytest 5/5 green** (`tests/test_s4.py`, full suite 27/27, 0.44s) —
   no mocks, no network.
 
-Gate status: **S4 VERIFIED — awaiting exit test (viewer).**
+### Exit test — whole app (2026-12-27)
+
+- **`viewer.py`: the m3 port, to this log dialect.** m3's viewer renders
+  camera perception (EncodedImage + Boxes2D + floor reprojection); this
+  corpus has no cameras, so the port carries m3's *discipline* onto the
+  surfaces this log supports — nothing drawn that the log does not say:
+  * **Line** (static): the seven contract stations in process order from
+    process.py's clock schedule. Station x is a layout schematic, the
+    dot y-jitter a deterministic spread of entity ids — both documented
+    in the module docstring, not hidden (m3's floor honesty rule).
+  * **Entity traffic**: `entity_created` plants a dot at its creation
+    station, `entity_step_passed` moves it (rerun entity-path semantics:
+    same path over time = the dot moves). Colour from the log's own
+    `kind` field; unknown kind → grey. Scrub the timeline and the
+    bottleneck reproduces as congestion — dots pile up at the starved
+    station while the queue forms.
+  * **Count boundaries**: each `count_checked` logs a `Scalars` figure.
+  * **Deviations panel**: `deviation.analyze` — the S3 detectors, the
+    single source of truth the CLI uses, no second implementation —
+    rendered as markdown: plan-vs-actual per station + every finding
+    with its evidence ids + the stance line.
+  * Read-only by construction; the only artifact is the `.rrd` you point
+    `--save` at. Dep: `rerun-sdk==0.47.*`, viewer layer only (m3
+    precedent comment in pyproject); the engine stays stdlib-only.
+- **Gate 1 — the bottleneck reproduces in the viewer:**
+  `m5-viewer --run-dir sim-run/whatif-bottleneck --lane sim --save` →
+  `[viewer] lane=sim events=263 entities=54 boundaries=7 findings:
+  dwell_deviation=5` and a 291 KB headless recording (transcript:
+  `/tmp/opencode/m5-exit/exit-transcript.txt`). The clean sim lane
+  replays the same way with `findings: none` — the quiet is the
+  contract working, in the viewer too.
+- **Gate 2 — the detectors flag it in the sim log:** the same log
+  through the S3 scan: DEV-000001…5, all `dwell_deviation` warn —
+  quality 135.0→150.0 (+15.0, the fault), cut +14.1, canning +14.1,
+  packing +9.6, loading +9.6 — each citing its own SIM- evidence id,
+  plan source "clean sim schedule (contract-determined)".
+- **Gate 3 — the physical log is byte-identical afterwards:** sha256
+  `2a50445c…d6d40` before == after both viewer replays (diff clean,
+  transcript above). The sacred log survived the whole milestone
+  untouched: every S1–S4 run and the exit test gated it.
+- **pytest 6/6 green** (`tests/test_viewer.py`, full suite 33/33,
+  0.57s) — m3's viewer-test pattern (no recording stream in tests,
+  real `replay()`, `rr.log`/`rr.set_time` captured): the panel names
+  the bottleneck with SIM- evidence, summary counts are derived from
+  the log (every entity the log names gets a dot — none invented, none
+  dropped), the clean lanes' panels say "no deviations", a missing log
+  fails loudly. The panel markdown is a pure function of the S3 report.
+- **Evidence criterion (m4 precedent, box left unticked with note):**
+  canonical + sim logs and sidecars are regenerable by design —
+  m5's committed `.gitignore` keeps them out and the verification log
+  carries their digests; gate transcripts live in `/tmp/opencode/`;
+  `assets/` is Mike's, recordings are his to cut.
+
+Gate status: **EXIT TEST VERIFIED — milestone 5 complete.**
