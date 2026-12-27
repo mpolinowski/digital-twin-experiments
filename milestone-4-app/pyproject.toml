@@ -30,6 +30,7 @@ m4-health = "milestone_4_app.health:main"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pyyaml>=6",
 ]
 
 [build-system]

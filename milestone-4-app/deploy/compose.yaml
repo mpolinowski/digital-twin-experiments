@@ -1,0 +1,84 @@
+# One-command dev stack (MISSION C5): broker + twin + consumer.
+#
+#   cp .env.example .env                              # tokens: config, not code
+#   docker compose up -d --build                     # stack up
+#   docker compose logs consumer                     # the second consumer's report
+#   docker compose logs twin                         # access log — denials land here
+#   docker compose down
+#
+# Config separated from code: tokens come from .env (gitignored), the
+# broker config is a mounted file, and the canonical log mounts
+# READ-ONLY — the stack can serve the plant, never rewrite it.
+
+name: m4-twin
+
+services:
+  broker:
+    build:
+      context: .
+      dockerfile: broker.Dockerfile
+    volumes:
+      - ./mosquitto.conf:/mosquitto.conf:ro
+    ports:
+      - "18883:1883"    # host 1883 belongs to the real mosquitto; dev wire on 18883
+    healthcheck:
+      # mosquitto_pub has no timeout flag in 2.0.x; compose's own
+      # healthcheck timeout (5s) covers a wedged broker.
+      test: ["CMD", "mosquitto_pub", "-h", "127.0.0.1",
+             "-t", "dev/healthcheck", "-m", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+
+  twin:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: m4-app:dev
+    env_file: .env
+    command:
+      - m4-api
+      - serve
+      - --events
+      - /data/events.jsonl
+      - --findings
+      - /data/state/findings.jsonl
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8799"
+    ports:
+      - "8799:8799"
+    volumes:
+      # The canonical log: committed, read-only. The twin serves it;
+      # it never writes what it serves.
+      - ../../milestone-1-app/run/events.jsonl:/data/events.jsonl:ro
+      # Derived state (findings sidecar) — the only writable corner.
+      - twin-state:/data/state
+    depends_on:
+      broker:
+        condition: service_healthy
+    healthcheck:
+      # Authenticated on purpose: there is no unauthenticated route,
+      # not even health — the healthcheck obeys the same rule.
+      test: ["CMD", "python", "-c", "import json, os, urllib.request; token = os.environ['M4_API_TOKENS'].split(',')[0].split(':', 1)[1]; request = urllib.request.Request('http://127.0.0.1:8799/v1/health', headers={'Authorization': 'Bearer ' + token}); response = urllib.request.urlopen(request, timeout=5); assert json.load(response)['status'] == 'ok'"]
+      interval: 5s
+      timeout: 10s
+      retries: 6
+
+  consumer:
+    image: m4-app:dev        # the twin build, reused — one image, two roles
+    env_file: .env
+    depends_on:
+      twin:
+        condition: service_healthy
+    command:
+      - m4-consumer
+      - report
+      - --base-url
+      - http://twin:8799
+      - --token
+      - ${M4_CONSUMER_TOKEN:?set M4_CONSUMER_TOKEN in deploy/.env}
+
+volumes:
+  twin-state:

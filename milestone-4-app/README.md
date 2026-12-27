@@ -28,3 +28,30 @@ at its goals, it does not restate them.
     uv run m4-hierarchy check       # contract ↔ registry ↔ floor consistency
     uv run m4-hierarchy resolve --events run/events.jsonl
     uv run m4-api                   # the versioned read-only surface
+
+## The dev stack (one command)
+
+`deploy/` holds the containers: a **broker** (mosquitto), the **twin**
+(the API surface over the canonical log, mounted read-only), and the
+**consumer** (a second consumer — CLI — that touches nothing but the
+`/v1/` API; the app's exit test, proven stdlib-only by AST).
+
+    cd deploy
+    cp .env.example .env            # tokens: config, never code (.env is gitignored)
+    docker compose up -d --wait     # broker → twin → consumer, health-gated
+    docker compose logs consumer    # the shift report, via /v1/
+    docker compose down
+
+Config stays out of the image: tokens arrive via `.env`, the broker
+config is a mounted file, and derived state (findings sidecar) is the
+stack's only writable corner. Denied callers get a 403 that quotes
+`policies.json` — the denial happens at the edge, by policy-as-data,
+and lands in the twin's access log. The consumer reuses the twin
+image: one build, two roles.
+
+Note what the stack does *not* do: it doesn't ingest. The live adapter
+path needs a real camera and stays an evidence-run tool; a stack that
+pretended to stream would be theatre. The broker rides along because
+the wire contract is real — the emulator→broker→adapter feed is
+testable against it — but `docker compose up` claims exactly what it
+serves.

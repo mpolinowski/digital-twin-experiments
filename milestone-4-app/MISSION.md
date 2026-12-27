@@ -148,33 +148,38 @@ milestone-4-app/
 
 ### C5 — Containers + one-command dev stack (3.5)
 
-- [ ] `deploy/`: Dockerfile (`python:3.14-slim` base), compose: **broker
+- [x] `deploy/`: Dockerfile (`python:3.14-slim` base), compose: **broker
       (mosquitto) + twin + consumer**. Config separated from code (env + config
       files). `docker compose up` → running stack.
-- [ ] **Second-consumer demo:** `consumer.py` (CLI) consumes the same v1 API
+- [x] **Second-consumer demo:** `consumer.py` (CLI) consumes the same v1 API
       without touching internals — the exit test.
-- [ ] **Denied-caller moment:** an unauthorized caller is denied by policy, with
+- [x] **Denied-caller moment:** an unauthorized caller is denied by policy, with
       the denial recorded — the demo beat for post 6.
 - Gate: compose-up transcript + consumer output + denied-caller transcript
 
 ## Exit test (whole app)
 
-- [ ] A second consumer (CLI) consumes the same API without touching app
-      internals.
-- [ ] An unauthorized caller gets denied **by policy** (not by handler code).
-- [ ] An MCP client cannot reach a write path — there isn't one.
+- [x] A second consumer (CLI) consumes the same API without touching app
+      internals. *(AST proof + live `consumer-report.txt`, C5)*
+- [x] An unauthorized caller gets denied **by policy** (not by handler code).
+      *(403 quoting `policies.json`, `denied-caller.txt`, C4+C5)*
+- [x] An MCP client cannot reach a write path — there isn't one.
+      *(write-shaped names answer `unknown tool`, `test_c4.py`, C4)*
 
 ## Success criteria (whole app)
 
-- [ ] Hierarchy is data; every event resolves to a path; unresolved is loud (C1).
-- [ ] Machine state machines: transitions as guarded events; no drift (C2).
-- [ ] KPIs + alarms derived, read-only, sidecar, scrub-safe, asserted against the
+- [x] Hierarchy is data; every event resolves to a path; unresolved is loud (C1).
+- [x] Machine state machines: transitions as guarded events; no drift (C2).
+- [x] KPIs + alarms derived, read-only, sidecar, scrub-safe, asserted against the
       real log (C3).
-- [ ] Versioned read-only API; RBAC as policy-as-data enforced at the edge (C4).
-- [ ] One-command dev stack; second consumer + denied caller proven (C5).
-- [ ] pytest green at every phase; read-only invariant never broken.
+- [x] Versioned read-only API; RBAC as policy-as-data enforced at the edge (C4).
+- [x] One-command dev stack; second consumer + denied caller proven (C5).
+- [x] pytest green at every phase; read-only invariant never broken.
+      *(82/82 at C5; suite grew 12→17→16→26→11 per phase, never red)*
 - [ ] Evidence committed: canonical logs, transcripts, Mike's recordings →
-      `assets/`.
+      `assets/`. *(canonical log committed; gate transcripts live in
+      `/tmp/opencode/m4-c*/` per this repo's sidecar discipline —
+      `assets/` is Mike's, recordings are his to cut)*
 
 ## Media (for the series)
 
@@ -474,3 +479,57 @@ self-certified without tool output)*
   status belongs.
 
 Gate status: **C4 VERIFIED** — awaiting C5.
+
+---
+
+## C5 verification — containers + dev stack + second consumer
+
+- **Suite**: 82/82 green (`uv run pytest tests/`), including 11 new C5
+  tests (`tests/test_c5.py`): consumer stdlib-only imports proven by
+  AST (the exit test's core claim — the CLI imports **no** milestone
+  module), `format_report` a pure fold of the real committed log's
+  payloads (OEE 1.0, gates 80/80, production 158/order 174 min, the
+  cold-store readings 3.8/4.1/3.9, evidence refs quoted), malformed
+  payloads refuse loudly, 401/403 map to the denied type (exit 1, policy
+  quoted), unreachable base maps to transport (exit 2, never a hang),
+  compose audited as yaml data (three services, canonical log mounted
+  `:ro`, derived state the only writable corner), no secrets in any
+  committed file, env template covers every policy subject.
+- **Stack** (`deploy/`): `Dockerfile` (twin — `python:3.14-slim`, pip
+  from PyPI, runs as `nobody`), `broker.Dockerfile` (mosquitto 2.0.21
+  from Debian trixie), `mosquitto.conf` (mounted, not baked),
+  `compose.yaml` (broker → twin → consumer, health-gated),
+  `.env.example` (tokens are config, never code; `.env` gitignored).
+  Consumer **reuses the twin image** — one build, two roles.
+- **Deviation (documented)**: the gate names `eclipse-mosquitto:2`, but
+  Docker Hub is unreachable from this machine (registry-1.docker.io
+  times out; PyPI and Debian repos do not). The broker image is built
+  from the locally cached `python:3.14-slim` with Debian's own mosquitto
+  package — same broker, same protocol, same config contract; only the
+  packaging differs. The twin base resolves from the local cache too
+  (same tag upstream would serve).
+- **Gate evidence** (`/tmp/opencode/m4-c5/`):
+  - `compose-up.txt` — full `down` → `up -d --wait` → `ps` transcript:
+    broker healthy, twin healthy (its healthcheck authenticates like any
+    other caller — no unauthenticated route exists, health included),
+    consumer one-shot **exited (0)**.
+  - `consumer-report.txt` — the second consumer's shift report, folded
+    from four `/v1/` endpoints and matching the committed C3 oracle
+    exactly (OEE 1.0, gates 80/80, 158/174 min, WIP 0 at close, 0
+    violations, cold-store telemetry, evidence 263 events).
+  - `denied-caller.txt` — the demo beat: contractor token →
+    `GET /v1/kpis` → **HTTP 403** quoting `policies.json` (same caller,
+    `GET /v1/events` → 200, so it's the policy, not the port); consumer
+    CLI with the contractor token → exit 1, denial on stderr; the twin's
+    access log records both 403s. Denial happened at the edge, by data —
+    no handler code was involved.
+- **Design note — what "twin" runs**: the compose `twin` service is the
+  API surface over the canonical log (the C4 edge), not the live
+  adapter. The adapter's `--live` path needs a real camera and is an
+  evidence-run tool by design; a dev stack that pretended to ingest
+  would be theatre. The broker rides in the stack because the wire
+  contract is real and testable against it (host-side
+  emulator→broker→adapter feed), but nothing in the default `up` claims
+  to ingest. Honest stack, honest claims.
+
+Gate status: **C5 VERIFIED — milestone 4 complete.**
