@@ -148,9 +148,12 @@ milestone-4-app/
 
 ### C5 — Containers + one-command dev stack (3.5)
 
-- [x] `deploy/`: Dockerfile (`python:3.14-slim` base), compose: **broker
+- [ ] `deploy/`: Dockerfile (`python:3.14-slim` base), compose: **broker
       (mosquitto) + twin + consumer**. Config separated from code (env + config
       files). `docker compose up` → running stack.
+- [ ] **ROADMAP 3.5 names "viewer" in the compose** — this leg ships broker+twin+
+      consumer (the CLI consumer is the API-contract proof); viewer
+      containerization (Rerun web-serve) is a documented seam, not this leg's gate.
 - [x] **Second-consumer demo:** `consumer.py` (CLI) consumes the same v1 API
       without touching internals — the exit test.
 - [x] **Denied-caller moment:** an unauthorized caller is denied by policy, with

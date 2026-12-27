@@ -12,3 +12,4 @@ run/findings.jsonl
 # Viewer recordings: rebuildable from the canonical log via the viewer's
 # --save (m3 convention).
 *.rrd
+RESULTS.md

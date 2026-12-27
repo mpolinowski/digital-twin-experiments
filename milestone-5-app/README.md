@@ -1,5 +1,11 @@
 # milestone-5-app — The Sim Lane
 
+**Status: built and verified.** All four gates (S1–S4) plus the exit test and
+the REVIEW verification pass, each with tool-output evidence in
+[MISSION.md](MISSION.md). Suite: **36 passed** (`uv run pytest tests/ -q`, no
+network, no mocks). Evidence artifacts regenerate under `run/` and `sim-run/`
+(gitignored).
+
 **What-if without contaminating what-did.** A discrete-event simulation
 lane that runs on a separate log (`sim-run/events.jsonl`,
 `source: "sim"`, its own `SIM-` id space): forward simulation of
@@ -30,11 +36,106 @@ Processing Plant** only.
 that file is the build spec and the verification log; this README points
 at its goals, it does not restate them.
 
+## Roadmap fit
+
+Covers [ROADMAP](../ROADMAP.md) **Stage 4** — exact mapping, no deviations:
+
+| ROADMAP item | Gate | Where |
+|---|---|---|
+| 4.1 discrete-event sim on a separate log | S1 | `sim/engine.py` — `source: "sim"`, `SIM-` id space, physical log sha256-gated sacred |
+| 4.2 what-if = forward simulation | S2 | `sim/whatif.py` — AMS 300-1-grounded menu; faults live in the report, not the log |
+| 4.3 plan-vs-actual deviation | S3 | `deviation.py` — dwell / ts-regression / count-drift, per-lane sidecars, no cross-contamination |
+| 4.4 rules-first predictive maintenance | S4 | `predictive.py` — seed rules fire on planted history; ADVISORY-only sidecars; ML a documented seam (AST-proven) |
+
+Exit test: the sim bottleneck **reproduces in the viewer** as congestion +
+dwell findings citing `SIM-` rows, and the physical log comes out
+byte-identical.
+
+## Dependencies
+
+Two (rationale commented in `pyproject.toml`):
+
+- `paho-mqtt>=2,<3` — ported: the adapter's MQTT shell. The sim lane itself
+  is **stdlib-only** — simulation is pure functions of (seed, scenario), no
+  network, no wall clock.
+- `rerun-sdk==0.47.*` — **viewer layer only** (exit test). Nothing in the sim
+  lane imports rerun; the engine stays stdlib-only.
+
+## Quickstart
+
     uv sync --group dev
-    uv run pytest tests/            # no network, no mocks
+    uv run pytest tests/            # 36 passed — no network, no mocks
+
     uv run milestone-5-app          # physical lane: one cycle, sacred log
     uv run m5-sim                   # sim lane: clean baseline -> sim-run/
     uv run m5-whatif                # forward sim: bottleneck / machine down / demand spike
     uv run m5-deviation             # plan-vs-actual on the dwell/drift detectors
     uv run m5-predictive            # rules-first recommendations (ADVISORY)
     uv run m5-viewer --run-dir sim-run --lane sim   # replay a lane in Rerun (--save = headless record)
+    uv run m5-health                # ported: the health doc
+
+## Architecture
+
+Two lanes, one contract. The physical lane (`run/`) writes the canonical
+log; the sim lane (`sim-run/`) consumes the same log *contract* and writes
+only its own `source: "sim"` events in its own `SIM-` id space. Derived
+output (deviations, recommendations) goes to per-lane sidecars — a sim
+finding never cites a physical row and vice versa.
+
+### Modules
+
+| Module | Role |
+|---|---|
+| `sim/engine.py` | Discrete-event simulation engine — the sim lane (S1): separate log, own id space, physical log untouched |
+| `sim/whatif.py` | Forward simulation for what-if scenarios (S2): faults in the report, not the log; deterministic replay |
+| `deviation.py` | Plan-vs-actual deviation (S3, ROADMAP 4.3): the erp/m1 anomaly trio, adapted — dwell, ts-regression, count drift |
+| `predictive.py` | Rules-first predictive maintenance (S4): seed rules on planted history; ADVISORY-only; ML a documented seam |
+| `viewer.py` | Replay a lane's log into Rerun (exit test — whole app) |
+| `adapter.py`, `emulator.py`, `lifecycle.py`, `health.py`, `process.py`, `quality.py`, `scenarios.py`, `store.py`, `registry.py`, `motion.py`, `zones.py` | Ported m3/m4 core, unchanged except package names — the physical lane stays byte-identical to the m3 oracle |
+
+## Evidence
+
+`run/` and `sim-run/` artifacts are gitignored — they regenerate from the
+commands above; the recorded verification lives in [MISSION.md](MISSION.md).
+
+| Artifact | Shape | What it shows |
+|---|---|---|
+| `run/events.jsonl` | 263 events / 66,519 B | The physical lane — **byte-identical to the m3 oracle** (same digest the sha256 gate pins) |
+| `sim-run/events.jsonl` | sim baseline | The clean sim baseline — `source: "sim"`, `SIM-` ids only |
+| `sim-run/whatif-{bottleneck,machine_down,demand_spike}/` | events.jsonl + report.json each | Forward-sim runs: the fault lives in the report, the log stays clean |
+| `sim-run/deviations.jsonl` + `deviation-report.json` | per-lane sidecar | Plan-vs-actual on the anomaly trio |
+| `sim-run/recommendations.jsonl` + `recommendations-report.json` | ADVISORY sidecar | Rules-first recommendations — a human approves, always |
+
+## Screenshots — shot list (to capture)
+
+Files land in `assets/`, committed as-is; never regenerated or renamed by
+the agent. Each caption cites the gate the shot proves.
+
+- [ ] `m5-01-two-lane-viewer.png` — Rerun replaying both lanes: the sim
+      bottleneck reproduces as congestion + dwell findings citing `SIM-` rows
+      (exit test). (`m5-viewer --run-dir sim-run --lane sim`)
+- [ ] `m5-02-whatif-report.png` — a `whatif-*/report.json` rendered: the
+      scenario, the fault, the outcome — and the log beside it staying clean (S2).
+- [ ] `m5-03-deviation-sidecar.png` — plan-vs-actual deviations: dwell /
+      ts-regression / count-drift, per lane, no cross-contamination (S3).
+- [ ] `m5-04-advisory.png` — a predictive recommendation marked **ADVISORY**,
+      with the rule that fired and the history it read (S4).
+- [ ] `m5-05-sacred-log.png` — terminal: sha256 of the physical log before ==
+      after a full sim run (the digest gate, caught live).
+
+## Conventions
+
+- The physical log is sacred: sha256 before == after, test-gated, digest pinned.
+- Sim is a pure function of (seed, scenario): deterministic, byte-for-byte
+  replayable, no wall clock anywhere in the lane.
+- `SIM-` ids and `source: "sim"` are mandatory — a sim row is always nameable.
+- Faults go in reports, never in logs; recommendations are ADVISORY only.
+- No mocks, no network in tests; real files, real digests.
+- The plant is never named: **Food Processing Plant** only.
+- Mike's screenshots: `assets/`, as-is.
+
+## Tests
+
+`test_s1` … `test_s4` + `test_viewer` — one file per gate plus the exit test.
+
+    uv run pytest tests/ -q    # 36 passed

@@ -15,3 +15,4 @@ run/*.db
 # Same philosophy for viewer recordings: rebuildable from the canonical
 # log via the viewer's --save.
 *.rrd
+RESULTS.md

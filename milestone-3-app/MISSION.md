@@ -8,7 +8,9 @@
 
 ## Mission
 
-The twin stops reading spreadsheet drops and starts **listening to the factory**.
+ROADMAP stage 2's goal, verbatim: **the twin never lies about what it doesn't
+know.** The twin stops reading spreadsheet drops and starts **listening to the
+factory**.
 Build the ingestion layer: a formal asset model, a thin MQTT adapter with
 Sparkplug-style discipline, source lifecycle (birth/death, gap events), a derived
 health panel, retention design — plus the **perception phase (P1′)**: camera
