@@ -10,12 +10,16 @@ space, and the physical log is never opened for writing — sha256-gated.
 
 Calibration — the contract's arithmetic, verbatim:
     24 cans = 4 boxes x 6 cans  <-  24 pineapples  <-  2 farm boxes x 12.
-Station rates are derived from the physical step windows so a clean sim
-reproduces the contract schedule: quality 130->135, cut ->141, canning
-->147, packing 3 min/box, dock appointment 230, payments +8/+9, shipped
-count +15, cycle close +16. Faults (bottleneck, machine down, demand
-spike — S2) push actual past plan; the deviation detectors (S3) read
-exactly that out of the log.
+Station rates are derived from the physical step windows (process.py's
+clock schedule): each station's total work equals the contract's batch
+window (quality 24 units in 5 min, cut 6, canning 6, packing 3 min/box).
+The sim flows units individually, so line stations PIPELINE — the line
+completes ahead of the batch windows, while the anchors reproduce
+exactly: quality window 130->135, dock appointment 230, payments +8/+9,
+shipped count +15, cycle close +16. Faults (bottleneck, machine down,
+demand spike — S2) push actual past plan; the deviation detectors (S3)
+read exactly that out of the log — and S3's plan for the sim lane is the
+clean sim's own schedule, because pipelining is the model, not drift.
 
 The exception machinery is the physical lane's, mirrored event-for-event:
 conditional bands escalate and release (+1 min), hard fails reject, draw

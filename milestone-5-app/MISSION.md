@@ -106,12 +106,12 @@ milestone-5-app/
 
 ### S2 — What-if = forward simulation (4.2)
 
-- [ ] `sim/whatif.py`: extends the seeded scenario factory (`scenarios.py` —
+- [x] `sim/whatif.py`: extends the seeded scenario factory (`scenarios.py` —
       injection-tests → **full-run simulation**): seed a scenario (bottleneck,
       machine down, demand spike) → simulate a full shift → same backend,
       different source.
-- [ ] Scenario menu grounded in AMS 300-1's four engineering-problem types.
-- [ ] Deterministic: same seed + scenario reproduces the same sim log
+- [x] Scenario menu grounded in AMS 300-1's four engineering-problem types.
+- [x] Deterministic: same seed + scenario reproduces the same sim log
       byte-for-byte.
 - Gate: test output (scenarios reproduce deterministically, seeded)
 
@@ -263,4 +263,55 @@ self-certified without tool output)*
   `2a50445c…d6d40` (= m3 oracle); sim smoke log (seed 42, clean) =
   `a5c8d582a57fcc5b7801eb1d36178a25cf83a91a0f3b93a2bd353d2cce29cbd4`.
 
-Gate status: **S1 VERIFIED — awaiting S2 (what-if).**
+### S2 — What-if = forward simulation (2026-12-27)
+
+- **`sim/whatif.py`:** seeded scenario → full shift through the same
+  engine, gates, and asset model → own lane under
+  `sim-run/whatif-<name>/` (`events.jsonl` + `report.json` sidecar).
+  Faults live in the report, never in the log — the log carries the
+  consequences (dwell, queue, drift), the report names the fault.
+  Citations are motion-honesty rows: every impact claim names the
+  `SIM-` ids it derives from, and a test asserts the cited ids exist
+  in the log the report was generated from.
+- **Menu (AMS 300-1 frame):** `bottleneck` [micro_planning] — quality
+  at a quarter rate for 30 min from line start; `machine_down`
+  [re_design] — canning station down 30 min; `demand_spike`
+  [process_specification] — double order (8 boxes / 48 cans / 48
+  pineapples / 4 farm boxes in). The fourth problem type (plant
+  design: layout, capacity expansion, multi-line) is the menu's
+  documented **boundary seam** — the engine models one line of
+  single-server stations; the seam is stated in the menu itself, not
+  faked as a scenario.
+- **Measured impact (seed 42, real runs, not asserted from memory):**
+  - bottleneck: quality dwell stretches 135→150 (24 inspections over
+    08:10→08:30, max queue 23), and the whole line shifts behind it —
+    every station's last completion later than clean (cut 136.2→150.3,
+    canning →150.5, packing →153.5, loading →154.5); line still closes,
+    counts reconcile (24/4).
+  - machine_down: upstream untouched (cut finishes 136.2, identical to
+    clean), canning stalls (queue peaks at 17, last completion 166.2),
+    then drains — the line recovers, it does not die; all 24 cans made.
+  - demand_spike: 501 events (vs 263 clean); every count boundary
+    reconciles at the scaled quantities (receiving/quality/cut/canning
+    48, packing/loading/shipped 8); lineage scales (48 pineapple, 48
+    can, 8 box_out, 4 box_in).
+  - Dock appointment (230) absorbs every scenario's close time — the
+    line's slip shows up in dwell, not in the anchor. That is S3's
+    reading surface, noted here so S3 doesn't invent a different one.
+- **Honesty fix (pre-commit):** the engine docstring claimed a clean
+  sim "reproduces the contract schedule"; the smoke data showed the
+  line stations PIPELINE (cut finishes 136.2, not the batch window's
+  141) — rates conserve the contract's total work but batch-vs-pipeline
+  semantics differ. Docstring corrected: anchors reproduce exactly
+  (quality window 130→135, dock 230, payments +8/+9, shipped +15,
+  close +16), line windows pipeline, and S3's plan for the sim lane is
+  the clean sim's own schedule — pipelining is the model, not drift.
+- **pytest 7/7 green** (`tests/test_s2.py`, full suite 13/13, 0.13s) —
+  no mocks, no network. Gate evidence: every scenario's lane is
+  registry-clean (0 violations, 0 undeclared types), all `source:
+  "sim"` + `SIM-` ids, every scenario closes the cycle; determinism:
+  same seed + scenario → byte-identical logs in independent run dirs,
+  different seed → different bytes; physical log sha256 unchanged
+  across all three what-if runs.
+
+Gate status: **S2 VERIFIED — awaiting S3 (deviation).**
