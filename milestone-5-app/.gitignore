@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# The physical log is sacred (S1 gate: sha256 before == after any sim run)
+# and regenerable from the ported core; the sim lane's log is a pure
+# function of (seed, scenario, faults, order). Neither is committed —
+# the verification log carries the digests (MISSION conventions).
+run/
+sim-run/
+# Viewer recordings: rebuildable from the log via the viewer's --save.
+*.rrd

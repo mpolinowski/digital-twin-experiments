@@ -1,0 +1,36 @@
+[project]
+name = "milestone-5-app"
+version = "0.1.0"
+description = "The Sim Lane: discrete-event what-if simulation on a separate log; the physical log stays sacred"
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    # Ported core keeps m3/m4's sole runtime dep: the adapter's MQTT shell.
+    # The sim lane itself is stdlib-only — simulation is pure functions of
+    # (seed, scenario), no network, no wall clock.
+    "paho-mqtt>=2,<3",
+]
+
+[project.scripts]
+milestone-5-app = "milestone_5_app:main"
+# Ported core tools (physical lane — the data factory and its companions).
+m5-registry = "milestone_5_app.registry:main"
+m5-adapter = "milestone_5_app.adapter:main"
+m5-health = "milestone_5_app.health:main"
+# The sim lane (one console script per phase, MISSION entity map).
+m5-sim = "milestone_5_app.sim.engine:main"
+m5-whatif = "milestone_5_app.sim.whatif:main"
+m5-deviation = "milestone_5_app.deviation:main"
+m5-predictive = "milestone_5_app.predictive:main"
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
