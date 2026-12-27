@@ -117,10 +117,10 @@ milestone-5-app/
 
 ### S3 — Plan-vs-actual deviation (4.3)
 
-- [ ] `deviation.py`: expected-vs-actual on the existing dwell/drift detectors
+- [x] `deviation.py`: expected-vs-actual on the existing dwell/drift detectors
       (anomaly trio pattern); plan = expected schedule from the process contract;
       deviation events + deviation report (sidecar, read-only).
-- [ ] Sim-vs-actual comparison: the same detector flags the sim log and the
+- [x] Sim-vs-actual comparison: the same detector flags the sim log and the
       physical log, separately — no cross-contamination.
 - Gate: test output (deviations flagged on a sim-vs-actual comparison)
 
@@ -314,4 +314,68 @@ self-certified without tool output)*
   different seed → different bytes; physical log sha256 unchanged
   across all three what-if runs.
 
-Gate status: **S2 VERIFIED — awaiting S3 (deviation).**
+### S3 — Plan-vs-actual deviation (2026-12-27)
+
+- **`deviation.py`:** the erp/m1 anomaly trio (dwell, ts-regression,
+  count drift — the trio named in this MISSION's §Relation), re-implemented
+  for this log dialect. Pure stdlib, read-only: `scan_lane` is pure per
+  lane (no I/O, no cross-lane reads); findings go to derived sidecars
+  (`run/deviations.jsonl` + `deviation-report.json` for the physical lane,
+  `sim-run/` for the sim lane), fully regenerated per scan. The canonical
+  logs are never mutated — sha256-gated in the suite and asserted inside
+  the CLI itself.
+- **Trio mapping (documented deviation from the corpus):** erp's
+  zone_jump/exit_unknown do not apply — this log dialect has no zone
+  enter/exit events (the flow graph lives in motion.SEAMS, not the log).
+  dwell_outlier becomes **dwell_deviation** (plan replaces cohort median —
+  that is the plan-vs-actual twist); **ts_regression** keeps the erp
+  per-entity pattern AND adds the cross-entity form (a child created
+  before its parent completed the step that makes it) — that is the shape
+  the ts_desync injection actually takes in this dialect, which the erp
+  corpus itself calls "the watchdog's cross-entity timing check". The
+  per-entity branch is unreachable from the current engine's injections;
+  it is kept because the scan is one code path and the corpus pattern is
+  the contract. **count_drift** reads the gap out of count_checked
+  (expected != counted) — the process answers a shortfall with the
+  spare-draw machinery; the detector just records it.
+- **Plan sources:** physical = the process contract itself (process.py's
+  clock schedule, cited step by step in the module: receiving 125,
+  quality 130, cut 136, canning 142, packing 160, loading 166, shipped
+  245, close 246). Sim = the clean sim's own schedule, **derived by
+  running the clean engine** (pipelining gives fractional completions —
+  cut 136.2, canning 136.45 — that nobody should hand-author), per the
+  S2 decision. The sim plan is seed-invariant (contract-determined clock;
+  the seed drives scores) — test-pinned.
+- **Why no dock/close drift finding (measured, not assumed):** the dock
+  appointment (230) and the tail (shipped 245, close 246) are fixed
+  contract anchors that ABSORB line slip — every what-if scenario closes
+  on schedule. A drift detector on those anchors would be dead code; the
+  test suite pins the claim (no dwell finding may ever name shipped /
+  cycle_closed / receiving across the whole menu), and the report
+  summarises the close time instead of flagging it.
+- **Measured deviations (seed 42, real runs):** clean physical + clean
+  sim → **0 findings on both lanes** (contract-perfect). physical
+  ts_desync → 1 ts_regression (CAN-003 before parent PIN-003). physical
+  count_shortfall → 1 count_drift (24 vs 23) + 5 dwell (+2.0 min — the
+  shortfall machinery really does push the line; measured, not assumed).
+  sim ts_desync → 1 ts_regression; sim count_shortfall → 1 count_drift
+  + 1 dwell (quality +1.8 — the engine's mirror differs from physical's
+  +2.0; the detector reads what the log shows). sim bottleneck → 5 dwell
+  (quality +15.0, the fault; the rest dragged by the queue); machine_down
+  → 3 dwell (canning/packing/loading — upstream untouched, the detector
+  localises the fault); demand_spike → 5 dwell (the doubled order behind
+  the 24-unit plan — AMS's process-specification question answered with
+  deltas, not adjectives).
+- **No cross-contamination (gate):** same detector code both lanes;
+  physical sidecar cites only EV- ids, sim sidecar only SIM- ids
+  (asserted on real findings, not vacuous empties — the segregation test
+  runs one anomalous run per lane); each report is tied to the exact
+  bytes it scanned (log_sha256); DEV-nnnnnn is a derived id space that
+  can never collide with EV-/SIM-.
+- **pytest 9/9 green** (`tests/test_s3.py`, full suite 22/22, 0.23s) —
+  no mocks, no network. Every finding's evidence ids are asserted to
+  exist in the log it derives from (motion honesty: evidence rows, not
+  verdicts). CLI `m5-deviation` exercised end-to-end (both lanes,
+  sidecars written, sacred log byte-identical after).
+
+Gate status: **S3 VERIFIED — awaiting S4 (predictive).**
