@@ -1,8 +1,16 @@
 .venv/
 __pycache__/
 .pytest_cache/
-# Derived SQL projection — rebuildable by replaying run/events.jsonl (the
-# canonical log). Committed evidence is the log, not the binary database.
+# The replay oracle (m1-format canonical log): regenerable by replaying
+# the committed ingestion stream, and pinned by sha256 in the MISSION
+# verification log (the m5 suite re-checks the digest against a freshly
+# generated log). Deliberately untracked — the evidence of record is
+# run/ingest.jsonl + run/snapshots/ (both tracked) plus the digest, not
+# the oracle file.
+run/events.jsonl
+# Derived SQL projection — rebuildable by replaying the canonical log.
+# The oracle itself is untracked (above); committed evidence is the
+# ingestion stream, not the binary database.
 run/*.db
 # Same philosophy for viewer recordings: rebuildable from the canonical
 # log via the viewer's --save.

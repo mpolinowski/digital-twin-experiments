@@ -252,6 +252,33 @@ def test_torn_does_not_override_a_complete_death_declaration(tmp_path):
     assert src["log_torn"] is True
 
 
+def test_resume_truncates_the_uncommitted_torn_tail(tmp_path):
+    # A reader quarantines a torn tail; a WRITER cannot append after one:
+    # the next record would fuse onto the fragment's line and the reader
+    # would drop both — silent data loss on the recovery path. Resume
+    # truncates the uncommitted tail first (the fragment was never
+    # committed — a writer died mid-flush), then appends cleanly.
+    # GIVEN a log with one committed record and a torn fragment after it:
+    log = tmp_path / "ingest.jsonl"
+    log.write_text(raw_record(1) + "\n" + '{"event_id":"ING-000002","typ',
+                   encoding="utf-8")
+
+    # WHEN a pipeline resumes from that log and ingests:
+    pipe = make_pipe(tmp_path)
+    rec = pipe.ingest(*wire())
+
+    # THEN the fragment is gone, the committed record stands, and the
+    # fresh record joins as a complete, parseable line — not fused debris:
+    events, torn, _ = read_log(tmp_path)
+    assert torn is False
+    assert [e["event_id"] for e in events] == ["ING-000001", "ING-000002"]
+    assert rec is not None
+    assert rec["event_id"] == "ING-000002"  # ids continued from the log
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert all(json.loads(line) for line in lines)  # every line whole
+
+
 # --- gap accounting ------------------------------------------------------------
 def test_transport_blind_gap_closes_on_rebirth(tmp_path):
     mon, _ = monitor_on(tmp_path)

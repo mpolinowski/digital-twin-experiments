@@ -760,3 +760,52 @@ Gate status: **L4 VERIFIED** — proceeding to L5.
 
 Gate status: **L5 VERIFIED** — all legs + exit test proven; milestone-3
 build complete (pending Mike's review + `assets/` recordings).
+
+---
+
+## Review verification pass (2026-12-27)
+
+`REVIEW.md` (Mike's) — every claim verified with tool output, nothing
+self-certified. Confirmed issues fixed; suite re-run green.
+
+- **Verified — suite:** 113 passing at review time (5 files, real files,
+  no mocks). Re-run after fixes: **114 passed** (113 + the new regression
+  test `test_resume_truncates_the_uncommitted_torn_tail`).
+- **Verified — store lineage:** `store.py` byte-identical to
+  milestone-1-app's (diff-verified); durability trio present. Untouched
+  by this pass — the m1 lineage is sacred.
+- **Verified — structural references:** health.py:59–63 declares the five
+  states (online / camera_offline / broker_down / torn / unknown);
+  retention.py:44–57 carries the snapshot-as-optimization framing with
+  the full-replay fallback that "always works."
+- **Verified — oracle:** `uv run m6-versioning replay
+  ../milestone-3-app/run/events.jsonl` → REPLAYABLE, 263 events. Oracle
+  sha256 `2a50445c…d6d40` unchanged (re-checked at pass end).
+- **Fixed (High) — writer fused a torn tail on restart:** the adapter now
+  truncates the uncommitted tail before its first append on resume
+  (`_truncate_uncommitted_tail` — m6's reference implementation, ported
+  byte-identical), so a post-crash restart cannot fuse the next record
+  onto a fragment and silently drop a committed record. Pinned by the new
+  test: seeded torn log → resume → ingest → fragment gone, committed
+  record stands, fresh record joins as a complete parseable line, ids
+  continue from the log. The same backport landed in the milestone-4/5
+  adapters (byte-identical files) with a regression test in each app.
+- **Fixed (Low) — .env credentials:** sanitized to obviously-dev
+  placeholders (the m4/m6 `.env.example` pattern). The prior values were
+  camera/broker admin credentials for 192.168.2.224 — they read as
+  factory defaults, but were backed up to `/tmp/opencode/m3-review/
+  env.backup` before the overwrite. **Rotation is Mike's call** —
+  hardware credentials can't be rotated from here; rotate if they were
+  ever real.
+- **Fixed (Low) — run artifact inside the source tree:** `run/events.jsonl`
+  added to `.gitignore` with the reconciliation written down: the oracle
+  is regenerable and sha-pinned by the verification log (the m5 suite
+  re-checks the digest against a freshly generated log); the tracked
+  evidence remains `run/ingest.jsonl` + `run/snapshots/`. The oracle is
+  deliberately never committed.
+- **Noted:** the review's "113 tests" count is pre-fix; the suite is 114
+  now. Every other claim in the review holds under tool output.
+
+Gate status: **REVIEW VERIFIED (m3)** — 114/114 green; torn-tail writer
+heal + credentials hygiene + gitignore reconciliation shipped; sacred
+digests unchanged (m1 `b828439a…7c1`, m3 oracle `2a50445c…d6d40`).

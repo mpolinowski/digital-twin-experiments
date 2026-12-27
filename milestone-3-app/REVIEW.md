@@ -1,0 +1,31 @@
+Review: milestone-3-app
+Aye, this lane is built right. The ingest pipeline went back to the M1 store lineage — the one that already knew better than to brick itself on a torn tail — and the new machinery (adapter, lifecycle, perception, retention, health, viewer) is honest engineering: it declares its own deaths, keeps snapshots as an optimization with a named fallback, and draws nothing the log does not claim. I ran the suite: 113 tests, all passing, in about a second, on real files with no mocks under the deck plates. Two things need bolting down: the write side of the torn tail (the reader forgives; the writer forgets — and milestone 6's chaos suite later proved exactly how that loses data), and an .env that's carrying real-looking credentials around the project tree like they're nothing.
+What I verified (not just read)
+- Suite: 113 passed (5 files, ~1,940 lines), real files, no network, no mocks. ✅
+- Store lineage: store.py is byte-identical to milestone-1-app's (diff-verified); milestone-2's store diverged, this one didn't. The durability trio from the m2 review is present in this lineage: torn-tail heal + `_reconcile` on open (store.py:89–98), log-first emit, per-prefix-max sidecar ids. ✅
+- Adapter: seq/event-id continuation across restarts, blind-window recording, aware-UTC stamps on every record. ✅
+- Lifecycle trichotomy: the connection side declares `broker_disconnect`, silence declares `silent_camera` — both provable from the log alone, and health.py:59–63 declares the states (online / camera_offline / broker_down / torn / unknown) so no death ever stands over a torn tail. ✅
+- Retention: snapshot-as-checkpoint with sha256-gated recovery and a full-replay fallback that "always works" (retention.py:44–57). ✅
+- Perception: pure folds of (events, t) with an explicit t and no clock reads; the `"none"` class padding is preserved on the log side per contract. ✅
+- Viewer: snapshots and detections logged at their own timestamps — a documented deviation, not a fabrication. ✅
+🐛 Bugs & Edge Cases
+High — The writer fuses a torn tail with the next record on restart; the recovery path loses committed data silently
+The reader side forgives: `iter_jsonl` drops the torn last line, the store heals on open. The writer side doesn't. The adapter appends without ever checking for a trailing newline (zero truncation sites in the file — verified by grep, as in m4 and m5). So: writer dies mid-flush → fragment without newline → restart → next append fuses onto the fragment → the fused line fails to parse → the reader drops BOTH → a committed record is gone from every reader's view. The log looks intact; the data isn't. Milestone 6's chaos suite caught precisely this (`torn_tail` scenario, in its own words: "silent data loss on the recovery path") and fixed it at the write seam with `_truncate_uncommitted_tail` — but m3 through m5 still carry the old behavior.
+Why it matters: this is the recovery path. It only fails after a crash — which is exactly when nobody is watching — and it fails silently, in the one place the architecture promises the opposite.
+Recommendation: before the first append on startup, truncate any unterminated tail (a complete record always ends with `\n`, so an unterminated tail can only be a mid-flush fragment — the m6 implementation is the reference, ~10 lines). Backport if this lineage stays alive; m6 has it.
+🔒 Security
+Low — The .env carries real-looking credentials around the project tree
+`milestone-3-app/.env` holds camera and broker admin credentials for 192.168.2.224. It is gitignored (verified) — but a .gitignore protects git, not tarballs, backups, or "just copy the folder to the new box." If those are the real credentials for real hardware, one leaked archive is all it takes.
+Recommendation: keep the repo-adjacent copy on obviously-dev values (the m4/m6 `.env.example` pattern — dev tokens, labelled "replace before anything faces a real network"); real secrets belong in a secret store or an untracked file outside the project tree. And rotate what's in there if it was ever real.
+🧼 Quality & Style
+- Low — Run artifacts live inside the source tree. `run/events.jsonl` is untracked but not ignored: it will sit in `git status` forever, and eventually someone commits a scratch log. Either gitignore `run/` or write scratch where git can't see it.
+What's genuinely right — and I don't hand this out lightly
+1. The lifecycle trichotomy is declared, not inferred. The connection side announces `broker_disconnect`; silence announces `silent_camera`; the health doc carries `torn` and `unknown` states so a torn tail makes every source honestly unknowable instead of falsely dead. That is the m1/m2 review's discipline, and m3 made it structural.
+2. Retention's framing is the right one: "the snapshot is an optimization, so the fallback is a full replay from the log, which always works." Hash-gated recovery, version mismatches refused with the reason named, and a `RecoveryError` that always cites its fallback. A snapshot that can't vouch for itself is dropped, not guessed at.
+3. Perception purity holds end to end: explicit `t`, no clock reads, every figure recomputable from the cited records. The `"none"` padding decision — the log preserves, the read side interprets — is the kind of contract-thinking this repo should be graded on.
+4. Going back to the m1 store instead of m2's diverged one was the right engineering call, and it means the durability trio (torn-tail heal, reconcile-on-open, log-first emit) was present from day one rather than retrofitted.
+5. Tests that mean it: 113 of them, real files, a second to run. Fast suites get run; slow suites get skipped. Whoever built this understood that.
+The verdict
+The ingest lane is sound: honest lifecycle, provable retention, pure derivation, and a store that took the lessons of the m2 review to heart. The write-side torn tail is the one fault that decides whether this survives a real bad day — the reader already shrugs off a crash; the writer should too, and currently it fuses instead. The .env credentials are a two-minute job that prevents a bad afternoon.
+Fix the truncate-on-restart and the credentials hygiene, and this lane flies.
+🔧 Fix these and I'll sign off
