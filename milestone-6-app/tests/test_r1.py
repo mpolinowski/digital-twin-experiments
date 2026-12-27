@@ -347,3 +347,135 @@ def test_end_to_end_through_the_real_edge(policies, tokens, twin):
         for s in (gw_server, twin_server):
             s.shutdown()
             s.server_close()
+
+# ---------------------------------------------------------------------------
+# record contract + log liveness — the review's two traps, pinned
+# (mirrors milestone-4's test_c4 section; same contract, gateway edge)
+# ---------------------------------------------------------------------------
+def _write_log(tmp_path, records):
+    log = tmp_path / "events.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in records),
+                   encoding="utf-8")
+    return log
+
+
+def test_record_missing_a_field_is_refused_at_load_naming_the_line(tmp_path):
+    # A record that parses as JSON but lacks a field the readers index is
+    # corruption, not a record: served, it turns every read into a 404 'at'
+    # that blames the caller's path. Refuse at load, naming the line.
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read",
+         "at": "2026-12-25T06:00:00", "payload": {}},
+        {"event_id": "EV-2", "type": "telemetry_read", "payload": {}},
+    ])
+    with pytest.raises(server.ApiError) as excinfo:
+        server.TwinAPI(log)
+    assert ":2:" in str(excinfo.value)        # the offending line, named
+    assert "'at'" in str(excinfo.value)       # the offending field, named
+
+
+def test_unparseable_at_is_refused_at_load(tmp_path):
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read", "at": "not-a-time",
+         "payload": {}},
+    ])
+    with pytest.raises(server.ApiError):
+        server.TwinAPI(log)
+
+
+def test_garbage_time_params_are_refused_400_naming_the_offender(twin):
+    status, payload = twin.dispatch(
+        "GET", "/v1/events", {"since": ["last tuesday"]})
+    assert status == 400
+    assert "since" in payload["detail"]
+
+    status, payload = twin.dispatch(
+        "GET", "/v1/kpis", {"as_of": ["yesterday-ish"]})
+    assert status == 400
+    assert "as_of" in payload["detail"]
+
+
+def test_time_filters_compare_instants_not_strings():
+    # "06:00+01:00" IS 05:00 UTC — earlier than 05:30, yet it sorts AFTER
+    # it as text. String comparison lies; instant comparison does not.
+    rec = (1, {"event_id": "EV-1", "type": "telemetry_read",
+               "at": "2026-12-25T06:00:00+01:00", "payload": {}})
+    # as_of 05:30 UTC: the 05:00-UTC record is IN the prefix (string
+    # compare would have dropped it).
+    assert server._prefix([rec], "2026-12-25T05:30:00") == [rec]
+    # as_of 04:30 UTC: the record is NOT yet known.
+    assert server._prefix([rec], "2026-12-25T04:30:00") == []
+
+
+def test_telemetry_since_filters_by_instant(tmp_path):
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read",
+         "at": "2026-12-25T06:00:00+01:00",       # 05:00 UTC
+         "payload": {"ts": "2026-12-25T06:00:00+01:00",
+                     "metric": "temp_c", "value": 3.8}},
+    ])
+    app = server.TwinAPI(log)
+    # since 05:30 UTC: the 05:00-UTC reading is excluded — string
+    # comparison would have (wrongly) kept it.
+    status, payload = app.dispatch(
+        "GET", "/v1/telemetry", {"since": ["2026-12-25T05:30:00"]})
+    assert status == 200
+    assert payload["telemetry"] == []
+    # since 04:30 UTC: it is in.
+    status, payload = app.dispatch(
+        "GET", "/v1/telemetry", {"since": ["2026-12-25T04:30:00"]})
+    assert len(payload["telemetry"]) == 1
+
+
+def test_log_append_is_visible_without_a_restart(tmp_path):
+    # The edge used to serve a snapshot frozen at startup: health lied
+    # about what the twin knew, and an append was invisible until
+    # restart. The log is alive — re-read on change.
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read",
+         "at": "2026-12-25T06:00:00", "payload": {}},
+    ])
+    app = server.TwinAPI(log)
+    status, payload = app.dispatch("GET", "/v1/health")
+    assert payload["events"] == 1
+
+    with log.open("a") as fh:
+        fh.write(json.dumps({"event_id": "EV-2", "type": "telemetry_read",
+                             "at": "2026-12-25T06:01:00",
+                             "payload": {}}) + "\n")
+    status, payload = app.dispatch("GET", "/v1/health")
+    assert status == 200
+    assert payload["events"] == 2
+
+
+def test_a_rotten_append_keeps_the_last_good_snapshot(tmp_path, capsys):
+    # Dirt is data, not a takedown: a log that grew into corruption does
+    # not kill the surface — the last validated snapshot keeps serving,
+    # and the refusal is announced on stderr, once per change.
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read",
+         "at": "2026-12-25T06:00:00", "payload": {}},
+    ])
+    app = server.TwinAPI(log)
+    with log.open("a") as fh:
+        fh.write(json.dumps({"event_id": "EV-2", "type": "telemetry_read",
+                             "at": "yesterday-ish", "payload": {}}) + "\n")
+
+    status, payload = app.dispatch("GET", "/v1/health")
+    assert status == 200
+    assert payload["events"] == 1        # the last good snapshot, on duty
+    assert "refused" in capsys.readouterr().err
+
+
+def test_bearer_resolves_constant_time(tokens):
+    # The review's ask: network-comparable secrets resolve via
+    # hmac.compare_digest, not a dict short-circuit that leaks how much
+    # of a guessed token was right. Same answers, no prefix oracle.
+    # (tokens maps token -> subject: "tok-ops" belongs to "ops".)
+    assert gateway._bearer(tokens, "Bearer tok-ops") == "ops"
+    # Garbage, near-miss, wrong scheme, malformed header: all None.
+    assert gateway._bearer(tokens, "Bearer garbage") is None
+    assert gateway._bearer(tokens, "Bearer tok-opz") is None   # one byte off
+    assert gateway._bearer(tokens, "Basic tok-ops") is None
+    assert gateway._bearer(tokens, "tok-ops") is None          # no scheme
+    assert gateway._bearer(tokens, None) is None

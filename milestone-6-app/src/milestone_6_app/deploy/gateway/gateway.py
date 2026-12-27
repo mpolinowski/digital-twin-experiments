@@ -38,6 +38,7 @@ Run it:  python gateway.py --upstream http://twin:8799 \
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
 import sys
@@ -232,13 +233,24 @@ def decide(method: str, auth_header: str | None, path: str,
 
 
 def _bearer(tokens: dict[str, str], header: str | None) -> str | None:
-    """Bearer token -> subject, or None. Pure: no state, no sockets."""
+    """Bearer token -> subject, or None. Pure: no state, no sockets.
+
+    The token comparison is constant-time (hmac.compare_digest): a dict
+    lookup short-circuits on the first differing byte, which leaks how
+    much of a guessed token was right — a prefix oracle for anyone
+    patient enough to hammer the edge. Tokens are unique by construction
+    (the parser refuses duplicates), so at most one can ever match.
+    """
     if not header:
         return None
     parts = header.split()
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return None
-    return tokens.get(parts[1])
+    supplied = parts[1].encode("utf-8")
+    for token, subject in tokens.items():
+        if hmac.compare_digest(supplied, token.encode("utf-8")):
+            return subject
+    return None
 
 
 # ---------------------------------------------------------------------------

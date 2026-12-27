@@ -338,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
         if result["findings_created"]:
             return 1
         return 0
-    except (AlarmError, StateError, kpi.KpiError,
+    except (AlarmError, StateError, kpi.KpiError, ValueError,
             hierarchy.HierarchyError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

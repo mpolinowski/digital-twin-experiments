@@ -258,7 +258,8 @@ self-certified without tool output)*
   json-file logs; `cap_drop: ALL` + `no-new-privileges` + read-only rootfs
   (tmpfs /tmp) on twin/gateway/consumer; broker keeps m4's Debian-package
   build (Docker Hub unreachable — C5 deviation carried, logged in
-  broker.Dockerfile). The gateway is the ONLY published port (8799); the
+  broker.Dockerfile). The gateway is the ONLY published port (8799,
+  loopback-bound 127.0.0.1 — dev stack, no LAN exposure); the
   twin publishes nothing and serves the m1 canonical log mounted read-only.
   Canonical log digest **before == after** the whole run:
   `b828439ab34914bfc5c2c1581ac3bad9baba5533da75f829ea931233f8dfa7c1`
@@ -570,3 +571,75 @@ self-certified without tool output)*
 Gate status: **MILESTONE 6 COMPLETE** — R1–R5 all verified, exit test
 re-run and passed at the final gate. The app is boring and
 recoverable, on evidence.
+
+---
+
+## Review verification + fixes — `REVIEW.md` (unattended hardening pass)
+
+Every claim re-checked with tool output before any code moved; every
+confirmed defect fixed with a regression test. Transcripts in
+`/tmp/opencode/m6-review/`.
+
+### Claims verified (evidence, not vibes)
+
+| Claim | Verdict | How verified |
+| --- | --- | --- |
+| Suite 76 passed, real files, no mocks | ✅ | `uv run pytest tests/` at review time: 76 passed |
+| Chaos suite green (seed 7) | ✅ re-run | `m6-chaos --seed 7`: all four scenarios PASS, 27 `[ok]` checks, exit 0 (post-fix re-run, transcript saved) |
+| Recovery drill PASS | ✅ re-run | `m6-recovery drill` on fresh dirs: all phases ok, exit 0; reuse of a drilled dir is REFUSED (fail-closed, as designed) |
+| 404 trap on m6's own reader | ✅ reproduced pre-fix (review's probe), fixed + re-probed | post-fix: load refused, `events.jsonl:2: … 'at' must be a non-empty string` (transcript saved) |
+| Load-once staleness | ✅ | `__init__` read `iter_jsonl` once; docstring admitted it; append invisible without restart |
+| `"18883:1883"` binds all interfaces + anonymous broker | ✅ | compose text confirmed; mosquitto.conf `allow_anonymous true` |
+| `tokens.get(parts[1])` in gateway | ✅ | gateway.py:241 confirmed |
+| Adapter truncate helper "6 sites" | ⚠️ **discrepancy** | actual count is **2** (def at adapter.py:344 + 1 call at :326). The fix EXISTS and chaos-proves it — only the review's site count was off |
+| M3 log replays REPLAYABLE, 263 migrated | ✅ | verified during this pass's verification phase (oracle log untouched: sha re-checked) |
+
+### Fixes shipped (one regression test each; suite 76 → 84)
+
+- **record contract at load** (`_read_log`): non-empty-string
+  `event_id`/`type`/`at`, `at` parses ISO-8601, refusal names the
+  offending **line and field**; missing `payload` tolerated (handlers
+  default it); empty-log refusal preserved byte-for-byte. The review's
+  "better" option (quarantine in `iter_jsonl`) was NOT taken: that's
+  sacred m1 lineage, shared by every lane — the edge refuses loudly at
+  its own seam instead. — `test_r1.py` (2 tests).
+- **KeyError → 500 second lock** (`dispatch`): clause placed BEFORE
+  `except LookupError` (KeyError subclasses it — order load-bearing):
+  rot that slips past load answers 500 "record broke the contract",
+  never a 404 blaming the caller's path. — covered by the contract tests.
+- **time params are instants**: `_parse_time_arg` refuses garbage with
+  a 400 naming the offender; `_prefix`/`read_events`/`read_telemetry`
+  compare parsed instants (naive→UTC normalized); unparseable telemetry
+  `ts` quarantined under a `since` filter, never guessed at. Same
+  design deviation as m4: internal parse, no dispatch-edge `*_ts` keys.
+  — `test_r1.py` (3 tests).
+- **the log is alive** (`_stat_log`/`_refresh_if_log_changed`): re-read
+  on mtime/size change, first line of `dispatch()`; a rotten append
+  keeps the **last good snapshot** on duty with the refusal on stderr
+  (once per change). The chaos suite's blind spot the review named —
+  the twin that never restarts — now rebuilds its own window. —
+  `test_r1.py` (2 tests).
+- **constant-time gateway token resolve** (`_bearer`):
+  `hmac.compare_digest` walk; `parse_tokens` refuses duplicates, so at
+  most one token can ever match — same answers, no prefix oracle. —
+  `test_r1.py` (1 test: valid, near-miss, wrong scheme, no scheme, None).
+- **kpi/alarms stamped with the same discipline** (m4 mirror): `_ts`
+  normalizes naive→UTC, `wip_at` compares instants, both CLIs refuse
+  unparseable log stamps loudly instead of tracebacking.
+- **compose: the hardened stack stops having a hole**: broker + gateway
+  binds `127.0.0.1:`; mosquitto.conf documents that the anonymous
+  listener stands or falls with the loopback bind; mount coupling
+  documented at `volumes:`; MISSION's port wording synced.
+
+### Gates re-run post-fix (transcripts in `/tmp/opencode/m6-review/`)
+
+- `uv run pytest tests/` — **84 passed**.
+- `m6-chaos --seed 7` — **ALL SCENARIOS PASSED**, exit 0.
+- `m6-recovery drill` (fresh dirs) — all phases ok, exit 0.
+- Review's own probe re-run post-fix — load refusal names line+field;
+  garbage params 400; append visible without restart.
+- Sacred artifacts: m1 log untouched by every fix (read-only serving);
+  shas re-checked at the final gate below.
+
+Gate status: **REVIEW FIXES VERIFIED — suite 84/84, chaos + drill green
+post-fix.**

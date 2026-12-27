@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -81,11 +83,42 @@ def with_evidence(records: list, log_path: str, payload: dict) -> dict:
 # shared read surface — pure readers over (records, tree); BOTH servers
 # import these. One derivation, two surfaces, no drift.
 # ---------------------------------------------------------------------------
+def _ts(value: str) -> datetime:
+    """Parse an ISO-8601 stamp; naive stamps normalize to UTC.
+
+    The canonical log's stamps are naive ISO; a caller-supplied as_of/since
+    may carry a timezone. Comparing or subtracting the two raw is a
+    TypeError at best and a string-comparison lie at worst ("…T06:00:00+01:00"
+    sorts AFTER "…T05:30:00" as strings, but is EARLIER as an instant).
+    Normalize first, then compare like for like.
+    """
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=timezone.utc)
+    return stamp
+
+
+def _parse_time_arg(raw: str | None, name: str) -> datetime | None:
+    """Query-param timestamp -> datetime, or None when absent.
+
+    Garbage is refused loudly, naming the offender: a silently ignored
+    as_of would answer a question that was never asked. Callers get an
+    ApiError, which the edge maps to a 400.
+    """
+    if raw is None:
+        return None
+    try:
+        return _ts(raw)
+    except (TypeError, ValueError):
+        raise ApiError(f"{name} must be an ISO-8601 timestamp — got {raw!r}")
+
+
 def _prefix(records: list, as_of: str | None) -> list:
     """The log as known at as_of (original line numbers preserved)."""
     if as_of is None:
         return records
-    return [(line, rec) for line, rec in records if rec["at"] <= as_of]
+    cutoff = _parse_time_arg(as_of, "as_of")
+    return [(line, rec) for line, rec in records if _ts(rec["at"]) <= cutoff]
 
 
 def read_health(records: list, log_path: str) -> dict:
@@ -226,10 +259,10 @@ def read_state(records: list, tree: dict, args: dict) -> dict:
 
 def read_events(records: list, args: dict) -> dict:
     etype = args.get("type")
-    since = args.get("since")
+    since = _parse_time_arg(args.get("since"), "since")
     rows = [{"line": line, **rec} for line, rec in records
             if (etype is None or rec.get("type") == etype)
-            and (since is None or rec["at"] >= since)]
+            and (since is None or _ts(rec["at"]) >= since)]
     limit = _limit(args)
     rows, truncated = _cap(rows, limit)
     return {"events": rows, "truncated": truncated, "limit": limit}
@@ -269,7 +302,7 @@ def read_findings(findings_path: Path, args: dict) -> dict:
 def read_telemetry(records: list, args: dict) -> dict:
     zone = args.get("zone")
     metric = args.get("metric")
-    since = args.get("since")
+    since = _parse_time_arg(args.get("since"), "since")
     rows = []
     for line, rec in records:
         if rec.get("type") != "telemetry_read":
@@ -280,8 +313,16 @@ def read_telemetry(records: list, args: dict) -> dict:
         if metric and payload.get("metric") != metric:
             continue
         ts = payload.get("ts") or rec["at"]
-        if since and ts < since:
-            continue
+        if since is not None:
+            try:
+                ts_stamp = _ts(ts)
+            except (TypeError, ValueError):
+                # A reading we cannot place in time is quarantined under
+                # a filter, never guessed at — the row stays in the log,
+                # the answer stays honest.
+                continue
+            if ts_stamp < since:
+                continue
         rows.append({"line": line, "ts": ts, "metric": payload.get("metric"),
                      "value": payload.get("value"),
                      "zone": payload.get("zone")})
@@ -313,23 +354,91 @@ WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 class TwinAPI:
     """The twin's brain: pure dispatch, no sockets.
 
-    Built once at startup from the canonical log (read-only). dispatch()
-    is a pure function of (method, path, query) — tests drive it
-    directly, no network required. Authorization is NOT here: the
-    gateway (deploy/gateway/) decided before this process was ever
-    asked; a request arriving here has already been vouched for.
+    Loaded at startup from the canonical log (read-only) — and re-read
+    whenever the log file changes, so an append to the log is visible
+    without a restart. dispatch() is a function of (method, path,
+    query) over the current snapshot — tests drive it directly, no
+    network required. Authorization is NOT here: the gateway
+    (deploy/gateway/) decided before this process was ever asked; a
+    request arriving here has already been vouched for.
     """
 
     def __init__(self, events_path: str | Path,
                  findings_path: str | Path | None = None):
         self.events_path = str(events_path)
-        self.records = list(iter_jsonl(events_path))
-        if not self.records:
-            raise ApiError(f"no events at {events_path} — the surface refuses "
-                           "to serve an empty log")
+        self._log_stamp = self._stat_log()
+        self.records = self._read_log()
         self.tree = hierarchy.load_hierarchy()
         self.findings_path = Path(findings_path) if findings_path else \
             Path("run") / "findings.jsonl"
+
+    # -- the log is alive: contract validation + staleness ----------------
+    def _stat_log(self) -> tuple[int, int] | None:
+        """(mtime_ns, size) fingerprint of the log file, or None."""
+        try:
+            st = os.stat(self.events_path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _read_log(self) -> list:
+        """Load the canonical log and enforce the record contract.
+
+        Every record must carry non-empty string event_id, type and at,
+        and at must parse as ISO-8601. A record that parses as JSON but
+        breaks the contract is corruption, not a record: serve it and
+        every downstream read becomes a 404 'at' that blames the
+        caller's path for the log's rot. Refuse at load, naming the
+        offending line — the same discipline as the empty-log refusal.
+        (payload is optional: handlers default it to {}.)
+        """
+        path = Path(self.events_path)
+        if not path.exists():
+            raise ApiError(f"no log at {self.events_path} — the surface "
+                           "refuses to serve a log it cannot read")
+        records = []
+        for line, rec in iter_jsonl(path):
+            if not isinstance(rec, dict):
+                raise ApiError(f"{self.events_path}:{line}: record is not "
+                               "a JSON object")
+            for field in ("event_id", "type", "at"):
+                value = rec.get(field)
+                if not isinstance(value, str) or not value:
+                    raise ApiError(f"{self.events_path}:{line}: record "
+                                   f"breaks the contract — {field!r} must "
+                                   "be a non-empty string")
+            try:
+                datetime.fromisoformat(rec["at"])
+            except ValueError:
+                raise ApiError(f"{self.events_path}:{line}: 'at' is not a "
+                               f"parseable ISO-8601 timestamp: "
+                               f"{rec['at']!r}")
+            records.append((line, rec))
+        if not records:
+            raise ApiError(f"no events at {self.events_path} — the surface "
+                           "refuses to serve an empty log")
+        return records
+
+    def _refresh_if_log_changed(self) -> None:
+        """Re-read the log when the file changed since the last read.
+
+        A snapshot frozen at startup lies the moment the log grows:
+        health reports yesterday's event count and new records are
+        invisible until restart. Dirt is data, not a takedown — if the
+        re-read fails validation, the last good snapshot stays on duty
+        and the refusal goes to stderr, once per change.
+        """
+        stamp = self._stat_log()
+        if stamp == self._log_stamp:
+            return
+        try:
+            records = self._read_log()
+        except ApiError as exc:
+            print(f"m6-api: log changed but re-read refused — serving the "
+                  f"last good snapshot: {exc}", file=sys.stderr)
+        else:
+            self.records = records
+        self._log_stamp = stamp  # stamp either way: retry on the NEXT change
 
     # -- one route family is dynamic: /v1/entities/<id> -------------------
     def _entity_detail_path(self, path: str) -> str | None:
@@ -342,6 +451,7 @@ class TwinAPI:
                  query: dict | None = None) -> tuple[int, dict]:
         """(status, payload) for one request. A pure reader — the gateway
         already decided who may ask; this only answers honestly."""
+        self._refresh_if_log_changed()
         query = query or {}
         args = {k: v[0] for k, v in query.items()}
 
@@ -402,6 +512,16 @@ class TwinAPI:
             else:  # telemetry
                 payload = with_evidence(self.records, self.events_path,
                                         read_telemetry(self.records, args))
+        except KeyError as exc:
+            # KeyError SUBCLASSES LookupError, so this clause is load-
+            # bearing: a record missing a field the readers index is
+            # corruption, not a missing resource. Refuse loudly with a 500
+            # — never a 404 that blames the caller's path for the log's
+            # rot. (Load-time contract validation should make this
+            # unreachable; it is the second lock on the same door.)
+            return 500, {"error": "refused",
+                         "detail": f"record broke the contract at read "
+                                   f"time — missing key {exc.args[0]!r}"}
         except LookupError as exc:
             return 404, {"error": "not found", "detail": str(exc)}
         except ApiError as exc:

@@ -15,7 +15,9 @@
 #     nothing in this stack needs to write outside its volumes.
 #   - the GATEWAY is the only public surface (Ditto pattern): twin runs
 #     behind it with zero auth logic and publishes no port; authn/RBAC
-#     terminate at the edge, stateless, policy-as-data.
+#     terminate at the edge, stateless, policy-as-data. The gateway's
+#     published port is loopback-bound (127.0.0.1) — dev stack, no LAN
+#     exposure; off-machine access is a deliberate TLS+creds seam.
 #   - depends_on conditions are the real ones: gateway needs twin
 #     healthy, consumer needs gateway healthy. Twin declares NO broker
 #     dependency — it serves the mounted canonical log and never
@@ -44,7 +46,10 @@ services:
     volumes:
       - ./mosquitto.conf:/mosquitto.conf:ro
     ports:
-      - "18883:1883"    # host 1883 belongs to the real mosquitto; dev wire on 18883
+      # Loopback-only bind: the anonymous broker is acceptable HERE and
+      # only here — nothing off this machine can reach the port. A
+      # non-loopback bind with allow_anonymous would be a wide-open wire.
+      - "127.0.0.1:18883:1883"    # host 1883 belongs to the real mosquitto; dev wire on 18883
     healthcheck:
       # mosquitto_pub has no timeout flag in 2.0.x; compose's own
       # healthcheck timeout (5s) covers a wedged broker.
@@ -81,6 +86,10 @@ services:
     volumes:
       # The canonical log: committed, read-only. The twin serves it;
       # it never writes what it serves.
+      # MOUNT COUPLING: this path is 4 levels up from compose.yaml
+      # (src/milestone_6_app/deploy/) into milestone-1-app. Moving the
+      # repo layout or this file breaks the stack — the mount, not the
+      # image, is the contract.
       - ../../../../milestone-1-app/run/events.jsonl:/data/events.jsonl:ro
       # Derived state (findings sidecar) — the only writable corner.
       - twin-state:/data/state
@@ -125,7 +134,10 @@ services:
       - --port
       - "8799"
     ports:
-      - "8799:8799"    # the stack's ONLY public surface
+      # Loopback-only bind: this is a DEV stack, and the one published
+      # port should not answer to the LAN. Off-machine exposure is a
+      # deliberate seam (TLS, real creds), never a docker-compose default.
+      - "127.0.0.1:8799:8799"    # the stack's ONLY published port, loopback-only
     depends_on:
       twin:
         condition: service_healthy
