@@ -126,11 +126,11 @@ milestone-5-app/
 
 ### S4 — Rules-first predictive maintenance (4.4)
 
-- [ ] `predictive.py`: **dwell anomaly, ts-regression, count drift** as the seed
+- [x] `predictive.py`: **dwell anomaly, ts-regression, count drift** as the seed
       rules (anomaly.py patterns); rule → recommendation sidecar (ADVISORY only,
       human approves — m1 `advise.py` stance).
-- [ ] Rules fire on planted failure history (seeded), named with evidence.
-- [ ] **ML documented as a later seam, not built** — only after failure history
+- [x] Rules fire on planted failure history (seeded), named with evidence.
+- [x] **ML documented as a later seam, not built** — only after failure history
       exists, which we don't have yet (ROADMAP 4.4).
 - Gate: test output (seed rules fire on planted history) + recommendation sidecar
   dump
@@ -378,4 +378,50 @@ self-certified without tool output)*
   verdicts). CLI `m5-deviation` exercised end-to-end (both lanes,
   sidecars written, sacred log byte-identical after).
 
-Gate status: **S3 VERIFIED — awaiting S4 (predictive).**
+### S4 — Rules-first predictive maintenance (2026-12-27)
+
+- **`predictive.py`:** the seed rules are the anomaly trio's patterns —
+  one recommendation template per finding kind (dwell_deviation,
+  ts_regression, count_drift), filled with the finding's own numbers so
+  a human reads deltas, not verdicts. Findings come from the S3
+  detectors (`deviation.analyze` — single source of truth, no re-
+  implementation, no file coupling). Every recommendation:
+  `status: "ADVISORY"` (m1 `advise.py` stance, governance [09] §6.2.2
+  — recommend / explain / human approves), named by the rule that
+  fired, citing the event ids it derives from. Sidecars mirror S3:
+  `run/recommendations.jsonl` + `recommendations-report.json`,
+  `sim-run/` likewise; derived id space `ADV-nnnnnn` (can never collide
+  with EV-/SIM-/DEV-). CLI asserts the canonical log's sha256 before ==
+  after its own run.
+- **Planted failure history (gate):** the rules are judged against real
+  seeded runs, not synthetic rows — injection scenarios through the
+  physical process engine (count_shortfall, ts_desync) and the DES
+  engine, what-if runs through the menu. Test-gated: all three rules
+  fire somewhere in the planted history (no dead templates); every
+  recommendation's evidence ids exist in the log it derives from; the
+  recommendation text carries the finding's numbers (+15.0 min, 135 →
+  150 for the bottleneck's quality station). A clean contract run on
+  either lane produces **zero** recommendations — a clean run is a
+  fixture, not a failure history.
+- **ML seam (documented, not built):** ROADMAP 4.4 — ML only after
+  failure history exists, which we don't have yet; one clean contract
+  plus injected scenarios is a test fixture, and a ranker trained on
+  fixtures is how PoCs get laughed at. The seam is `recommend()`'s
+  boundary: an ML ranker consumes the same findings and emits the same
+  ADVISORY recommendations; nothing downstream changes. Proven
+  structurally, not just prose: an AST whitelist on `predictive.py`'s
+  imports (stdlib + the S3 detectors, nothing else) — no ML library, no
+  store, no adapter, no network, so there is no write-back path from
+  this layer even by accident.
+- **Sidecar dump (gate evidence):** bottleneck history through
+  `m5-predictive --lane sim` → 5 recommendations
+  (`dwell_deviation=5`), all ADVISORY, e.g.
+  `ADV-000001 … inspect the quality station before the next batch —
+  dwell ran +15.0 min past plan (135 -> 150 min) … | evidence:
+  ['SIM-000238']` (dump kept in `/tmp/opencode/m5-s4-evidence/`,
+  transcripts never committed). Clean lanes on the CLI → `none` /
+  `0 recommendation(s)` — the quiet is the contract working.
+- **pytest 5/5 green** (`tests/test_s4.py`, full suite 27/27, 0.44s) —
+  no mocks, no network.
+
+Gate status: **S4 VERIFIED — awaiting exit test (viewer).**
