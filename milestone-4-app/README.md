@@ -223,22 +223,6 @@ the recorded verification (including Docker transcripts) lives in
 | `run/kpi.jsonl` | 1 record | The KPI fold (OEE / cycle time / WIP age / gate pass rates) |
 | `run/events.jsonl` | the canonical shift | Same log every milestone produces; the ported suite pins it |
 
-## Screenshots — shot list (to capture)
-
-Files land in `assets/`, committed as-is; never regenerated or renamed by
-the agent. Each caption cites the gate the shot proves.
-
-- [ ] `m4-01-stack-healthy.png` — `docker compose ps`: every service healthy,
-      broker → twin → consumer health-gated (C5).
-- [ ] `m4-02-consumer-report.png` — `docker compose logs consumer`: the shift
-      report rendered **via `/v1/` only** — no internals touched (exit test).
-- [ ] `m4-03-denial.png` — denied caller: the 403 quoting `policies.json`,
-      beside the twin's access log line (C4, policy-as-data at the edge).
-- [ ] `m4-04-kpi-table.png` — `m4-kpi` output: OEE / cycle time / WIP age /
-      gate pass rates, each citing the events it folds (C3).
-- [ ] `m4-05-mcp-session.png` — an agent session reading the twin through
-      `m4-mcp`: ten tools, all reads, no write path to reach (C4).
-
 ## Conventions
 
 - Canonical log append-only; sidecars (findings, KPI) are the only derived writes.
