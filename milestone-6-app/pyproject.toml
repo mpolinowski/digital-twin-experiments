@@ -47,6 +47,9 @@ m6-chaos = "milestone_6_app.chaos.runner:main"
 # 6's exit test), blob retention. m3's retention design, enforced on
 # the ingest side — new files only, the canonical log never shrinks.
 m6-recovery = "milestone_6_app.recovery:main"
+# Schema versioning (R5): every event carries its schema tag; old logs
+# replay under the new schema; unknown versions are named, never guessed.
+m6-versioning = "milestone_6_app.versioning:main"
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]

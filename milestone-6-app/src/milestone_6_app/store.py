@@ -14,6 +14,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import versioning
+
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
@@ -309,6 +311,7 @@ class Store:
             "type": event_type,
             "at": at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "payload": payload,
+            "schema": versioning.CANONICAL_TAG,
         }
         with self.events_path.open("a") as fh:
             fh.write(json.dumps(record, sort_keys=True) + "\n")

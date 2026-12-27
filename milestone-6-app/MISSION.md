@@ -149,10 +149,10 @@ milestone-6-app/
 
 ### R5 — Schema + model versioning (5.6)
 
-- [ ] `versioning.py`: **event-schema version tag** on every event; migration
+- [x] `versioning.py`: **event-schema version tag** on every event; migration
       tests; **old logs replay under new schema** (freeze badge generalized — m1's
       `validateLayout` freeze badge is the seed).
-- [ ] Gate: test output (old committed logs replay under new schema version;
+- [x] Gate: test output (old committed logs replay under new schema version;
       migration tests green)
 
 ## Exit test (whole app)
@@ -474,4 +474,59 @@ self-certified without tool output)*
   snapshot certifies committed data; fix the log first, and the R3 WAL
   truncation owns the tail).
 
-Gate status: **R4 VERIFIED** — R5 (schema versioning) open.
+### R5 — verified 2026-12-27 (`versioning.py`, committed with this entry)
+
+- **Built:** `src/milestone_6_app/versioning.py` — the generalized freeze
+  badge. Every event carries its schema tag: the write seams stamp
+  (`ingest/2` on the adapter's wire + lifecycle records, `canonical/2`
+  on the store's events — additive metadata, no payload/projector/
+  reader changes, suite stayed green through the stamping). Legacy
+  records (untagged — m1's committed log, every pre-R5 line) classify
+  as `/1` and migrate **in memory** by gaining the tag: provably
+  additive (`strip_tag(migrate(r)) == r`, input never mutated,
+  idempotent). The source log is never rewritten — replay reads, it
+  does not write.
+- **Unknown versions are named, never guessed:** a record tagged
+  `canonical/99` (or a canonical tag on an `ING-` id — the id counter
+  owns the dialect) makes the replay STALE-SCHEMA and names the line.
+  Registry violations make it INVALID; only clean replays say
+  REPLAYABLE, and the report cites BOTH version keys — the schema tag
+  (the record's) and `REGISTRY_VERSION` (the model's).
+- **The gate demo:** m1's committed canonical log replays under the
+  current schema — **263/263 events, all `canonical/1` → migrated,
+  zero registry violations, REPLAYABLE** — with the log's sha256
+  pinned identical before and after (`b828439a…7c1`). All 17 m1 event
+  types are already declared in registry 3.1.0, so migration is
+  tag-only; no payload moved. Torn-tail discipline: replay excludes
+  crash debris exactly as every other reader does.
+- **Tests (`tests/test_r5.py`, 13 tests):** write seams stamp every
+  new record (real files, real sqlite); classify/migrate semantics
+  (additive, content-preserving, idempotent, wrong-dialect refused);
+  replay verdicts (REPLAYABLE / STALE-SCHEMA / INVALID), unplaced
+  records needing an explicit dialect, tagged logs replay as
+  already-current, torn tail excluded; **the sacred m1 log replays
+  read-only with sha pinned**; CLI exit codes (0 green, 1 stale/refused)
+  + vocabulary dump. Suite: **76/76** (`uv run pytest tests/`,
+  R1 17 + R2 14 + R3 14 + R4 18 + R5 13).
+- **Mutation probe** (`/tmp/opencode/m6-r5/probe.txt`): sabotaging the
+  vocabulary check ALONE crashes loudly (migrate refuses the unknown
+  tag on its own — defense in depth); sabotaging both layers = a
+  replay that guesses → the stale-detection test CAUGHT
+  (`assert report["verdict"] == "STALE-SCHEMA"`). Control passes
+  before and after. The badge bites.
+- **Gate evidence** (`/tmp/opencode/m6-r5/gate-transcript.txt`): suite
+  transcript, m1 replay with sha before/after, write-seam stamping +
+  self-replay, stale fixture (exit 1), probe, vocabulary.
+- **Sacred artifacts:** m1 canonical log sha256 `b828439a…7c1` pinned
+  identical in the test AND the transcript — replay never writes.
+- **Deviations / decisions (logged):** dialect auto-detection keys off
+  the event-id counter (EV-/ING-) — a structural fact of this codebase,
+  not a heuristic; a record it cannot place is refused unless a dialect
+  is passed explicitly. The R4 snapshot's registry-version gate stays
+  as-is: versioning is now the seam that could relax it (migrate
+  snapshot derivations across majors), deliberately left un-relaxed —
+  no consumer needs it yet, and relaxing a gate without a use case is
+  how gates die.
+
+Gate status: **R5 VERIFIED** — milestone 6 complete; exit test re-run
+below.

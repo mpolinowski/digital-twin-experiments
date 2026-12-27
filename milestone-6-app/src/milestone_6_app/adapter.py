@@ -51,7 +51,7 @@ from typing import Callable
 
 import paho.mqtt.client as mqtt
 
-from . import registry
+from . import registry, versioning
 from .store import iter_jsonl
 
 MAPPING_PATH = Path(__file__).with_name("mapping.json")
@@ -392,7 +392,8 @@ class IngestPipeline:
             self.stats["snapshots"] += 1
 
         record = {"event_id": event_id, "type": rule["event"],
-                  "at": self._clock(), "payload": payload}
+                  "at": self._clock(), "payload": payload,
+                  "schema": versioning.INGEST_TAG}
         with self.log_path.open("a") as fh:
             fh.write(json.dumps(record, sort_keys=True) + "\n")
         self.stats["ingested"] += 1
@@ -418,7 +419,8 @@ class IngestPipeline:
         payload = {"source_entity_id": self.source_entity_id,
                    **payload_extra}
         record = {"event_id": event_id, "type": event_type,
-                  "at": self._clock(), "payload": payload}
+                  "at": self._clock(), "payload": payload,
+                  "schema": versioning.INGEST_TAG}
         with self.log_path.open("a") as fh:
             fh.write(json.dumps(record, sort_keys=True) + "\n")
         self.stats["lifecycle"] += 1

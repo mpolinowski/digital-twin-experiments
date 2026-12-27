@@ -23,7 +23,7 @@ PHASE_TOOLS = {
     "R2 observability":           "m6-observability alert --run-dir run",
     "R3 chaos suite":             "m6-chaos --run-dir run/chaos --seed 7",
     "R4 recovery drills":         "m6-recovery drill --run-dir ... --backup-dir ...",
-    "R5 schema versioning":       "versioning.py (per phase)",
+    "R5 schema versioning":       "m6-versioning replay <log> | vocabulary",
     "health doc (m3 L3 port)":    "m6-health --run-dir run",
     "the twin's ear (m3 L2 port)": "m6-adapter --broker ... (R3 chaos target)",
     "derived state (ported)":     "m6-hierarchy / m6-state / m6-kpi / m6-alarms",

@@ -51,9 +51,16 @@ never rewrites it.
                                     # new files only) and retention
                                     # (blob expiry recorded, log never
                                     # pruned; dry by default, --apply)
+    uv run m6-versioning replay ../milestone-1-app/run/events.jsonl
+                                    # schema + model versioning: every
+                                    # event carries its schema tag; old
+                                    # logs replay under the new schema
+                                    # (read-only, never rewritten);
+                                    # unknown versions are named, never
+                                    # guessed. Also: vocabulary
 
-Later phases add their own scripts (versioning) — one per phase, per
-the entity map in MISSION.md.
+All five phases done — this is the whole app: orchestration + gateway
+auth, observability, chaos, recovery drills, schema versioning.
 
 ## Naming guard
 
