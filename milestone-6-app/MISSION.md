@@ -163,15 +163,25 @@ milestone-6-app/
 
 ## Success criteria (whole app)
 
-- [ ] One-command hardened stack; auth terminates at the gateway (R1).
+- [x] One-command hardened stack; auth terminates at the gateway (R1).
+      *(compose up = the one command; authn-before-method proven live,
+      access log per request — R1 gate, `7a440c2`)*
 - [x] Observability: logs/metrics/traces + health-doc alerting (R2).
 - [x] Chaos suite: four scenarios, each with documented expected behavior asserted;
       latency measured (R3).
-- [ ] Backup/recovery/retention drills rehearsed on a real snapshot (R4).
-- [ ] Schema versioning: old logs replay under new schemas (R5).
-- [ ] pytest green at every phase; read-only invariant never broken.
+- [x] Backup/recovery/retention drills rehearsed on a real snapshot (R4).
+      *(re-run at the final gate: exit test PASS, all six phases cited)*
+- [x] Schema versioning: old logs replay under new schemas (R5).
+      *(m1's committed log 263/263 REPLAYABLE, read-only, sha pinned)*
+- [x] pytest green at every phase; read-only invariant never broken.
+      *(17→31→45→63→76, never red; sacred shas pinned at every gate)*
 - [ ] Evidence committed: canonical logs, chaos transcripts, recovery drill
-      recording, Mike's recordings → `assets/`.
+      recording, Mike's recordings → `assets/`. *(canonical log is
+      committed upstream and sha-pinned at every gate; drill/chaos logs
+      are regenerable by design — `.gitignore` keeps them out and this
+      verification log carries their sha256 digests; gate transcripts
+      live in `/tmp/opencode/m6-*/` per this repo's sidecar discipline —
+      `assets/` is Mike's, recordings are his to cut)*
 
 ## Media (for the series)
 
@@ -528,5 +538,35 @@ self-certified without tool output)*
   no consumer needs it yet, and relaxing a gate without a use case is
   how gates die.
 
-Gate status: **R5 VERIFIED** — milestone 6 complete; exit test re-run
-below.
+### Whole-app exit test — re-run and PASSED 2026-12-27 (final wrap)
+
+- **The exit test (ROADMAP 5.x / milestone definition): restore from
+  snapshot after simulated disk loss → replay clean → health doc shows
+  recovery.** Re-run fresh at `e5cb21c` (R5 stamping in effect), all
+  six phases ok, exit 0: feed (6 records) → snapshot (`SNAP-ING-
+  000007-e006adab.json`, 7 committed lines) → disk loss (real unlink,
+  backup survives) → restore (manifest sha + line count validated) →
+  replay through the real resume path (seqs 1..8, unique ids, no reset)
+  → health doc: online, 0 open gaps, no torn/corrupt lines.
+- **Determinism re-checked post-R5:** two drills → byte-identical
+  restored logs, sha256 `df23b375…f3e3b2`. This sha DIFFERS from the
+  R4-era `5d08ff9e…36c91` — expected and honest: records now carry the
+  `schema` tag, so the bytes legitimately changed once; within a run
+  the drill is still deterministic (proven again here).
+- **Chaos suite re-run post-R5** (seed 7, fresh dir): ALL SCENARIOS
+  PASSED, exit 0; own latency n=10 again measured (median 0.009 ms —
+  consistent with R3's 0.009, no extrapolation anywhere).
+- **R5 gate re-confirmed in the same transcript:** m1's committed log
+  replays 263/263 REPLAYABLE, read-only, sha pinned identical before/
+  after.
+- **Suite: 76/76** (`uv run pytest tests/`).
+- **Sacred artifacts re-checked at the final gate:** m1 canonical log
+  `b828439a…7c1` unchanged; m3 oracle log `2a50445c…d6d40` unchanged.
+  Neither was touched by any milestone-6 operation, at any phase.
+- **Evidence:** `/tmp/opencode/m6-final/gate-transcript.txt` (suite,
+  full drill transcript with every phase's citations, determinism diff,
+  chaos re-run, m1 replay with shas, sacred artifacts).
+
+Gate status: **MILESTONE 6 COMPLETE** — R1–R5 all verified, exit test
+re-run and passed at the final gate. The app is boring and
+recoverable, on evidence.
