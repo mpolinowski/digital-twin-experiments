@@ -123,13 +123,13 @@ milestone-4-app/
 
 ### C3 — Alarms + KPI service (3.3)
 
-- [ ] `kpi.py`: **OEE** (availability × performance × quality), **cycle time**,
+- [x] `kpi.py`: **OEE** (availability × performance × quality), **cycle time**,
       **WIP age**, **gate pass rates** — derived, read-only, sidecar beside the
       log (findings-sidecar pattern). Pure function of (events, t) — scrub-safe,
       asserted like m2's panels.
-- [ ] `alarms.py`: severity → prepared sentence (watchdog `sentences.py` pattern)
+- [x] `alarms.py`: severity → prepared sentence (watchdog `sentences.py` pattern)
       → findings sidecar; ADVISORY only, human approves (m1 `advise.py` stance).
-- [ ] KPI values asserted against the real committed log (not synthetic).
+- [x] KPI values asserted against the real committed log (not synthetic).
 - Gate: test output (KPI values vs real log) + sidecar dump
 
 ### C4 — Versioned API + policy-as-data RBAC (3.4)
@@ -277,7 +277,7 @@ self-certified without tool output)*
   grounding is ROADMAP stage 3 + MISSION + `references/` as quoted in
   MISSION. Hierarchy work follows the IEC 62264-2 bridge as specified.
 
-Gate status: **C2 VERIFIED** — awaiting C3.
+Gate status: **C3 VERIFIED** — awaiting C4.
 
 ### C2 — Machine state machines (2026-12-27)
 
@@ -329,3 +329,72 @@ Gate status: **C2 VERIFIED** — awaiting C3.
   promoted public (one derivation, two consumers — hierarchy resolve and
   state fold cannot drift apart); `EntityRow.order_id` for job lineage.
   C1 suite re-run green after the change.
+
+### C3 — Alarms + KPI service (2026-12-27)
+
+- **pytest 45/45 green** (C1 12 + C2 17 + C3 16, 0.13s): no mocks, no
+  network; every KPI figure asserted against the REAL committed log
+  against hand-derived oracles (timestamps cited from the log itself),
+  never against the code under test.
+- **`kpi.py` — pure folds of (events, t), no clock reads.** Declared
+  definitions, each citing the floor's own records:
+  - **Cycle time**: per step = first material event → the floor's own
+    `count_checked` (receiving 53, quality 0, cut 1, canning 1, packing
+    13, loading 1, shipped 15 min — boundary window opens at
+    `order_shipped`); order level: production 158 min (07:12→09:50),
+    order cycle 174 min (07:12→10:06).
+  - **WIP age**: declared per-kind completion rules (box_in at quality
+    count, pineapple at cut count, can at packing count, box_out at
+    `order_shipped`, fallback cycle_closed); rejected/disposed = scrap,
+    excluded. Hand-derived checkpoints over the log: 2 @08:05 → 24
+    @08:10 → 25 @08:28 (box_outs are created SEQUENTIALLY 08:27/08:30/
+    08:33/08:36 — the log's own record) → **peak 28 @08:36** → 4 @08:40
+    → 0 @09:50. Synthetic scrap test exercises the exclusion rule.
+  - **Gate pass rates**: 80/80 overall; per step quality 24/24, cut
+    24/24, canning 24/24, packing 4/4, loading 4/4 — all 1.0.
+  - **OEE** = availability × performance × quality = **1.0 × 1.0 × 1.0
+    = 1.0** on the clean shift. Availability from the C2 fold (no second
+    state derivation — no drift): 158-min window, 0 downtime.
+    Performance = counted/expected over every `count_checked` (108/108)
+    — the log declares NO takt time, so the honest substitute is the
+    floor's own batch declaration, declared in the docstring; a future
+    log with a declared takt replaces this term. Quality = 80/80.
+    Per-center availability: 1.0 everywhere the fold has a window;
+    WC-QUAL is **null + "zero-width window at log granularity"** — the
+    twin reports null, it never rounds a zero into a one. Downtime
+    mechanics tested on a synthetic fault (08:20 down, 09:30 ship):
+    downtime 70/150 min, availability 0.5333, and the failed gate is
+    counted honestly — OEE 0.0, no laundering.
+  - Scope guard: a second order id or an empty log is a loud `KpiError`.
+- **KPI sidecar** (`run/kpi.jsonl`, gitignored — transcript is the
+  evidence): append-only, `KPI-001`-style max-per-prefix ids (kpi.py
+  carries its own numbering — store.py is byte-pinned and its
+  `next_sidecar_id` knows `finding_id` keys only). Test hashes the
+  canonical log before/after: **the log is never modified** by a
+  derived-state write.
+- **`alarms.py` — severity → prepared sentence → findings sidecar.**
+  Five checks, every one a pure fold: gate_failed (high),
+  count_mismatch (high), wip_age_exceeded (medium, declared 120-min
+  limit), machine_down (down_remedial high / down_pre_planned low),
+  fold_rejection (high — the log and the twin disagree). Sentence
+  templates follow the m1 `sentences.py` pattern: kind → (severity,
+  template, first-action) table, deterministic composition, every
+  sentence ends with its evidence refs.
+- **ADVISORY only, human approves** (m1 `advise.py` stance): findings
+  carry `status: "advisory"` + a prepared first action; the twin never
+  applies anything, never rewrites a sidecar record, and the canonical
+  log is not the twin's to write. Dedup by (kind, subject): the
+  gate-failure cascade (1 flipped gate → gate_failed + machine_down +
+  48 fold rejections) tells ONE story in 3 findings, and a second pass
+  reports nothing new.
+- **Real log scans clean**: 0 violations, exit 0 — the clean shift's
+  honest record. CLI exit discipline: kpi 0 clean / 1 refused; alarms
+  0 clean / 1 findings-reported (advisory, loud) / 2 refused.
+- **Sidecar dumps** (gate evidence): `m4-kpi compute --out run/kpi.jsonl`
+  → KPI-001 with OEE 1.0/1.0/1.0/1.0; `m4-alarms scan` over a synthetic
+  single-gate-failure log → FND-AL-001..003, each with severity,
+  embedded evidence refs, first action, advisory status.
+- **Additive C2 surface change**: `statemachine.flow_kinds` promoted
+  public (kpi derives WIP eligibility off the same declaration — one
+  derivation, two consumers, the `step_center_map` precedent). C1+C2
+  suites re-run green.

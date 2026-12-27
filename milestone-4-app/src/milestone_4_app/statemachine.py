@@ -286,7 +286,12 @@ def fold(events: Iterable[MachineEvent], machines: list[str]) -> FoldResult:
 FLOW_ATTACH = "step"
 
 
-def _flow_kinds(tree: dict) -> set[str]:
+def flow_kinds(tree: dict) -> set[str]:
+    """Kinds that attach to steps — the material flow of the plant.
+
+    Public API: kpi.py derives WIP eligibility off the same declaration —
+    one derivation, two consumers, no drift between them.
+    """
     return {kind for kind, placement in (tree.get("placements") or {}).items()
             if placement.get("attach") == FLOW_ATTACH}
 
@@ -316,7 +321,7 @@ def derive_machine_events(records: Iterable[tuple[int, dict]],
     """
     center_map = hierarchy.step_center_map(tree)
     boundary = set(tree.get("boundary_steps") or {})
-    flow_kinds = _flow_kinds(tree)
+    flows = flow_kinds(tree)
     index = hierarchy.EntityIndex()
     events: list[MachineEvent] = []
 
@@ -339,7 +344,7 @@ def derive_machine_events(records: Iterable[tuple[int, dict]],
             if kind not in registry.KINDS:
                 raise StateError(
                     f"line {line} ({event_id}): unknown kind {kind!r}")
-            if kind not in flow_kinds:
+            if kind not in flows:
                 continue                  # not a flow entity (e.g. camera)
             step = payload.get("step")
             center = _center_for_step(tree, step, line, event_id)
@@ -476,5 +481,6 @@ __all__ = [
     "STATES", "INITIAL_STATE", "TRANSITIONS", "EVENTS", "GUARDS",
     "StateError", "MachineEvent", "MachineState", "MachineRun", "Rejection",
     "FoldResult", "fold", "derive_machine_events", "fold_log", "machines_in",
+    "flow_kinds",
     "vocab", "main",
 ]
