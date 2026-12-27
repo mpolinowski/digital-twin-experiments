@@ -134,11 +134,11 @@ milestone-4-app/
 
 ### C4 — Versioned API + policy-as-data RBAC (3.4)
 
-- [ ] `api/`: HTTP (stdlib `http.server`) + MCP (stdio JSON-RPC, ported from m1's
+- [x] `api/`: HTTP (stdlib `http.server`) + MCP (stdio JSON-RPC, ported from m1's
       10-tool discipline) surface, **versioned `/v1/`**. Authn: token at the edge.
-- [ ] **RBAC as policy-as-data** (`policies.json` — Ditto per-subject allow/deny):
+- [x] **RBAC as policy-as-data** (`policies.json` — Ditto per-subject allow/deny):
       enforced at the edge, not in handlers.
-- [ ] **MCP surface read-only by design:** no write path exists. Tests: MCP client
+- [x] **MCP surface read-only by design:** no write path exists. Tests: MCP client
       cannot reach a write path (there isn't one); unauthorized caller denied by
       **policy** (policy test, not handler test); result caps + evidence refs
       (m1 MCP discipline: SELECT-only by construction, result-capped, every result
@@ -277,8 +277,6 @@ self-certified without tool output)*
   grounding is ROADMAP stage 3 + MISSION + `references/` as quoted in
   MISSION. Hierarchy work follows the IEC 62264-2 bridge as specified.
 
-Gate status: **C3 VERIFIED** — awaiting C4.
-
 ### C2 — Machine state machines (2026-12-27)
 
 - **pytest 29/29 green** (C1 12 + C2 17, 0.09s): no mocks, no network.
@@ -398,3 +396,81 @@ Gate status: **C3 VERIFIED** — awaiting C4.
   public (kpi derives WIP eligibility off the same declaration — one
   derivation, two consumers, the `step_center_map` precedent). C1+C2
   suites re-run green.
+
+### C4 — Versioned API + policy-as-data RBAC (2026-12-27)
+
+- **pytest 71/71 green** (C1 12 + C2 17 + C3 16 + C4 26, 0.17s): no
+  mocks, no network, no sockets in tests — `dispatch()` and
+  `handle_message()` are pure functions the tests drive directly. The
+  live-server wiring is the gate's curl transcript, not pytest.
+- **`api/server.py` — the edge's brain, shared by both surfaces.** Pure
+  readers over (records, tree): health, hierarchy, entities, entity,
+  lineage, machines (C2 fold), events, kpis (C3 fold), alarms (scan),
+  findings (sidecar read), telemetry. HTTP routes mirror the ten MCP
+  tools one-to-one; **one derivation, two surfaces, no drift** — the MCP
+  handlers ARE the HTTP readers, imported, not reimplemented.
+- **Authn at the edge, or nothing**: `Authorization: Bearer` → subject
+  via the token map (`M4_API_TOKENS` / `--tokens`); no tokens
+  configured = the server refuses to start; no unauthenticated route —
+  not even health (curl proof: missing token AND bad token both 401,
+  before routing).
+- **RBAC as policy-as-data, enforced at the edge**: `policies.json`
+  (default deny; ops full-read, analytics broad-allow minus findings,
+  contractor narrow allow events/health/telemetry, auditor broad-allow
+  minus kpis). `authorize(policies, subject, action)` is the whole
+  decision — segment-wise prefix match, deny wins, unknown subject
+  default-deny — and it runs in `dispatch()`/`handle_message()` BEFORE
+  any handler. The policy matrix test asserts authorize() for 4 subjects
+  × 10 actions with **no handler involved**; the sentinel test proves a
+  denied caller's handler never executes (monkeypatched handler would
+  explode — it doesn't). Denials cite the policy in their detail
+  ("deny wins" / "grants nothing" / "default deny") — fixable in data,
+  not code.
+- **Read-only proven three independent ways** (the gate's headline):
+  1. *schema* — all ten tools are `get_*`; write-shaped names
+     (`report_finding`, `emit_event`, `delete_events`, …) land on
+     "unknown tool — this surface is read-only by design".
+  2. *code* — no handler contains a write; the alarms route scans and
+     returns violations, the findings route reads the sidecar, and the
+     test asserts the surface wrote NOTHING (findings file absent
+     after a scan).
+  3. *policy* — no subject holds any `write*` grant (test greps the
+     file); non-GET is 405 at the edge, and the dynamic
+     `/v1/entities/<id>` route enforces the same policy (contractor
+     denied, not a bypass).
+- **Versioning**: `/v2/kpis`, unversioned `/kpis`, `/v1x/...` → 404
+  ("the twin's surface is /v1/... only"); live-server proof included.
+- **m1 MCP discipline ported intact**: DEFAULT_LIMIT 200 / MAX_LIMIT
+  1000 (limit=2 → truncated true; limit=99999 → clamped to 1000;
+  limit=0 → 400), evidence refs on every fold result (263 events, log
+  path, as_of), the -32700/-32600/-32601/-32603 wire net (garbage input
+  test: bad JSON, non-object JSON, unknown method, notification — four
+  in, four lines out or silence, loop alive), result payloads JSON.
+- **KPI honesty preserved at the surface**: `/v1/kpis` answers OEE 1.0,
+  gates 80/80, production 158 min off the REAL committed log (C3
+  oracles asserted through HTTP); `as_of` takes the fold prefix (WIP 25
+  @08:28, WC-CUT busy @08:16 — C2/C3 oracles through the same routes);
+  a broken log is 500 "refused", never a half-folded number.
+- **Two relationships kept apart** (caught during smoke, fixed): lineage
+  parent = `entity_created.parent_id` (box_in → pin → can, depth 3,
+  box_outs are roots of the packing relation); container =
+  `entity_packed` (`packed_into`). Conflating them would put BOXOUT-1
+  in CAN-001's ancestry — which the log never claims. The surface reads
+  what the log says.
+- **MCP handshake ungated, data gated** (m1 precedent): initialize +
+  tools/list answer for any session (what the server IS); every
+  `tools/call` is policy-checked (anonymous subject denied all ten);
+  CLI refuses a subjectless session instead of serving a denied stub.
+- **Gate evidence**: `/tmp/opencode/m4-c4/curl-transcript.txt` — 11
+  checks against the LIVE server on 127.0.0.1:8799: 401 (no token),
+  401 (bad token), 200 health, 200 kpis (OEE 1.0, gates 80/80,
+  evidence 263), 403 contractor→kpis (narrow allow, policy cited), 200
+  contractor→events (its allow), 405 POST, 404 unversioned, 403
+  analytics→findings (deny wins) + 200 analytics→kpis, MCP contractor
+  (initialize ok, get_kpis denied, report_finding unknown tool), MCP
+  ops (OEE 1.0, tools/list = 10 reads).
+- **Note**: the C3 gate-status line had landed mid-file (between C1 and
+  C2) in `bd519c8`; removed here and kept at the file's end, where the
+  status belongs.
+
+Gate status: **C4 VERIFIED** — awaiting C5.

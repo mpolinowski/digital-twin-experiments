@@ -1,0 +1,395 @@
+"""C4 — the twin's surface: HTTP /v1/ + stdio MCP, policy-as-data at the edge.
+
+Two disciplines the gate cares about, tested here:
+
+1. **Policy denials are POLICY tests, not handler tests.** The matrix
+   asserts authorize() — the pure data check — against the committed
+   policies.json. No handler is involved, because the edge's whole point
+   is that handlers contain no authorization logic.
+2. **Read-only is structural.** No write tool exists (schema), no write
+   handler exists (code), no write grant exists (policy), non-GET is
+   refused at the edge (405), and a denial is proven to happen BEFORE
+   the handler runs (sentinel patch).
+
+No network anywhere: dispatch() and handle_message() are pure functions,
+serve() takes injected stdio streams. The live-server wiring (sockets,
+the 401 path) is proven by the gate's curl transcript, not here.
+"""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from milestone_4_app.api import mcp_server, server as edge
+
+APP_DIR = Path(__file__).resolve().parents[1]
+M1_LOG = APP_DIR.parent / "milestone-1-app" / "run" / "events.jsonl"
+POLICIES = edge.load_policies()
+
+# The full action vocabulary — every action either surface can name.
+ACTIONS = [
+    "read:health", "read:hierarchy", "read:entity", "read:lineage",
+    "read:state", "read:events", "read:kpis", "read:alarms",
+    "read:findings", "read:telemetry",
+]
+
+
+@pytest.fixture(scope="module")
+def app():
+    return edge.TwinAPI(M1_LOG, POLICIES,
+                        findings_path=APP_DIR / "run" / "findings.jsonl")
+
+
+# ---------------------------------------------------------------------------
+# policy matrix — the edge's decisions, as data (GIVEN policies.json)
+# ---------------------------------------------------------------------------
+def test_policy_matrix_every_subject_every_action():
+    # ops: full read surface.
+    for action in ACTIONS:
+        allowed, why = edge.authorize(POLICIES, "ops", action)
+        assert allowed, why
+
+    # contractor: raw log + liveness only — everything else falls through
+    # to default-deny.
+    contractor_allowed = {
+        "read:events", "read:health", "read:telemetry"}
+    for action in ACTIONS:
+        allowed, _ = edge.authorize(POLICIES, "contractor", action)
+        assert allowed == (action in contractor_allowed), action
+
+    # analytics: deny wins over its broad allow.
+    for action in ACTIONS:
+        allowed, _ = edge.authorize(POLICIES, "analytics", action)
+        assert allowed == (action != "read:findings"), action
+
+    # auditor: deny wins over its broad allow.
+    for action in ACTIONS:
+        allowed, _ = edge.authorize(POLICIES, "auditor", action)
+        assert allowed == (action != "read:kpis"), action
+
+
+def test_unknown_subject_is_default_deny():
+    for action in ACTIONS:
+        allowed, why = edge.authorize(POLICIES, "intruder", action)
+        assert not allowed
+        assert "default deny" in why
+
+
+def test_no_write_grant_exists_anywhere():
+    # Read-only is not just ungranted — it is ungrantedABLE: no subject
+    # holds any pattern that could match a write action, and the file
+    # says so in its own note.
+    for name, subj in POLICIES["subjects"].items():
+        for grant in subj.get("allow", []) + subj.get("deny", []):
+            assert not grant.startswith("write"), f"{name} grants {grant}"
+    assert "write_note" in POLICIES
+
+
+def test_prefix_matching_is_segment_wise():
+    # 'read' matches 'read:kpis'; 'read:k' must NOT match it.
+    policies = {"default": "deny",
+                "subjects": {"x": {"allow": ["read"], "deny": []}}}
+    assert edge.authorize(policies, "x", "read:kpis")[0]
+    policies["subjects"]["x"]["allow"] = ["read:k"]
+    assert not edge.authorize(policies, "x", "read:kpis")[0]
+
+
+def test_malformed_policy_file_is_a_loud_refusal(tmp_path):
+    bad = tmp_path / "policies.json"
+    bad.write_text(json.dumps({"default": "allow", "subjects": {}}))
+    with pytest.raises(edge.PolicyError, match="default"):
+        edge.load_policies(bad)
+    bad.write_text(json.dumps({"default": "deny", "subjects": {"a": {
+        "allow": "read"}}}))
+    with pytest.raises(edge.PolicyError, match="allow"):
+        edge.load_policies(bad)
+    with pytest.raises(edge.PolicyError):
+        edge.load_policies(tmp_path / "missing.json")
+
+
+# ---------------------------------------------------------------------------
+# authn — tokens are edge configuration
+# ---------------------------------------------------------------------------
+def test_authenticate_bearer_only():
+    tokens = edge.parse_tokens("ops:tok-ops,con:tok-con")
+    assert edge.authenticate(tokens, "Bearer tok-ops") == "ops"
+    assert edge.authenticate(tokens, "bearer tok-ops") == "ops"
+    assert edge.authenticate(tokens, "Bearer nope") is None
+    assert edge.authenticate(tokens, "tok-ops") is None        # no scheme
+    assert edge.authenticate(tokens, "Basic tok-ops") is None
+    assert edge.authenticate(tokens, None) is None
+
+
+def test_token_parsing_is_loud():
+    with pytest.raises(edge.PolicyError):
+        edge.parse_tokens("ops")                       # no separator
+    with pytest.raises(edge.PolicyError):
+        edge.parse_tokens("ops:,con:tok-con")           # empty token
+    with pytest.raises(edge.PolicyError):
+        edge.parse_tokens("ops:tok,con:tok")            # duplicate tokens
+    with pytest.raises(edge.PolicyError):
+        edge.parse_tokens("")                          # nothing configured
+
+
+# ---------------------------------------------------------------------------
+# HTTP edge — versioning, read-only, policy denials (pure dispatch)
+# ---------------------------------------------------------------------------
+def test_only_versioned_paths_exist(app):
+    for path in ("/kpis", "/", "/v2/kpis", "/v1x/kpis", "/events"):
+        status, payload = app.dispatch("GET", path, "ops")
+        assert status == 404, path
+        assert "/v1/" in payload["detail"]
+
+
+def test_write_methods_are_refused_at_the_edge(app):
+    for method in edge.WRITE_METHODS:
+        status, payload = app.dispatch(method, "/v1/events", "ops")
+        assert status == 405, method
+        assert "read-only by design" in payload["detail"]
+
+
+def test_policy_denials_are_403_with_the_policy_cited(app):
+    # Narrow allow: contractor asks for KPIs it was never granted.
+    status, payload = app.dispatch("GET", "/v1/kpis", "contractor")
+    assert status == 403
+    assert "policies.json" in payload["detail"]
+    assert payload["action"] == "read:kpis"
+
+    # Deny wins: analytics is broadly allowed, findings are denied.
+    status, payload = app.dispatch("GET", "/v1/findings", "analytics")
+    assert status == 403
+    assert "deny wins" in payload["detail"]
+
+    # Unknown subject: default-deny.
+    status, payload = app.dispatch("GET", "/v1/health", "intruder")
+    assert status == 403
+    assert "default deny" in payload["detail"]
+
+
+def test_dynamic_entity_route_enforces_the_same_policy(app):
+    status, _ = app.dispatch("GET", "/v1/entities/CAN-001", "contractor")
+    assert status == 403          # the dynamic route is not a policy bypass
+    status, payload = app.dispatch("GET", "/v1/entities/CAN-001", "ops")
+    assert status == 200
+    assert payload["entity"]["entity_id"] == "CAN-001"
+
+
+def test_kpis_route_answers_the_same_oracle_as_c3(app):
+    status, payload = app.dispatch("GET", "/v1/kpis", "ops")
+    assert status == 200
+    assert payload["oee"]["oee"] == 1.0
+    assert payload["gates"]["overall"] == {"passed": 80, "total": 80,
+                                           "rate": 1.0}
+    assert payload["cycle"]["order"]["production_minutes"] == 158.0
+
+
+def test_as_of_takes_the_fold_prefix(app):
+    status, payload = app.dispatch(
+        "GET", "/v1/kpis", "ops", {"as_of": ["2026-12-25T08:28:00"]})
+    assert status == 200
+    # C3's hand-derived checkpoint: 25 units in the flow at 08:28.
+    assert payload["wip"]["count"] == 25
+    status, payload = app.dispatch(
+        "GET", "/v1/machines", "ops", {"as_of": ["2026-12-25T08:28:00"]})
+    assert status == 200
+    assert payload["as_of"] == "2026-12-25T08:28:00"
+
+
+def test_machines_route_is_the_c2_fold(app):
+    status, payload = app.dispatch("GET", "/v1/machines", "ops")
+    assert status == 200
+    centers = payload["machines"]
+    assert set(centers) == {"WC-RECV", "WC-QUAL", "WC-CUT", "WC-CANN",
+                            "WC-PACK", "WC-LOAD"}
+    # Clean shift: cycle_closed swept everything back to idle.
+    assert all(m["state"] == "idle" for m in centers.values())
+    # Mid-shift: WC-CUT was busy at 08:16.
+    status, payload = app.dispatch(
+        "GET", "/v1/machines", "ops",
+        {"as_of": ["2026-12-25T08:16:00"], "machine": ["WC-CUT"]})
+    assert status == 200
+    assert list(payload["machines"]) == ["WC-CUT"]
+    # Unknown machine: 404, not a silent empty.
+    status, _ = app.dispatch("GET", "/v1/machines", "ops",
+                             {"machine": ["WC-NOPE"]})
+    assert status == 404
+
+
+def test_lineage_reads_the_log_two_relationships_apart(app):
+    status, payload = app.dispatch("GET", "/v1/entities/CAN-001", "ops")
+    assert status == 200
+    assert payload["parent"] == "PIN-001"        # lineage
+    assert payload["packed_into"] == "BOXOUT-1"  # container — not parent
+    status, payload = app.dispatch("GET", "/v1/lineage", "ops")
+    assert status == 200
+    assert payload["roots"] == ["BOXIN-01", "BOXIN-02",
+                                "BOXOUT-1", "BOXOUT-2", "BOXOUT-3",
+                                "BOXOUT-4"]
+    def depth(t):
+        return 1 + max((depth(c) for c in t["children"]), default=0)
+    assert depth(payload["trees"][0]) == 3       # box_in -> pin -> can
+    status, _ = app.dispatch("GET", "/v1/entities/PIN-999", "ops")
+    assert status == 404
+
+
+def test_result_caps_and_evidence(app):
+    status, payload = app.dispatch(
+        "GET", "/v1/events", "ops", {"limit": ["2"]})
+    assert status == 200
+    assert len(payload["events"]) == 2
+    assert payload["truncated"] is True
+
+    status, payload = app.dispatch("GET", "/v1/events", "ops",
+                                   {"limit": ["99999"]})
+    assert payload["limit"] == edge.MAX_LIMIT    # clamped, not honored
+
+    status, payload = app.dispatch("GET", "/v1/events", "ops",
+                                   {"limit": ["0"]})
+    assert status == 400
+
+    # Every 200 carries its evidence refs — the m1 discipline.
+    for path in ("/v1/health", "/v1/kpis", "/v1/machines", "/v1/alarms",
+                 "/v1/hierarchy", "/v1/telemetry"):
+        status, payload = app.dispatch("GET", path, "ops")
+        assert status == 200, path
+        assert payload["evidence"]["events"] == 263, path
+        assert payload["evidence"]["log"].endswith("events.jsonl")
+
+
+def test_route_filters(app):
+    status, payload = app.dispatch("GET", "/v1/events", "ops",
+                                   {"type": ["count_checked"]})
+    assert status == 200
+    assert len(payload["events"]) == 7
+    assert all(r["type"] == "count_checked" for r in payload["events"])
+
+    status, payload = app.dispatch("GET", "/v1/telemetry", "ops",
+                                   {"zone": ["cold_store"]})
+    assert status == 200
+    assert [r["value"] for r in payload["telemetry"]] == [3.8, 4.1, 3.9]
+
+
+def test_alarms_route_never_writes(tmp_path):
+    findings = tmp_path / "findings.jsonl"
+    scoped = edge.TwinAPI(M1_LOG, POLICIES, findings_path=findings)
+    status, payload = scoped.dispatch("GET", "/v1/alarms", "ops")
+    assert status == 200
+    assert payload["violations"] == []          # clean shift
+    assert not findings.exists()                 # the surface writes nothing
+
+
+def test_empty_log_refuses_to_serve(tmp_path):
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("")
+    with pytest.raises(edge.ApiError, match="empty log"):
+        edge.TwinAPI(empty, POLICIES)
+
+
+# ---------------------------------------------------------------------------
+# MCP edge — read-only by construction, policy checked BEFORE handlers
+# ---------------------------------------------------------------------------
+def _call(name, arguments=None, subject="ops", app=None):
+    app = app or edge.TwinAPI(M1_LOG, POLICIES)
+    return mcp_server.handle_message(app, POLICIES, subject, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments or {}}})
+
+
+def test_tool_surface_is_ten_reads():
+    names = [s["name"] for s in mcp_server.TOOL_SCHEMAS]
+    assert len(names) == 10
+    assert all(n.startswith("get_") for n in names)
+    assert set(names) == set(mcp_server.TOOL_ACTIONS) == \
+        set(mcp_server.HANDLERS)
+    # Every action in the table is a read — there is no write vocabulary.
+    assert all(a.startswith("read:") for a in
+               mcp_server.TOOL_ACTIONS.values())
+
+
+def test_no_write_path_exists(app):
+    # Write-shaped names — m1's tools included — land on "unknown tool".
+    for name in ("report_finding", "resolve_escalation", "emit_event",
+                 "write_kpis", "delete_events"):
+        resp = _call(name, app=app)
+        assert resp["result"]["isError"] is True
+        assert "unknown tool" in resp["result"]["content"][0]["text"]
+        assert "read-only by design" in resp["result"]["content"][0]["text"]
+
+
+def test_policy_denial_happens_before_the_handler(app, monkeypatch):
+    # The sentinel: if the handler runs at all, the test explodes.
+    def sentinel(*args, **kwargs):
+        raise AssertionError("handler ran despite a policy denial")
+
+    with monkeypatch.context() as mp:
+        mp.setitem(mcp_server.HANDLERS, "get_kpis", sentinel)
+        resp = _call("get_kpis", subject="contractor", app=app)
+        assert resp["result"]["isError"] is True
+        assert "policies.json" in resp["result"]["content"][0]["text"]
+    # Sentinel gone with the context: ops (allowed) gets the real handler.
+    resp = _call("get_kpis", subject="ops", app=app)
+    assert resp["result"]["isError"] is False
+
+
+def test_handshake_is_ungated_but_data_is_not(app):
+    for method in ("initialize", "tools/list"):
+        resp = mcp_server.handle_message(app, POLICIES, "intruder",
+                                         {"jsonrpc": "2.0", "id": 1,
+                                          "method": method})
+        assert "result" in resp          # what the server IS, not data
+    # The same anonymous subject is denied every data call.
+    for tool in mcp_server.TOOL_ACTIONS:
+        resp = _call(tool, subject="intruder", app=app)
+        assert resp["result"]["isError"] is True
+
+
+def test_mcp_results_carry_the_same_numbers_as_http(app):
+    resp = _call("get_kpis", app=app)
+    body = json.loads(resp["result"]["content"][0]["text"])
+    assert body["oee"]["oee"] == 1.0
+    assert body["evidence"]["events"] == 263
+
+    resp = _call("get_state", {"machine": "WC-CUT"}, app=app)
+    body = json.loads(resp["result"]["content"][0]["text"])
+    assert list(body["machines"]) == ["WC-CUT"]
+
+    resp = _call("get_events", {"limit": 1}, app=app)
+    body = json.loads(resp["result"]["content"][0]["text"])
+    assert body["truncated"] is True
+
+
+def test_stdio_wire_survives_garbage(app):
+    # The m1 discipline: one bad request must not take the wire down.
+    lines = [
+        "not json at all",
+        "[1,2,3]",                                        # valid JSON, not object
+        json.dumps({"jsonrpc": "2.0", "id": 7,
+                    "method": "nonexistent/method"}),
+        json.dumps({"jsonrpc": "2.0",
+                    "method": "notifications/initialized"}),
+        json.dumps({"jsonrpc": "2.0", "id": 8, "method": "initialize"}),
+    ]
+    out = io.StringIO()
+    mcp_server.serve(app, POLICIES, "ops",
+                     stdin=io.StringIO("\n".join(lines) + "\n"), stdout=out)
+    responses = [json.loads(line) for line in out.getvalue().splitlines()]
+    # The notification produced NO response (JSON-RPC discipline) — four
+    # requests in, four lines out, the loop never died.
+    codes = [r.get("error", {}).get("code") for r in responses]
+    assert codes == [-32700, -32600, -32601, None]
+    assert responses[-1]["result"]["protocolVersion"] == \
+        mcp_server.PROTOCOL_VERSION
+
+
+def test_mcp_cli_refuses_a_subjectless_session(tmp_path, monkeypatch):
+    # A subjectless session is anonymous; anonymous is default-deny;
+    # the CLI refuses to start one instead of serving a denied stub.
+    monkeypatch.delenv("M4_SUBJECT", raising=False)
+    rc = mcp_server.main(["serve", "--events", str(M1_LOG)])
+    assert rc == 1
+    rc = mcp_server.main(["serve", "--events", str(tmp_path / "nope.jsonl"),
+                          "--subject", "ops"])
+    assert rc == 1

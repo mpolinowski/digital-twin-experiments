@@ -1,0 +1,636 @@
+"""HTTP surface (3.4): stdlib http.server, versioned /v1/ routes.
+
+Three disciplines, one file:
+
+1. **Authn at the edge.** Tokens (``subject:token`` pairs, from the
+   ``--tokens`` flag or ``M4_API_TOKENS``) map to subjects; a missing or
+   bad token is a 401 before any handler runs. No token configuration =
+   the server refuses to start. There is no unauthenticated route —
+   not even health.
+
+2. **RBAC as policy-as-data.** ``policies.json`` holds per-subject
+   allow/deny lists (Ditto pattern: deny wins, unmatched falls through
+   to default-deny). The edge checks the policy for every request; the
+   handlers below are pure readers and contain zero authorization
+   logic — a policy test can deny a caller without touching a handler.
+
+3. **Read-only by construction.** Only GET exists. POST/PUT/PATCH/DELETE
+   get 405 at the edge. Unversioned paths get 404 — the only surface is
+   ``/v1/``. The readers are pure folds of (events, t): same log in,
+   same answer out, no drift, no writes anywhere (the canonical log is
+   read-only; sidecars are the writers' business, not the surface's).
+
+The readers below are shared with the MCP server (api/mcp_server.py) —
+one derivation, two surfaces, no drift between them.
+
+Run it:  m4-api serve --events <log> --tokens "ops:tok,..." [--port 8799]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .. import alarms, hierarchy, kpi, statemachine
+from ..statemachine import StateError
+from ..store import iter_jsonl
+
+POLICIES_PATH = Path(__file__).with_name("policies.json")
+API_VERSION = "v1"
+
+# Result caps — the m1 MCP discipline (SELECT-only by construction,
+# result-capped): list readers never return unbounded results.
+DEFAULT_LIMIT = 200
+MAX_LIMIT = 1000
+
+
+class PolicyError(ValueError):
+    """policies.json is malformed — the edge refuses to serve."""
+
+
+class ApiError(ValueError):
+    """A request cannot be answered honestly (bad filter, unknown id)."""
+
+
+# ---------------------------------------------------------------------------
+# the policy engine — pure data checks, no handlers involved
+# ---------------------------------------------------------------------------
+def load_policies(path: str | Path | None = None) -> dict:
+    """Parse and validate policies.json. Malformed policy = loud refusal."""
+    path = Path(path or POLICIES_PATH)
+    try:
+        policies = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PolicyError(f"cannot read policies {path}: {exc}") from exc
+    if policies.get("default") != "deny":
+        raise PolicyError("policies.json default must be 'deny' "
+                          "(default-deny is the pattern; an allow-by-default "
+                          "file is not a policy)")
+    subjects = policies.get("subjects")
+    if not isinstance(subjects, dict) or not subjects:
+        raise PolicyError("policies.json needs a non-empty 'subjects' object")
+    for name, subj in subjects.items():
+        for key in ("allow", "deny"):
+            grants = subj.get(key, [])
+            if not isinstance(grants, list) or not all(
+                    isinstance(g, str) for g in grants):
+                raise PolicyError(f"subject {name!r}: {key} must be a list "
+                                  "of permission strings")
+    return policies
+
+
+def _pattern_grants(action: str, patterns: list[str]) -> bool:
+    """Prefix-segment match: 'read' grants 'read:kpis'; 'read:k' does not."""
+    return any(p == action or action.startswith(p + ":") for p in patterns)
+
+
+def authorize(policies: dict, subject: str,
+              action: str) -> tuple[bool, str]:
+    """The edge's whole authorization decision: (allowed, why).
+
+    Deny wins over allow; an unknown subject falls through to the file's
+    default (deny). The 'why' cites the policy — a denial a human can
+    read and fix in data, not in code.
+    """
+    subj = policies.get("subjects", {}).get(subject)
+    if subj is None:
+        return False, (f"denied: subject {subject!r} is not in policies.json "
+                       f"— default {policies['default']}")
+    if _pattern_grants(action, subj.get("deny", [])):
+        return False, (f"denied: policies.json denies {action!r} for "
+                       f"{subject!r} (deny wins)")
+    if _pattern_grants(action, subj.get("allow", [])):
+        return True, f"allowed: policies.json grants {action!r} to {subject!r}"
+    return False, (f"denied: policies.json grants nothing for {action!r} on "
+                   f"{subject!r} — default {policies['default']}")
+
+
+# ---------------------------------------------------------------------------
+# authn — tokens are edge configuration, not policy data
+# ---------------------------------------------------------------------------
+def parse_tokens(spec: str) -> dict[str, str]:
+    """Parse 'subject:token,subject:token' into {token: subject}."""
+    tokens: dict[str, str] = {}
+    for pair in spec.split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        if ":" not in pair:
+            raise PolicyError(f"bad token spec {pair!r} — want subject:token")
+        subject, _, token = pair.partition(":")
+        subject, token = subject.strip(), token.strip()
+        if not subject or not token:
+            raise PolicyError(f"bad token spec {pair!r} — empty subject/token")
+        if token in tokens:
+            raise PolicyError(f"duplicate token for {subject!r}/{tokens[token]!r}")
+        tokens[token] = subject
+    if not tokens:
+        raise PolicyError("no tokens configured — the edge refuses to serve "
+                          "without authn")
+    return tokens
+
+
+def authenticate(tokens: dict[str, str], header: str | None) -> str | None:
+    """Bearer token -> subject, or None. Pure: no state, no sockets."""
+    if not header:
+        return None
+    parts = header.split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    return tokens.get(parts[1])
+
+
+# ---------------------------------------------------------------------------
+# result discipline — caps and evidence (the m1 pattern, without SQL)
+# ---------------------------------------------------------------------------
+def _limit(args: dict) -> int:
+    try:
+        limit = int(args.get("limit", DEFAULT_LIMIT))
+    except (TypeError, ValueError):
+        raise ApiError("limit must be an integer")
+    if limit <= 0:
+        raise ApiError("limit must be positive")
+    return min(limit, MAX_LIMIT)
+
+
+def _cap(rows: list, limit: int) -> tuple[list, bool]:
+    if len(rows) > limit:
+        return rows[:limit], True
+    return rows, False
+
+
+def with_evidence(records: list, log_path: str, payload: dict) -> dict:
+    """Every result carries its evidence refs — the m1 MCP discipline."""
+    payload.setdefault("evidence", {
+        "log": log_path,
+        "events": len(records),
+        "as_of": records[-1][1]["at"] if records else None,
+    })
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# shared read surface — pure readers over (records, tree); BOTH servers
+# import these. One derivation, two surfaces, no drift.
+# ---------------------------------------------------------------------------
+def _prefix(records: list, as_of: str | None) -> list:
+    """The log as known at as_of (original line numbers preserved)."""
+    if as_of is None:
+        return records
+    return [(line, rec) for line, rec in records if rec["at"] <= as_of]
+
+
+def read_health(records: list, log_path: str) -> dict:
+    return with_evidence(records, log_path, {
+        "status": "ok",
+        "events": len(records),
+        "first_at": records[0][1]["at"] if records else None,
+        "last_at": records[-1][1]["at"] if records else None,
+    })
+
+
+def read_hierarchy(tree: dict) -> dict:
+    return {
+        "levels": tree.get("levels"),
+        "root_level": tree.get("root_level"),
+        "nodes": tree.get("nodes"),
+        "placements": tree.get("placements"),
+        "boundary_steps": tree.get("boundary_steps"),
+        "step_center_map": hierarchy.step_center_map(tree),
+        "flow_kinds": sorted(statemachine.flow_kinds(tree)),
+        "hierarchy_version": tree.get("hierarchy_version"),
+        "registry_version": tree.get("registry_version"),
+    }
+
+
+def _index(records: list) -> hierarchy.EntityIndex:
+    index = hierarchy.EntityIndex()
+    for line, rec in records:
+        index.ingest(rec, line)
+    return index
+
+
+def _entity_views(records: list):
+    """(index, parent map, packed map, children map) — two relationships,
+    both declared in the log, neither inferred:
+
+    - parent:  entity_created's parent_id — the LINEAGE chain
+               (box_in -> pineapple -> can). box_out is a root: nothing
+               is created from it.
+    - packed:  entity_packed's can->box_out link — the CONTAINER relation
+               (a can lives IN a box_out, it is not born from it).
+
+    Conflating them would put BOXOUT-1 in CAN-001's ancestry, which the
+    log never claims.
+    """
+    index = _index(records)
+    parent: dict[str, str] = {}
+    packed: dict[str, str] = {}      # can_id -> box_out_id
+    for _, rec in records:
+        payload = rec.get("payload") or {}
+        if rec.get("type") == "entity_created" and payload.get("parent_id"):
+            parent[payload["entity_id"]] = payload["parent_id"]
+        elif rec.get("type") == "entity_packed":
+            if payload.get("can_id") and payload.get("box_out_id"):
+                packed[payload["can_id"]] = payload["box_out_id"]
+    children: dict[str, list[str]] = {}
+    for child, par in parent.items():
+        children.setdefault(par, []).append(child)
+    return index, parent, packed, children
+
+
+def _row_view(row: hierarchy.EntityRow) -> dict:
+    return {"entity_id": row.entity_id, "kind": row.kind, "step": row.step,
+            "ended": row.ended, "order_id": row.order_id,
+            "created_line": row.created_line}
+
+
+def read_entities(records: list, args: dict) -> dict:
+    index, _, _ = _entity_views(records)
+    kind = args.get("kind")
+    step = args.get("step")
+    rows = [_row_view(r) for r in index.entities.values()
+            if (kind is None or r.kind == kind)
+            and (step is None or r.step == step)]
+    rows.sort(key=lambda r: (r["kind"], r["entity_id"]))
+    limit = _limit(args)
+    rows, truncated = _cap(rows, limit)
+    return {"entities": rows, "truncated": truncated, "limit": limit}
+
+
+def read_entity(records: list, entity_id: str) -> dict:
+    index, parent, packed, children = _entity_views(records)
+    row = index.entities.get(entity_id)
+    if row is None:
+        raise LookupError(f"no entity {entity_id}")
+    return {
+        "entity": _row_view(row),
+        "parent": parent.get(entity_id),
+        "children": sorted(children.get(entity_id, [])),
+        "packed_into": packed.get(entity_id),
+    }
+
+
+def _tree_view(records: list, entity_id: str) -> dict:
+    index, parent, _, children = _entity_views(records)
+    row = index.entities.get(entity_id)
+    if row is None:
+        raise LookupError(f"no entity {entity_id}")
+
+    def build(eid: str) -> dict:
+        r = index.entities[eid]
+        return {**_row_view(r),
+                "children": [build(c) for c in sorted(children.get(eid, []))]}
+
+    return {"tree": build(entity_id)}
+
+
+def read_lineage(records: list, entity_id: str | None = None) -> dict:
+    index, parent, packed, _ = _entity_views(records)
+    if entity_id:
+        return _tree_view(records, entity_id)
+    # Roots: nothing declares this entity as its parent. Box_outs are
+    # roots of the packing relation, not of the lineage chain — the log
+    # says so, and the surface reads what the log says.
+    roots = sorted(eid for eid in index.entities if eid not in parent)
+    return {"roots": roots, "trees": [_tree_view(records, r)["tree"]
+                                      for r in roots]}
+
+
+def read_state(records: list, tree: dict, args: dict) -> dict:
+    """Machine states as of a moment — the C2 fold over the log prefix."""
+    prefix = _prefix(records, args.get("as_of"))
+    fold = statemachine.fold(
+        statemachine.derive_machine_events(prefix, tree),
+        statemachine.machines_in(tree))
+    payload = fold.as_dict()
+    machine = args.get("machine")
+    if machine is not None:
+        if machine not in payload["machines"]:
+            raise LookupError(f"no work-center {machine}")
+        payload = {"machines": {machine: payload["machines"][machine]},
+                   "rejections": payload["rejections"],
+                   "applied": payload["applied"]}
+    payload["as_of"] = args.get("as_of") or (
+        records[-1][1]["at"] if records else None)
+    return payload
+
+
+def read_events(records: list, args: dict) -> dict:
+    etype = args.get("type")
+    since = args.get("since")
+    rows = [{"line": line, **rec} for line, rec in records
+            if (etype is None or rec.get("type") == etype)
+            and (since is None or rec["at"] >= since)]
+    limit = _limit(args)
+    rows, truncated = _cap(rows, limit)
+    return {"events": rows, "truncated": truncated, "limit": limit}
+
+
+def read_kpis(records: list, tree: dict, args: dict) -> dict:
+    prefix = _prefix(records, args.get("as_of"))
+    return kpi.compute(prefix, tree, t=args.get("as_of"))
+
+
+def read_alarms(records: list, tree: dict, args: dict) -> dict:
+    """The alarms SCAN — read-only by construction: no sidecar is written
+    here (that is the alarms CLI's business). Findings are a human's to
+    record; the surface only reads what they decided."""
+    prefix = _prefix(records, args.get("as_of"))
+    violations = alarms.scan(prefix, tree, t=args.get("as_of"))
+    return {"violations": violations,
+            "as_of": args.get("as_of") or (
+                records[-1][1]["at"] if records else None)}
+
+
+def read_findings(findings_path: Path, args: dict) -> dict:
+    if not findings_path.exists():
+        return {"findings": [], "truncated": False,
+                "note": "no findings sidecar yet — the shift's record is "
+                        "clean, or findings were never written"}
+    rows = []
+    for line, rec in iter_jsonl(findings_path):
+        rows.append({"line": line, **rec})
+    rows.sort(key=lambda r: (r.get("reported_at") or "",
+                             r.get("finding_id") or ""))
+    limit = _limit(args)
+    rows, truncated = _cap(rows, limit)
+    return {"findings": rows, "truncated": truncated, "limit": limit}
+
+
+def read_telemetry(records: list, args: dict) -> dict:
+    zone = args.get("zone")
+    metric = args.get("metric")
+    since = args.get("since")
+    rows = []
+    for line, rec in records:
+        if rec.get("type") != "telemetry_read":
+            continue
+        payload = rec.get("payload") or {}
+        if zone and payload.get("zone") != zone:
+            continue
+        if metric and payload.get("metric") != metric:
+            continue
+        ts = payload.get("ts") or rec["at"]
+        if since and ts < since:
+            continue
+        rows.append({"line": line, "ts": ts, "metric": payload.get("metric"),
+                     "value": payload.get("value"),
+                     "zone": payload.get("zone")})
+    limit = _limit(args)
+    rows, truncated = _cap(rows, limit)
+    return {"telemetry": rows, "truncated": truncated, "limit": limit}
+
+
+# ---------------------------------------------------------------------------
+# the HTTP edge — routing, versioning, policy check. Handlers stay pure.
+# ---------------------------------------------------------------------------
+ROUTES: dict[str, tuple[str, str]] = {
+    # path -> (action, reader name). The action is what policies.json grants.
+    "/v1/health":    ("read:health", "health"),
+    "/v1/hierarchy": ("read:hierarchy", "hierarchy"),
+    "/v1/entities":  ("read:entity", "entities"),
+    "/v1/lineage":   ("read:lineage", "lineage"),
+    "/v1/machines":  ("read:state", "machines"),
+    "/v1/events":    ("read:events", "events"),
+    "/v1/kpis":      ("read:kpis", "kpis"),
+    "/v1/alarms":    ("read:alarms", "alarms"),
+    "/v1/findings":  ("read:findings", "findings"),
+    "/v1/telemetry": ("read:telemetry", "telemetry"),
+}
+
+WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+
+class TwinAPI:
+    """The edge's brain: pure dispatch, no sockets.
+
+    Built once at startup from the canonical log (read-only) and the
+    policy file. dispatch() is a pure function of (method, path, query,
+    subject) — tests drive it directly, no network required.
+    """
+
+    def __init__(self, events_path: str | Path, policies: dict,
+                 findings_path: str | Path | None = None):
+        self.events_path = str(events_path)
+        self.records = list(iter_jsonl(events_path))
+        if not self.records:
+            raise ApiError(f"no events at {events_path} — the surface refuses "
+                           "to serve an empty log")
+        self.tree = hierarchy.load_hierarchy()
+        self.policies = policies
+        self.findings_path = Path(findings_path) if findings_path else \
+            Path("run") / "findings.jsonl"
+
+    # -- one route family is dynamic: /v1/entities/<id> -------------------
+    def _entity_detail_path(self, path: str) -> str | None:
+        prefix = f"/{API_VERSION}/entities/"
+        if path.startswith(prefix) and len(path) > len(prefix):
+            return path[len(prefix):]
+        return None
+
+    def dispatch(self, method: str, path: str, subject: str,
+                 query: dict | None = None) -> tuple[int, dict]:
+        """(status, payload) for one request. The ONLY place policy runs."""
+        query = query or {}
+        args = {k: v[0] for k, v in query.items()}
+
+        # Versioning: the only surface is /v1/. Nothing else exists.
+        if not (path == f"/{API_VERSION}"
+                or path.startswith(f"/{API_VERSION}/")):
+            return 404, {"error": "not found",
+                         "detail": f"the twin's surface is /{API_VERSION}/... "
+                                   f"only — {path} does not exist"}
+
+        # Read-only by construction: non-GET is refused at the edge.
+        if method in WRITE_METHODS:
+            return 405, {"error": "method not allowed",
+                         "detail": "the twin's surface is read-only by "
+                                   "design — no write path exists"}
+
+        route = ROUTES.get(path)
+        entity_id = self._entity_detail_path(path)
+        if route is None and entity_id is None:
+            return 404, {"error": "not found",
+                         "detail": f"no /{API_VERSION} route for {path}"}
+        action = route[0] if route else "read:entity"
+
+        # THE policy check — at the edge, data-driven, before any handler.
+        allowed, why = authorize(self.policies, subject, action)
+        if not allowed:
+            return 403, {"error": "forbidden", "detail": why,
+                         "subject": subject, "action": action}
+
+        try:
+            if route is None:
+                payload = with_evidence(self.records, self.events_path,
+                                        read_entity(self.records, entity_id))
+            elif route[1] == "health":
+                payload = read_health(self.records, self.events_path)
+            elif route[1] == "hierarchy":
+                payload = with_evidence(self.records, self.events_path,
+                                        read_hierarchy(self.tree))
+            elif route[1] == "entities":
+                payload = with_evidence(self.records, self.events_path,
+                                        read_entities(self.records, args))
+            elif route[1] == "lineage":
+                payload = with_evidence(self.records, self.events_path,
+                                        read_lineage(self.records,
+                                                     args.get("entity_id")))
+            elif route[1] == "machines":
+                payload = with_evidence(self.records, self.events_path,
+                                        read_state(self.records, self.tree,
+                                                   args))
+            elif route[1] == "events":
+                payload = with_evidence(self.records, self.events_path,
+                                        read_events(self.records, args))
+            elif route[1] == "kpis":
+                payload = with_evidence(self.records, self.events_path,
+                                        read_kpis(self.records, self.tree,
+                                                  args))
+            elif route[1] == "alarms":
+                payload = with_evidence(self.records, self.events_path,
+                                        read_alarms(self.records, self.tree,
+                                                    args))
+            elif route[1] == "findings":
+                payload = with_evidence(self.records, self.events_path,
+                                        read_findings(self.findings_path,
+                                                      args))
+            else:  # telemetry
+                payload = with_evidence(self.records, self.events_path,
+                                        read_telemetry(self.records, args))
+        except LookupError as exc:
+            return 404, {"error": "not found", "detail": str(exc)}
+        except ApiError as exc:
+            return 400, {"error": "bad request", "detail": str(exc)}
+        except (kpi.KpiError, StateError,
+                hierarchy.HierarchyError, alarms.AlarmError) as exc:
+            # A broken log cannot yield an honest answer: say so loudly,
+            # never serve a half-folded number.
+            return 500, {"error": "refused", "detail": str(exc)}
+        return 200, payload
+
+
+# ---------------------------------------------------------------------------
+# stdlib http.server wiring — the only part that touches sockets
+# ---------------------------------------------------------------------------
+class _RequestHandler(BaseHTTPRequestHandler):
+    api: TwinAPI = None            # set by serve()
+    tokens: dict = {}              # set by serve()
+
+    def _send(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authenticated(self) -> tuple[str | None, str | None]:
+        """(subject, error) — authn at the edge, before any routing."""
+        subject = authenticate(self.tokens,
+                               self.headers.get("Authorization"))
+        if subject is None:
+            return None, (401, {"error": "unauthorized",
+                                "detail": "Authorization: Bearer <token> "
+                                          "is required — every route, "
+                                          "including health"})
+        return subject, None
+
+    def do_GET(self) -> None:  # noqa: N802 — stdlib naming
+        subject, err = self._authenticated()
+        if err:
+            self._send(err[0], err[1])
+            return
+        parsed = urlparse(self.path)
+        status, payload = self.api.dispatch(
+            "GET", parsed.path, subject, parse_qs(parsed.query))
+        self._send(status, payload)
+
+    def _refuse_write(self) -> None:
+        subject, err = self._authenticated()
+        if err:
+            self._send(err[0], err[1])
+            return
+        self._send(405, {"error": "method not allowed",
+                         "detail": "the twin's surface is read-only by "
+                                   "design — no write path exists"})
+
+    do_POST = _refuse_write
+    do_PUT = _refuse_write
+    do_PATCH = _refuse_write
+    do_DELETE = _refuse_write
+
+    def log_message(self, fmt, *args) -> None:  # quiet but honest
+        print(f"m4-api: {self.address_string()} {fmt % args}",
+              file=sys.stderr)
+
+
+def serve(app: TwinAPI, tokens: dict[str, str],
+          host: str = "127.0.0.1", port: int = 8799) -> ThreadingHTTPServer:
+    _RequestHandler.api = app
+    _RequestHandler.tokens = tokens
+    server = ThreadingHTTPServer((host, port), _RequestHandler)
+    return server
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="m4-api",
+        description="The twin's HTTP surface: /v1/ read-only routes, token "
+                    "authn and policy authz at the edge.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("serve", help="serve the read-only API")
+    p.add_argument("--events", required=True, help="canonical log (read-only)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8799)
+    p.add_argument("--policies", default=None,
+                   help="policy file (default: the packaged policies.json)")
+    p.add_argument("--tokens", default=None,
+                   help="'subject:token,subject:token' "
+                        "(default: $M4_API_TOKENS)")
+    p.add_argument("--findings", default=None,
+                   help="findings sidecar to read (default: run/findings.jsonl)")
+    args = parser.parse_args(argv)
+
+    try:
+        tokens = parse_tokens(args.tokens or os.environ.get("M4_API_TOKENS", ""))
+        policies = load_policies(args.policies)
+        app = TwinAPI(args.events, policies, findings_path=args.findings)
+    except (PolicyError, ApiError, kpi.KpiError, StateError,
+            hierarchy.HierarchyError) as exc:
+        print(f"refused to serve: {exc}", file=sys.stderr)
+        return 1
+
+    server = serve(app, tokens, host=args.host, port=args.port)
+    print(f"m4-api: serving /{API_VERSION}/ on http://{args.host}:{args.port}"
+          f" — {len(app.records)} events, {len(tokens)} token(s), "
+          f"read-only by design", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "PolicyError", "ApiError", "load_policies", "authorize", "parse_tokens",
+    "authenticate", "TwinAPI", "serve", "ROUTES", "WRITE_METHODS",
+    "DEFAULT_LIMIT", "MAX_LIMIT", "main",
+    "read_health", "read_hierarchy", "read_entities", "read_entity",
+    "read_lineage", "read_state", "read_events", "read_kpis", "read_alarms",
+    "read_findings", "read_telemetry",
+]

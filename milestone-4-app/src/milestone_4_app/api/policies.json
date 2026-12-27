@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "pattern": "Ditto-style per-subject allow/deny: deny wins over allow, unmatched actions fall through to default. The policy file is the only place authorization decisions live — server.py and mcp_server.py check it at the edge; handlers contain zero authorization logic.",
+  "default": "deny",
+  "subjects": {
+    "ops": {
+      "allow": ["read"],
+      "deny": [],
+      "note": "full read surface — the shift's own console"
+    },
+    "analytics": {
+      "allow": ["read"],
+      "deny": ["read:findings"],
+      "note": "deny wins: findings carry human decisions, analytics gets the folds but not the verdicts"
+    },
+    "contractor": {
+      "allow": ["read:events", "read:health", "read:telemetry"],
+      "deny": [],
+      "note": "narrow allow: raw log + liveness only — no derived state, no entities"
+    },
+    "auditor": {
+      "allow": ["read"],
+      "deny": ["read:kpis"],
+      "note": "deny wins: OEE is management's number, the audit reads the record instead"
+    }
+  },
+  "write_note": "No subject holds any write permission — and none can: the HTTP surface rejects non-GET with 405 and the MCP surface has no write tool at all. Read-only is structural (no write path exists), not just policy (nobody is granted one)."
+}
