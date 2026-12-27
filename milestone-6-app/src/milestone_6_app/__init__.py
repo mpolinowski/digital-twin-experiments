@@ -20,7 +20,7 @@ PHASE_TOOLS = {
     "R1 orchestration + gateway": "m6-api serve ... / deploy/compose.yaml "
                                   "(gateway = /opt/gateway/gateway.py)",
     "R1 second consumer":         "m6-consumer report --base-url ... --token ...",
-    "R2 observability":           "observability.py + m6-health (per phase)",
+    "R2 observability":           "m6-observability alert --run-dir run",
     "R3 chaos suite":             "chaos/runner.py (per phase)",
     "R4 recovery drills":         "recovery.py (per phase)",
     "R5 schema versioning":       "versioning.py (per phase)",

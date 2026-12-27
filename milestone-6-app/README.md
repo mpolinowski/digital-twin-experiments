@@ -30,6 +30,11 @@ never rewrites it.
     uv run pytest tests/            # no network, no mocks
     uv run milestone-6-app          # point at the phase tools
     uv run m6-health --run-dir run  # the health doc (m3 L3 port)
+    uv run m6-observability alert --run-dir run
+                                    # health doc -> alerts -> findings
+                                    # sidecar (ADVISORY); console
+                                    # metrics + traces on stdout,
+                                    # JSON logs on stderr
 
 Later phases add their own scripts (chaos runner, recovery drill,
 versioning) — one per phase, per the entity map in MISSION.md.

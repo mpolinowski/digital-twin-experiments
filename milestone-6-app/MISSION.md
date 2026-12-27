@@ -104,13 +104,25 @@ milestone-6-app/
 
 ### R2 — Observability (5.3)
 
-- [ ] Structured logs + metrics + traces. **Decision:** OpenTelemetry SDK (the
-      ROADMAP-named standard) vs stdlib logging + a small metrics sidecar.
-      Recommend: OTel API + console/stdout exporter (minimal deps), full OTLP
-      exporter as a documented seam.
-- [ ] **Alerting on m3's health doc** (L3): health doc is the alert source —
+- [x] Structured logs + metrics + traces. **Decision:** OTel API + SDK for
+      metrics and traces (the ROADMAP-named standard) with console/stdout
+      exporters; stdlib `logging` + JSON formatter for logs — the OTel logs
+      API would add machinery without adding signal, and "minimal deps" was
+      the recommendation's whole point. Full OTLP exporter
+      (`opentelemetry-exporter-otlp-proto-http`) is the documented seam in
+      `observability.setup_telemetry` — swap the exporter, signals go to a
+      collector untouched.
+- [x] **Alerting on m3's health doc** (L3): health doc is the alert source —
       `source_offline` / gap-count-threshold → alert event → findings sidecar.
-- [ ] Gate: test output (health-doc → alert path) + metrics/logs dump
+      Two named kinds (`offline`: any source not `online`, declared OR
+      silence-derived; `gaps`: `open_gaps` past `--gap-threshold`, default 0 —
+      any open gap fires). Findings are ADVISORY (human approves), deduped on
+      `health:<kind>:<source>` so the same outage never pages twice, and every
+      sentence ends with its evidence refs. Torn tails / corrupt lines are
+      logged as warnings, never invented as findings.
+- [x] Gate: test output (health-doc → alert path) + metrics/logs dump
+      — `tests/test_r2.py` (14 tests) + `/tmp/opencode/m6-r2/gate-transcript.txt`
+      (JSON logs, console spans, console metrics, findings sidecar, dedup proof).
 
 ### R3 — Chaos suite (5.4)
 
@@ -152,7 +164,7 @@ milestone-6-app/
 ## Success criteria (whole app)
 
 - [ ] One-command hardened stack; auth terminates at the gateway (R1).
-- [ ] Observability: logs/metrics/traces + health-doc alerting (R2).
+- [x] Observability: logs/metrics/traces + health-doc alerting (R2).
 - [ ] Chaos suite: four scenarios, each with documented expected behavior asserted;
       latency measured (R3).
 - [ ] Backup/recovery/retention drills rehearsed on a real snapshot (R4).
@@ -271,4 +283,77 @@ self-certified without tool output)*
     core names them; emulator is a lazy import inside adapter's CLI but
     ships anyway — a dangling lazy import is a landmine, not a saving.
 
-Gate status: **R1 VERIFIED** — R2 (observability) open.
+### R2 — Observability (2026-12-27)
+
+- **New: `src/milestone_6_app/observability.py`** + `m6-observability`
+  script. Three signals, one discipline — evidence, never vibes:
+  - **Structured logs:** stdlib `logging` + `JsonFormatter` — one JSON
+    line per record (`ts`, `level`, `logger`, `msg`, + fields), on stderr
+    (stdout stays the data channel). The OTel logs API was considered and
+    rejected: machinery without signal; "minimal deps" was the point.
+  - **Metrics + traces:** OTel API + SDK (`opentelemetry-api`/`-sdk`
+    ≥1.27,<2 — the only new runtime deps), console/stdout exporters by
+    default; `force_flush()` at CLI end prints the dump. Full OTLP
+    (`opentelemetry-exporter-otlp-proto-http`) is the documented seam in
+    `setup_telemetry` — deliberately not installed yet; swap the exporter
+    and the signals go to a collector untouched. Counters:
+    `m6.health.evaluations`, `m6.health.source_states` (by state+source),
+    `m6.health.alerts_created` (by kind, counted from what was actually
+    written — deduped findings never double-count). Spans:
+    `health.evaluate` → `health.emit_alerts` (alert count attribute).
+  - **Alerting on the health doc:** `evaluate_alerts(doc)` is a pure
+    function of the doc (same doc, same alerts — no clock, no I/O). Two
+    named kinds: `offline` (any source not `online`: broker_down,
+    camera_offline declared OR silence-derived, torn, unknown — severity
+    ranked) and `gaps` (`open_gaps` past `--gap-threshold`, default 0:
+    any open gap fires; raise it to tolerate noise). Alerts become
+    findings in `run/findings.jsonl` — ADVISORY only (human approves,
+    inherited non-negotiable), deduped on `health:<kind>:<source>`,
+    append-only (never rewrites a record — `alarms.report` discipline,
+    m3), every sentence ends with its evidence refs (log path + doc t).
+    Torn tails / corrupt lines: warning log lines + doc flags, never
+    invented findings (the doc already exits 1 on them).
+  - **CLI:** `m6-observability alert --run-dir run [--t now] [--silence]
+    [--gap-threshold] [--findings-out]`. Exit discipline (m3 precedent):
+    0 = every source online; 1 = the doc says otherwise. Providers shut
+    down explicitly after the dump — the SDK's atexit hooks would
+    otherwise flush to already-closed streams.
+- **Tests (`tests/test_r2.py`, 14 tests):** the alert brain is pure and
+  deterministic (boundary: threshold 0 fires on 1 open gap, threshold 1
+  does not); findings are real sidecar rows — advisory, id'd, deduped
+  across two real evaluations, first row's bytes never rewritten;
+  telemetry asserted from the SDK's **own** InMemorySpanExporter /
+  InMemoryMetricReader (real SDK, no mocks); torn tail + corrupt line
+  warn and surface as data; JSON formatter emits one parseable line;
+  CLI exit codes + dump proven end to end. Suite: **31/31**
+  (`uv run pytest tests/`, R1's 17 + R2's 14).
+- **Gate evidence** (`/tmp/opencode/m6-r2/gate-transcript.txt`):
+  - Fixture: 4 sources — online, declared `broker_disconnect`, wire
+    source gone blind (open gap), reborn online.
+  - `m6-observability alert` → exit 1; stderr = JSON log lines (two
+    alert lines + completion summary); stdout = console spans
+    (`health.evaluate`, `health.emit_alerts` with `m6.alerts: 2`) +
+    console metrics (`evaluations: 1`, `source_states` per state,
+    `alerts_created` {offline: 1, gaps: 1}) + summary dump.
+  - Findings sidecar: `FND-HL-001` (CAM-002 broker down, high) +
+    `FND-HL-002` (CAM-003 open gap, medium), both `advisory`. Second
+    evaluation: **0 new findings, sidecar still 2 lines** — dedup
+    proven on a real file.
+  - m1 canonical log sha256 `b828439a…7c1` unchanged; `git status`
+    clean for milestone-1-app (R2 touches no canonical data).
+- **Deviations / decisions (logged, not re-litigated):**
+  - SDK 1.46 surface drift handled: `ConsoleMetricReader` →
+    `ConsoleMetricExporter` + `PeriodicExportingMetricReader`
+    (`export_interval_millis`), `InMemorySpanExporter` lives in its own
+    module, `get_metrics_data()` returns `MetricsData` (or None), and
+    console exporters' default streams bind at import — `out=sys.stdout`
+    passed explicitly at call time so redirection works.
+  - `--gap-threshold` default 0, not 1: "gap-count-threshold" means any
+    open gap fires until a human raises the tolerance; 1 would never
+    fire on a single gap (1 > 1 is false) — a silent alarm is worse
+    than no alarm.
+  - Findings prefix `FND-HL-` (health) alongside m3's `FND-AL-` (alarm
+    scan) — `next_sidecar_id` sequences per prefix, both kinds coexist
+    in one sidecar.
+
+Gate status: **R2 VERIFIED** — R3 (chaos suite) open.

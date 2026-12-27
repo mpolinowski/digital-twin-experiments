@@ -12,6 +12,13 @@ dependencies = [
     # shell. Everything else in the ported core (lifecycle, process,
     # quality, scenarios, store, api, gateway) is stdlib-only.
     "paho-mqtt>=2,<3",
+    # R2 observability: OTel API + SDK (the ROADMAP-named standard),
+    # console exporters only — the full OTLP exporter
+    # (opentelemetry-exporter-otlp-proto-http) is the documented seam
+    # (observability.setup_telemetry), deliberately not installed yet.
+    # Structured logs stay stdlib (decision, MISSION R2).
+    "opentelemetry-api>=1.27,<2",
+    "opentelemetry-sdk>=1.27,<2",
 ]
 
 [project.scripts]
@@ -31,6 +38,7 @@ m6-registry = "milestone_6_app.registry:main"
 # out). lifecycle/process/quality/scenarios/emulator are libraries it
 # and the drills import — no script of their own (m4 precedent).
 m6-adapter = "milestone_6_app.adapter:main"
+m6-observability = "milestone_6_app.observability:main"
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]
