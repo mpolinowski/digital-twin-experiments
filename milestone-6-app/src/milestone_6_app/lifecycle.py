@@ -132,6 +132,14 @@ class LifecycleMonitor:
                         recorded_holes.add((lo, hi))
         self._seen_before = bool(seqs) or self._declared_offline.get(
             self.source_entity_id, False)
+        # A restart rebuilds the blind-window start from the log: the
+        # declared death's window began at the last wire observation
+        # before it — the same definition transport_lost and check_silence
+        # use. Without this, a post-restart rebirth would record a gap
+        # with gap_start null: a window the log CAN name, left unnamed.
+        if self._declared_offline.get(self.source_entity_id):
+            self._loss_last_seen[self.source_entity_id] = \
+                self._last_seen_at.get(self.source_entity_id)
         if seqs:
             self._last_seq[self.source_entity_id] = max(seqs)
             missing = [n for n in range(min(seqs), max(seqs) + 1)

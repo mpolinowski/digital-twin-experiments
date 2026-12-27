@@ -21,7 +21,7 @@ PHASE_TOOLS = {
                                   "(gateway = /opt/gateway/gateway.py)",
     "R1 second consumer":         "m6-consumer report --base-url ... --token ...",
     "R2 observability":           "m6-observability alert --run-dir run",
-    "R3 chaos suite":             "chaos/runner.py (per phase)",
+    "R3 chaos suite":             "m6-chaos --run-dir run/chaos --seed 7",
     "R4 recovery drills":         "recovery.py (per phase)",
     "R5 schema versioning":       "versioning.py (per phase)",
     "health doc (m3 L3 port)":    "m6-health --run-dir run",

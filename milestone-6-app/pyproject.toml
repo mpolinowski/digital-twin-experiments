@@ -39,6 +39,10 @@ m6-registry = "milestone_6_app.registry:main"
 # and the drills import — no script of their own (m4 precedent).
 m6-adapter = "milestone_6_app.adapter:main"
 m6-observability = "milestone_6_app.observability:main"
+# Chaos suite (R3): the runner is the CLI; scenarios are data it
+# injects. Same seeded run twice = byte-identical logs, or the suite
+# is lying about determinism.
+m6-chaos = "milestone_6_app.chaos.runner:main"
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]

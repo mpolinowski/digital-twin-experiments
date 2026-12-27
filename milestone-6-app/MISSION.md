@@ -126,16 +126,16 @@ milestone-6-app/
 
 ### R3 — Chaos suite (5.4)
 
-- [ ] `chaos/scenarios.py`: **network partition, broker restart, torn tail, clock
+- [x] `chaos/scenarios.py`: **network partition, broker restart, torn tail, clock
       skew** — extends the watchdog test corpus (collision-free ID derivation is
       the seed) + m3's broker-kill exit test (the seed).
-- [ ] Each chaos scenario → **documented expected twin behavior**: named gap, no
+- [x] Each chaos scenario → **documented expected twin behavior**: named gap, no
       silent data loss, clean recovery. `chaos/runner.py` injects → observes →
       asserts.
-- [ ] **Latency microbenchmark n=10** (`ingestion-standards.md`: "measure your own
+- [x] **Latency microbenchmark n=10** (`ingestion-standards.md`: "measure your own
       latency" — both case-study papers did; cheap to add when the chaos tests
       run). Numbers recorded, not extrapolated from Cho & Noh.
-- [ ] Gate: test output (chaos suite green) + chaos timeline visual (post 5)
+- [x] Gate: test output (chaos suite green) + chaos timeline visual (post 5)
 
 ### R4 — Backup/recovery/retention drills (5.5)
 
@@ -165,7 +165,7 @@ milestone-6-app/
 
 - [ ] One-command hardened stack; auth terminates at the gateway (R1).
 - [x] Observability: logs/metrics/traces + health-doc alerting (R2).
-- [ ] Chaos suite: four scenarios, each with documented expected behavior asserted;
+- [x] Chaos suite: four scenarios, each with documented expected behavior asserted;
       latency measured (R3).
 - [ ] Backup/recovery/retention drills rehearsed on a real snapshot (R4).
 - [ ] Schema versioning: old logs replay under new schemas (R5).
@@ -356,4 +356,63 @@ self-certified without tool output)*
     scan) — `next_sidecar_id` sequences per prefix, both kinds coexist
     in one sidecar.
 
-Gate status: **R2 VERIFIED** — R3 (chaos suite) open.
+### R3 — verified 2026-12-27 (`chaos/`, committed with this entry)
+
+- **Built:** `src/milestone_6_app/chaos/` — `scenarios.py` (four named
+  injections, each documenting its expected twin behavior), `runner.py`
+  (Harness: inject → observe → assert over the REAL pipeline + monitor +
+  jsonl log; seeded `random.Random` + `SimClock`; console timeline,
+  `timeline.json`, SVG visual), `__init__.py`. Script: `m6-chaos`.
+- **Seams, not simulations:** partition/broker-restart ride the exact paho
+  callback seam (`transport_lost`/`transport_connected` — the code under
+  test is the production code; only the transport fact is injected).
+  Torn tail extends m3's torn-fixture reader corpus; clock skew extends
+  m3's `ts_desync` (backdated stamps, real seqs, arrival order intact).
+  Collision-free IDs come from the pipeline's log-resumed counter (the
+  seed the gate named), never the clock.
+- **Two hardenings the suite forced (found by probing before writing
+  assertions):**
+  1. *Writer (WAL recovery):* appending after a torn tail fused the
+     fragment and the next record into one corrupt line the reader drops
+     — **silent data loss on the recovery path**. `IngestPipeline` now
+     truncates the uncommitted tail on resume (a complete record always
+     ends with `\n`; the fragment never was one). Readers never
+     truncate; quarantine stays as defense in depth.
+  2. *Reader (skew named):* the health doc now counts per-source
+     `clock_skew_records` (a wire stamp earlier than the record before
+     it = a lagging source clock) so `silent_for_s` can be adjudicated
+     against a known-bad stamp instead of taken on faith. Last-seen
+     never regresses; no false death, no false pagination.
+  3. *(lifecycle, same probe pass):* a post-restart rebirth reconstructs
+     the blind-window start from the log — the window the log CAN name
+     is no longer left null.
+- **Tests (`tests/test_r3.py`, 14 tests):** all four scenarios pass with
+  full per-scenario check counts; determinism — same seed → **byte-identical
+  logs** (sha256 proven in the transcript); different seed still green
+  (assertions are about behavior, not one lucky draw); partition/broker/
+  skew contracts re-derived from the raw log (not the harness); WAL
+  truncation + skew counting proven as units; runner mechanics — failed
+  checks are collected (not raised at #1), crashes are wrapped and
+  reported; latency measurement shape (raw samples travel with the
+  summary); CLI exit codes + timeline.json; SVG renders every check.
+  Suite: **45/45** (`uv run pytest tests/`, R1 17 + R2 14 + R3 14).
+- **Latency (own measurement, n=10, recorded not extrapolated):**
+  `IngestPipeline.ingest` wire→committed line, OS-buffered (no fsync —
+  the seam the twin actually runs), real growing file: **min 0.008 /
+  median 0.009 / mean 0.010 / max 0.023 ms**, samples
+  `[0.023, 0.012, 0.009, 0.009, 0.008, 0.008, 0.008, 0.008, 0.008,
+  0.009]`. Cho & Noh's numbers: untouched.
+- **Gate evidence** (`/tmp/opencode/m6-r3/gate-transcript.txt`):
+  suite transcript (45/45), seed-7 console timeline (4× PASS, every
+  check named), determinism sha256 pair per scenario, **mutation probe**
+  (sabotaging WAL truncation → torn_tail FAILs 3 checks — the suite has
+  teeth; green is earned), artifacts list incl. `chaos-timeline.svg`
+  (the post-5 visual).
+- **Sacred artifacts:** m1 canonical log sha256 `b828439a…7c1` unchanged;
+  m3 oracle log `2a50445c…d6d40` unchanged; neither repo touched by R3.
+- **Deviations / decisions (logged):** scenario run dirs are scratch and
+  removed per run (a chaos suite reports on THIS run; stale logs lie).
+  `measure_latency` states its seam (no fsync) in its own output — a
+  number without its measurement definition is a rumor.
+
+Gate status: **R3 VERIFIED** — R4 (recovery drills) open.

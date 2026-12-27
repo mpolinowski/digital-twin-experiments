@@ -35,9 +35,15 @@ never rewrites it.
                                     # sidecar (ADVISORY); console
                                     # metrics + traces on stdout,
                                     # JSON logs on stderr
+    uv run m6-chaos --run-dir run/chaos --seed 7
+                                    # chaos suite: partition, broker
+                                    # restart, torn tail, clock skew —
+                                    # inject -> observe -> assert;
+                                    # same seed = byte-identical logs;
+                                    # --svg renders the timeline visual
 
-Later phases add their own scripts (chaos runner, recovery drill,
-versioning) — one per phase, per the entity map in MISSION.md.
+Later phases add their own scripts (recovery drill, versioning) — one
+per phase, per the entity map in MISSION.md.
 
 ## Naming guard
 

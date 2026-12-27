@@ -40,6 +40,12 @@ write side must not proceed over corruption, but an observer must not
 die on it either — a health doc that says "lines 7 and 12 are corrupt"
 beats a traceback.
 
+Clock skew (R3 chaos, named not absorbed): the log's LINE ORDER is
+arrival order; a wire record stamped earlier than the record before it
+means the source's clock lagged. The doc counts those per source
+(``clock_skew_records``) so ``silent_for_s`` can be adjudicated against
+a known-bad stamp instead of taken on faith.
+
 Exit codes (for scripts): 0 = every source online, 1 = at least one
 source not online (offline / down / torn / unknown) or the log is torn
 or corrupt.
@@ -127,7 +133,8 @@ def health_doc(events: list[dict], t: float,
             sources[sid] = {"wire": 0, "lifecycle": 0, "gaps": [],
                             "last_seen_at": None, "last_seen_epoch": None,
                             "last_seq": None, "declared_offline": False,
-                            "offline_reason": None, "births": 0}
+                            "offline_reason": None, "births": 0,
+                            "prev_wire_at": None, "skew": 0}
             order.append(sid)
         s = sources[sid]
         etype = record.get("type")
@@ -138,6 +145,18 @@ def health_doc(events: list[dict], t: float,
             s["wire"] += 1
             s["last_seq"] = seq
             epoch = _epoch(at)
+            # Clock skew (R3 chaos, named not absorbed): the log's LINE
+            # ORDER is arrival order; a wire record stamped earlier than
+            # the one before it arrived means the source's clock lagged.
+            # String compare is safe here — the pipeline always writes
+            # aware ISO stamps in one dialect (same compare lifecycle.py
+            # uses on resume). The count rides the doc so a human can
+            # adjudicate silent_for against a known-bad stamp.
+            if (at and s["prev_wire_at"] is not None
+                    and at < s["prev_wire_at"]):
+                s["skew"] += 1
+            if at and (s["prev_wire_at"] is None or at >= s["prev_wire_at"]):
+                s["prev_wire_at"] = at
             # The log is append-only: later lines are later observations.
             if s["last_seen_epoch"] is None or (epoch or 0) >= s["last_seen_epoch"]:
                 s["last_seen_at"] = at
@@ -219,6 +238,7 @@ def health_doc(events: list[dict], t: float,
             "gaps": gaps,
             "open_gaps": open_gaps,
             "log_torn": torn_tail,
+            "clock_skew_records": s["skew"],
         }
         doc_sources[sid] = entry
         summary[state] = summary.get(state, 0) + 1
