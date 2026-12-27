@@ -115,6 +115,53 @@ def log_floor() -> None:
 
 
 # --- perception (camera feed + detection overlay) ----------------------------
+def _jpeg_is_renderable(path: pathlib.Path) -> bool:
+    """True only if the JPEG carries a Start-of-Frame marker (its dimensions).
+
+    The emulator's snapshot is a 22-byte decoder-contract stub (SOI + APP0 +
+    EOI, no SOF): structurally valid and magic-checked by the adapter, but
+    Rerun cannot extract an image size from it and renders a blank panel plus
+    a decode error. A real camera JPEG always carries SOF0..SOF3.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if data[:2] != b"\xff\xd8":
+        return False
+    i, n = 2, len(data)
+    while i < n - 1:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker == 0xFF:                       # fill byte — resync
+            i += 1
+            continue
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3):   # SOF0..SOF3 — frame header
+            return True
+        if marker == 0x01 or 0xD0 <= marker <= 0xD9:   # standalone, no length
+            i += 2
+            continue
+        if i + 4 > n:
+            break
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")   # skip segment
+    return False
+
+
+# Pale broadcast test card the viewer falls back to for snapshots the decoder
+# cannot render. Resolved relative to the project root (assets/ sits there) so
+# `uv run m3-viewer` finds it from any CWD; None when absent, in which case the
+# stub is logged as-is (graceful degradation — no worse than before).
+def _test_pattern_path() -> pathlib.Path | None:
+    here = pathlib.Path(__file__).resolve()
+    for base in (here.parents[2], pathlib.Path.cwd()):
+        candidate = base / "assets" / "test_pattern.jpg"
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def _log_snapshot(run_dir: pathlib.Path, cam_id: str, payload: dict) -> None:
     rel = payload.get("path")
     if not rel:
@@ -122,6 +169,13 @@ def _log_snapshot(run_dir: pathlib.Path, cam_id: str, payload: dict) -> None:
     img_path = run_dir / rel
     if not img_path.exists():
         return  # artifact cited but absent (cleaned run dir) — skip, say nothing
+    if not _jpeg_is_renderable(img_path):
+        # Emulator stub (no SOF → no dimensions): Rerun would show a blank
+        # panel + a decode error. Render the test pattern instead — the channel
+        # is transmitting, there is just no content yet.
+        pattern = _test_pattern_path()
+        if pattern is not None:
+            img_path = pattern
     media = "image/jpeg" if payload.get("format", "jpeg") == "jpeg" else \
         f"image/{payload.get('format', 'jpeg')}"
     try:
