@@ -253,3 +253,43 @@ def test_cli_writes_sidecars_for_both_lanes(tmp_path, capsys):
     assert (root / "sim-run" / "deviation-report.json").exists()
     # The sacred log is untouched by the CLI run itself.
     assert _sha256(root / "run" / "events.jsonl") == ORACLE_SHA256
+
+
+# --- sacred-log guard survives -O (review-fix regression) --------------------
+def test_require_log_untouched_raises_runtime_error_not_assertion():
+    # GIVEN a before/after pair that differs (the log was touched):
+    # WHEN the guard runs:
+    # THEN it raises RuntimeError — an assert would be stripped under
+    # `python -O`, and this guard is the only enforcement of the
+    # invariant that makes the sha256 pinning meaningful.
+    with pytest.raises(RuntimeError, match="mutated"):
+        deviation.require_log_untouched("sim", "aaa", "bbb", "test")
+
+    # Identical digests pass silently:
+    deviation.require_log_untouched("sim", "aaa", "aaa", "test")
+
+
+def test_guard_still_raises_under_python_o():
+    # The whole point: the check must NOT evaporate in optimized runs.
+    # GIVEN a child interpreter started with -O (where any assert-based
+    # guard would vanish without a trace):
+    import os
+    import subprocess
+    import sys
+
+    script = (
+        "from milestone_5_app import deviation\n"
+        "try:\n"
+        "    deviation.require_log_untouched('sim', 'aaa', 'bbb', 'test')\n"
+        "except RuntimeError:\n"
+        "    print('RAISED')\n"
+        "else:\n"
+        "    print('SILENT')\n"
+    )
+    # WHEN the guard runs under -O (same interpreter, so the same
+    # editable install is importable):
+    proc = subprocess.run([sys.executable, "-O", "-c", script],
+                          capture_output=True, text=True,
+                          env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    # THEN the guard still fires:
+    assert proc.stdout.strip() == "RAISED"

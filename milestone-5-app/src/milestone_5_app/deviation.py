@@ -100,6 +100,23 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def require_log_untouched(lane: str, before: str, after: str,
+                          operation: str) -> None:
+    """The sacred-log guard: the canonical log must be bit-identical
+    before and after a sidecar write.
+
+    Raises RuntimeError, not AssertionError: asserts are stripped under
+    ``python -O``, and this guard is the ONLY thing enforcing the
+    invariant that makes the sha256 pinning meaningful. A guard that
+    evaporates under a flag is a guard that will one day be relied upon
+    and not there.
+    """
+    if before != after:
+        raise RuntimeError(
+            f"{lane} log mutated during {operation} — sidecar writes must "
+            f"never touch the canonical log")
+
+
 def _records(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()]
 
@@ -343,8 +360,7 @@ def main(argv: list[str] | None = None) -> None:
         report = analyze(log_path, lane, plan)
         sidecar, report_path = write_sidecars(out_dir, report)
         after = _sha256(log_path)
-        assert before == after, f"{lane} log mutated — sidecar write must " \
-                                "never touch the canonical log"
+        require_log_untouched(lane, before, after, "sidecar write")
         kinds = ", ".join(f"{k}={v}" for k, v in
                           sorted(report["by_kind"].items())) or "none"
         print(f"{lane}: {kinds} -> {sidecar} + {report_path}")

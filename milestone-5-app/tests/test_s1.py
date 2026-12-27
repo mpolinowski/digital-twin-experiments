@@ -214,3 +214,35 @@ def test_sim_lane_source_has_no_wall_clock_dependency():
                         and node.func.attr == "Random" and not node.args):
                     offenders.append(f"{name}: unseeded random.Random()")
     assert offenders == []
+
+
+# --- adapter resume integrity (torn-tail backport, m6 discipline) -----------
+def test_adapter_resume_truncates_uncommitted_torn_tail(tmp_path):
+    """This app's adapter copy must heal a torn tail on resume: a writer
+    that appends after a fragment fuses the next record onto it and the
+    reader drops both — silent data loss on the recovery path. The
+    ported adapters are byte-identical across milestones; this pins
+    THIS copy."""
+    from milestone_5_app.adapter import IngestPipeline
+
+    # GIVEN a log with one committed record and a torn fragment after it:
+    log = tmp_path / "ingest.jsonl"
+    seeded = {"event_id": "ING-000001", "type": "heartbeat",
+               "at": "2026-01-01T00:00:00+00:00",
+               "payload": {"source_entity_id": "CAM-224", "seq": 1}}
+    log.write_text(json.dumps(seeded, sort_keys=True)
+                   + "\n" + '{"event_id":"ING-000002","typ',
+                   encoding="utf-8")
+
+    # WHEN a pipeline resumes from it and ingests one wire message:
+    pipe = IngestPipeline(tmp_path, "224")
+    rec = pipe.ingest("cameras/224/mute/state/motion",
+                      json.dumps({"val": "0"}))
+
+    # THEN the fragment is gone and the new record joins as a complete,
+    # parseable line — not fused debris:
+    assert rec is not None
+    assert rec["event_id"] == "ING-000002"   # ids continued from the log
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert all(json.loads(line) for line in lines)

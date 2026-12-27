@@ -82,10 +82,12 @@ class Recommendation:
     evidence: tuple          # the exact event ids the finding derives from
 
 
-def recommend(findings: list[deviation.Finding],
-              lane: str) -> list[Recommendation]:
+def recommend(findings: list[deviation.Finding]) -> list[Recommendation]:
     """Findings -> ADVISORY recommendations, one per finding whose kind
-    has a seed rule. Pure: no I/O, no execution, no write-back."""
+    has a seed rule. Pure: no I/O, no execution, no write-back.
+
+    Advice is keyed on finding KIND, not on lane — the signature used to
+    promise lane scoping it never delivered; dropped rather than fake."""
     recs: list[Recommendation] = []
     for i, f in enumerate(findings, start=1):
         template = SEED_RULES.get(f.kind)
@@ -111,7 +113,7 @@ def analyze(log_path: Path, lane: str,
     truth for findings) and build the recommendation report. No writes."""
     events = deviation._records(log_path)
     findings = deviation.scan_lane(events, plan, lane)
-    recs = recommend(findings, lane)
+    recs = recommend(findings)
     by_rule: dict[str, int] = {}
     for r in recs:
         by_rule[r.rule] = by_rule.get(r.rule, 0) + 1
@@ -180,8 +182,8 @@ def main(argv: list[str] | None = None) -> None:
         report = analyze(log_path, lane, plan)
         sidecar, report_path = write_sidecars(out_dir, report)
         after = deviation._sha256(log_path)
-        assert before == after, f"{lane} log mutated — recommendations " \
-                                "must never touch the canonical log"
+        deviation.require_log_untouched(lane, before, after,
+                                        "recommendation run")
         rules = ", ".join(f"{k}={v}" for k, v in
                           sorted(report["by_rule"].items())) or "none"
         print(f"{lane}: {len(report['recommendations'])} recommendation(s) "
