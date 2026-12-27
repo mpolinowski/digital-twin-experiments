@@ -483,3 +483,55 @@ self-certified without tool output)*
   `assets/` is Mike's, recordings are his to cut.
 
 Gate status: **EXIT TEST VERIFIED — milestone 5 complete.**
+
+---
+
+## Review verification + fixes — `REVIEW.md` (unattended hardening pass)
+
+Every claim re-checked with tool output before any code moved; every
+confirmed defect fixed with a regression test. Transcripts in
+`/tmp/opencode/m5-review/`.
+
+### Claims verified (evidence, not vibes)
+
+| Claim | Verdict | How verified |
+| --- | --- | --- |
+| Suite 33 passed, real files, no mocks | ✅ | `uv run pytest tests/` at review time: 33 passed |
+| Adapter byte-identical to m3, zero truncate sites | ✅ | diff vs m3: prog-name only; grep confirmed no `_truncate_uncommitted_tail` in this copy while m6's has it (2 sites) |
+| Torn tail fuses into the next append | ✅ mechanism | m6's chaos `torn_tail` scenario proved the fusion on real files; m5's adapter shares the write seam (`open("a")`, no EventStore heal on the write path) |
+| `recommend()`'s `lane` param is dead | ✅ | body read end-to-end: never referenced; caller at predictive.py:114 passes it; report's `"lane"` comes from `analyze()` |
+| Sacred-log guard is a bare `assert` | ✅ | deviation.py:346 / predictive.py:183 — `assert before == after`, stripped under `python -O` |
+| Oracle sha256 pin test-gated | ✅ | `test_viewer.py` ORACLE_SHA256; sha re-checked at fix time: `2a50445c…d6d40` intact before and after every change |
+| tz-aware stamps everywhere | ✅ | `+00:00` confirmed in lane logs; no naive/aware fault line here |
+
+### Fixes shipped (one regression test each)
+
+- **adapter torn tail** (the High): m6's `_truncate_uncommitted_tail`
+  backported — `_resume_from_log` cuts any unterminated tail before
+  the first append, so a crash-restart can never fuse debris into the
+  next committed record (silent evidence loss, gone). WAL recovery,
+  not rewriting committed data; readers keep quarantining as defense
+  in depth. — `test_s1.py`.
+- **sacred-log guard survives `-O`**: shared
+  `deviation.require_log_untouched(lane, before, after, operation)`
+  raising `RuntimeError` — an assert that evaporates under a flag is
+  the review's exact words, and it was right. Both CLI loops (deviation
+  + predictive) now call it. — `test_s3.py`: direct refusal test PLUS
+  a subprocess-under-`python -O` proof that the guard still fires when
+  every assert would have vanished.
+- **dead `lane` parameter dropped** from `recommend()` and its caller;
+  the docstring now says what the advice is keyed on (finding kind),
+  instead of the signature promising lane scoping the body never
+  delivered.
+
+### Suite + live checks
+
+- `uv run pytest tests/` — **36 passed** (33 pre-review + torn-tail +
+  2 guard tests).
+- Live CLI smoke through the NEW guard: `m5-deviation` and
+  `m5-predictive` both ran both lanes, wrote sidecars, and the oracle
+  sha256 is `2a50445c…d6d40` after — **ORACLE INTACT**.
+- No HTTP surface, no deploy dir: the m4/m6 404-trap class does not
+  apply to this lane (review's own scope note, confirmed).
+
+Gate status: **REVIEW FIXES VERIFIED — suite 36/36, oracle intact.**
