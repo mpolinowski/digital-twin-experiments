@@ -27,6 +27,7 @@ m3-health = "milestone_3_app.health:main"
 m3-viewer = "milestone_3_app.viewer:main"
 m3-registration = "milestone_3_app.registration:main"
 m3-perception = "milestone_3_app.perception:main"
+m3-retention = "milestone_3_app.retention:main"
 
 [dependency-groups]
 dev = [

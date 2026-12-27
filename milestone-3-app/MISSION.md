@@ -298,30 +298,30 @@ the adapter holds no accumulated state, correlation is a read-side concern
 
 ### L5 — Retention design (2.5)
 
-- [ ] `retention.py`: per-event-class retention policy (design + doc now;
+- [x] `retention.py`: per-event-class retention policy (design + doc now;
       **enforcement/drills land in milestone-6-app 5.5**).
-- [ ] Compaction + snapshot boundary semantics documented; recovery = replay
+- [x] Compaction + snapshot boundary semantics documented; recovery = replay
       (rehearse on a real snapshot: compacted snapshot replays to identical state).
 - Gate: test output (snapshot→replay reproduces) + retention policy doc committed
 
 ## Exit test (whole app)
 
-- [ ] Broker kill mid-shift → twin names which sources gapped and for how long,
+- [x] Broker kill mid-shift → twin names which sources gapped and for how long,
       replays clean afterwards.
-- [ ] "camera offline" ≠ "broker down" ≠ "torn tail" — all three distinguishable
+- [x] "camera offline" ≠ "broker down" ≠ "torn tail" — all three distinguishable
       from the log alone.
-- [ ] One planted perception failure per run, caught and named.
+- [x] One planted perception failure per run, caught and named.
 
 ## Success criteria (whole app)
 
-- [ ] The twin listens over MQTT with Sparkplug-style discipline: declarative
+- [x] The twin listens over MQTT with Sparkplug-style discipline: declarative
       mapping, per-source sequence, birth/death lifecycle, gap events (L2–L3).
-- [ ] The health doc is a pure function of (events, t) and renders in the viewer
+- [x] The health doc is a pure function of (events, t) and renders in the viewer
       (L3).
-- [ ] Perception: detections carry provenance, overlay the feed, register to the
+- [x] Perception: detections carry provenance, overlay the feed, register to the
       scene, and the planted perception failures are each caught and named (L4).
-- [ ] Retention policy designed + snapshot/replay rehearsed (L5).
-- [ ] pytest green at every phase; emulator-driven tests network-free; read-only
+- [x] Retention policy designed + snapshot/replay rehearsed (L5).
+- [x] pytest green at every phase; emulator-driven tests network-free; read-only
       invariant never broken.
 - [ ] Evidence committed: canonical logs, demo transcripts, Mike's recordings →
       `assets/`.
@@ -667,3 +667,96 @@ Gate status: **L3 VERIFIED** — proceeding to L4.
   torn tail, or corrupt records).
 
 Gate status: **L4 VERIFIED** — proceeding to L5.
+
+### L5 — Retention design (2026-12-27)
+
+- pytest **113/113 green** (L1 10 + L2 24 + L3 23 + L4 33 + L5 23): no
+  mocks, no network — real sqlite files, real event logs. Every rehearsal
+  compares a full state fingerprint: all 15 tables, order-insensitive row
+  lists, duplicates included. "Identical state" means the same facts, not
+  the same physical order — and the tests hold both paths to it.
+- **Policy design (ROADMAP 2.5):** `ClassPolicy` for every declared
+  registry class, fail-closed — `policy_for` raises on an undeclared class
+  (no silent default). Three tiers: **ledger** (27 business-fact classes,
+  every line is evidence), **telemetry** (4), **lifecycle** (3). `state`
+  is `projected` (has a projector; folds into snapshots losslessly) vs
+  `log-only` (state lives in read-side pure docs; recovery is a full
+  re-read) — pinned to the store's `PROJECTORS` table by the consistency
+  check, so policy/registry/store cannot drift apart silently
+  (`m3-retention policy --check`). `log_retention = forever` for EVERY
+  class: append-only is an invariant, not a per-class choice — in an
+  append-only world the only storage retention can reclaim is
+  payload-adjacent blobs: `snapshot_captured` JPEGs, 30 days hot
+  (2 592 000 s) for operational runs; committed evidence runs pin their
+  blobs in the repo and are never expired; expiry (m6 enforces) is
+  recorded, never silent, and a citation degrades to "blob expired" —
+  never a broken citation. Enforcement (cadence, expiry, drills) is
+  milestone-6-app 5.5, whose MISSION already pins the shape: compaction
+  writes a NEW snapshot, the store stays append-only.
+- **Snapshot boundary semantics:** a snapshot is a NEW file
+  (`SNAP-<seq>-<sha8>.json`) citing its derivation — boundary event
+  id/seq, covered lines + bytes, sha256 of the covered prefix, registry +
+  retention versions, findings-sidecar state at snapshot time. The dump
+  is **data-only** (INSERTs, FK-topological table order —
+  `PRAGMA foreign_keys = ON`): the schema is the store's own contract and
+  `Store` applies it on restore; a full `iterdump` would collide with it,
+  and a snapshot embedding the schema invites exactly the drift the
+  version checks exist to catch. Snapshots are new files only — re-taking
+  at an existing boundary is refused, never overwritten; the physical log
+  is byte-pinned before/after in tests and sha256-identical in the
+  evidence run.
+- **Recovery = replay, rehearsed on real logs (the headline):** snapshot
+  → restore → replay the tail after the boundary → state-identical to a
+  full replay of the same log, all 15 tables:
+  - committed m1 log (263 events, final boundary, empty tail): 155 rows,
+    `identical: true`;
+  - **run-m3 pair** (266 events + findings sidecar whose one finding is
+    resolved THROUGH the log at EV-000266), boundary EV-000133: 133 tail
+    events, 157 rows, `identical: true` — the ON CONFLICT /
+    resolved-protection path proven end-to-end: the sidecar says `open`
+    (append-only, never rewritten), the dump carries the open mirror, the
+    tail resolves it, the final re-sync does not reopen it — FND-W-001
+    lands `resolved`, `event_id NULL` (sidecar-mirrored);
+  - seeded scenario log, mid boundary EV-000160: 103 tail events,
+    `identical: true`;
+  - plus a finding opened before the boundary and resolved AFTER it
+    (planted sidecar + `finding_resolved` EV-000264, boundary 263):
+    recovery reproduces the full replay's row exactly.
+- **Refusals are loud and name the fallback — full replay from the log,
+  which always works:** log truncated below the boundary; one byte
+  altered inside the covered prefix (the prefix hash catches it); foreign
+  snapshot format / retention major / registry version (m6's 5.6 schema
+  versioning is the seam that will relax the registry pin with
+  migrations); recovery into an existing database (recovery builds a
+  fresh projection, never patches); boundary that is not a committed
+  record. A **torn tail after the boundary** is not a refusal: the
+  store's quarantine discipline applies (debris → `.torn`, announced),
+  recovery still equals the full replay of the healed log — pinned.
+- **CLI:** `m3-retention policy [--check]` — one mode, one JSON document
+  (the evidence run caught the first cut printing two documents back to
+  back — hostile to piping; fixed + pinned); `snapshot --events
+  [--boundary-seq] [--out-dir]`; `rehearse --events --snapshot` (exit 0
+  only when `identical`). Default snapshot placement:
+  `run/entity-snapshots/` — a newly declared location (`run/snapshots/`
+  belongs to the ingest stream's camera blobs, L2; the run/ layout names
+  files, not directories, so the directory is declared here).
+- **Registry: no bump — 3.1.0 stands.** Retention adds no kinds and no
+  classes; the policy table keys off the declared 34, and its consistency
+  report pins it to the store's projector table.
+- Decisions logged: (1) data-only dump vs full `iterdump` — rationale
+  above; (2) the six ingestion-lifecycle classes live in the ingest
+  stream (`ING-` ids, adapter-written): the policy covers the declared
+  vocabulary, snapshots cover the entity log — snapshotting an ingest log
+  fails loudly at replay (no projector), not silently; (3) the policy
+  doc is the module docstring + this entry (the entity map carries
+  `retention.py` as the module; no separate doc file was planned).
+- **Success-criteria status:** five of six checked — each proven by tool
+  output in the entries above. The sixth (evidence → `assets/`) stays
+  open by design: canonical logs + snapshot blobs are committed (L2),
+  demo transcripts are evidence-run artifacts referenced from this file
+  (repo convention — evidence runs live in `/tmp/opencode/` and are
+  quoted here), and the recordings are Mike's per the split (agent
+  produces screenshots + transcripts; video stays with Mike).
+
+Gate status: **L5 VERIFIED** — all legs + exit test proven; milestone-3
+build complete (pending Mike's review + `assets/` recordings).
