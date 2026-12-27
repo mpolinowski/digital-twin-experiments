@@ -125,7 +125,7 @@ assert on what survives.
 | `api/server.py` | HTTP surface (R1, hardened from 3.4): stdlib `http.server`, `/v1/` routes |
 | `consumer.py`, `hierarchy.py`, `statemachine.py`, `kpi.py`, `alarms.py`, `adapter.py`, `lifecycle.py`, `health.py`, `process.py`, `quality.py`, `scenarios.py`, `store.py`, `registry.py`, `emulator.py`, `motion.py`, `zones.py` | Ported m4 core — unchanged except package names; the ported suite is the contract against drift |
 
-## Evidence
+## Run artifacts
 
 `run/` artifacts are gitignored — they regenerate from the commands above;
 the recorded verification lives in [MISSION.md](MISSION.md).
@@ -137,23 +137,83 @@ the recorded verification lives in [MISSION.md](MISSION.md).
 | `run/final-drill*/`, `run/review-drill*/` (+ `-backup*/`) | drill + backup dirs | The R4 exit-test arc: feed → snapshot → simulated disk loss → restore → replay → health doc shows recovery |
 | `run/events.jsonl` | the canonical shift | Same log every milestone produces; the drills attack it, the retention rules never prune it |
 
-## Screenshots — shot list (to capture)
+## Evidence, captured
 
-Files land in `assets/`, committed as-is; never regenerated or renamed by
-the agent. Each caption cites the gate the shot proves.
+What the gates look like, run for real. This is infrastructure, so the
+evidence is reproducible: the commands and their actual output, not static
+images. The one rendered visual — the chaos timeline — lives in
+[`assets/`](assets/), embedded under R3.
 
-- [ ] `m6-01-stack-healthy.png` — `docker compose ps`: broker + twin +
-      gateway + consumer, every service healthy (R1).
-- [ ] `m6-02-gateway-denial.png` — `docker compose logs gateway`: a denied
-      caller at the edge, the twin never even sees it (R1, authn/RBAC).
-- [ ] `m6-03-chaos-timeline.svg` — the rendered chaos timeline
-      (`m6-chaos --svg`): injection, observation, assertion in one view (R3).
-- [ ] `m6-04-chaos-terminal.png` — a chaos run in the terminal: inject →
-      observe → assert arc for one named injection (R3).
-- [ ] `m6-05-recovery-drill.png` — the exit test arc: snapshot → simulated
-      disk loss → restore → replay → health doc shows recovery (R4).
-- [ ] `m6-06-versioned-replay.png` — `m6-versioning replay` on the m1 log:
-      old events tagged, replayed under the new schema, nothing rewritten (R5).
+### R1 — the stack comes up healthy; the edge refuses what it cannot grant
+
+    $ docker compose ps -a
+    NAME                 IMAGE           SERVICE    STATUS                        PORTS
+    m6-twin-broker-1     m6-broker:dev   broker     Up About a minute (healthy)   127.0.0.1:18883->1883/tcp
+    m6-twin-consumer-1   m6-app:dev      consumer   Exited (0)
+    m6-twin-gateway-1    m6-app:dev      gateway    Up 54 seconds (healthy)       127.0.0.1:8799->8799/tcp
+    m6-twin-twin-1       m6-app:dev      twin       Up About a minute (healthy)   8799/tcp
+
+Broker + twin + gateway: healthy. The consumer is a one-shot reporter, so
+`Exited (0)` IS its health — it rendered its shift report through the
+gateway and exited clean. The twin publishes no host port; the gateway's
+loopback bind is the only surface in the entire stack.
+
+A tokenless caller is turned away at the edge, and the denial lands in the
+gateway's log with the reason that caused it. The twin never even sees it:
+
+    $ curl -s -i http://127.0.0.1:8799/v1/health        # no bearer token
+    HTTP/1.0 401 Unauthorized
+    {
+      "detail": "Authorization: Bearer <token> is required — every route, including health",
+      "error": "unauthorized"
+    }
+
+    # docker compose logs gateway — one JSON line per request:
+    {"action": null, "at": "2026-12-27T13:04:44.194397+00:00", "decision": "unauthorized", "method": "GET", "path": "/v1/health", "status": 401, "subject": null, "why": "missing or unknown bearer token"}
+
+### R3 — chaos: inject → observe → assert
+
+![Chaos timeline — four named injections, each inject → observe → assert](assets/m6-03-chaos-timeline.svg)
+
+    $ uv run m6-chaos --run-dir run/chaos --seed 7 --svg run/chaos/timeline.svg
+    network_partition  [PASS]  0.0006s
+    broker_restart     [PASS]  0.0004s
+    torn_tail          [PASS]  0.0005s
+    clock_skew         [PASS]  0.0002s
+    latency (own measurement, n=10): min 0.012 / median 0.012 / mean 0.016 / max 0.042 ms
+    ALL SCENARIOS PASSED
+
+Every assertion is a dot in the timeline above: the blind window names its
+real bounds, a restart re-reads the log instead of re-writing history, a
+torn tail is truncated as WAL recovery (never fused into the next record),
+a backdated clock is named, not absorbed. Same seed = byte-identical logs.
+
+### R4 — the exit test: the log survives a disk that no longer exists
+
+    $ uv run m6-recovery drill --run-dir run/recovery-drill --backup-dir run/recovery-drill-backup
+    recovery drill — PASS
+    [ok] snapshot    SNAP-ING-000007-e006adab.json
+                     sha256 e006adaba673cc5b20b59077638d97fe213233c000f670f8c3afe70d4af4d768
+    [ok] disk_loss   ingest.jsonl lost (1566 bytes) — the backup survived
+    [ok] restore     sha256 e006adaba673cc5b20b59077638d97fe213233c000f670f8c3afe70d4af4d768
+    [ok] replay      resumed_from ING-000007, ids_unique True
+    [ok] health_doc  online, open_gaps 0, log_torn False
+
+The two sha256 strings are the same string. The canonical log came back
+byte-for-byte from a disk that no longer exists.
+
+### R5 — old logs replay under the new schema, nothing rewritten
+
+    $ uv run m6-versioning replay ../milestone-1-app/run/events.jsonl
+    replay: ../milestone-1-app/run/events.jsonl
+      registry:      3.1.0
+      events:        263
+      schema canonical/1: 263
+      migrated:      263 (already current: 0)
+      verdict:       REPLAYABLE
+
+The m1 log — written before this registry existed — replays clean under
+3.1.0. Read-only; the original bytes are never touched.
 
 ## Naming guard
 

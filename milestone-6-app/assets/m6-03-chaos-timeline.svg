@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="480" font-family="monospace" font-size="12">
+<rect width="1200" height="480" fill="#101418"/>
+<text x="40" y="28" fill="#e0e0e0">chaos timeline — seed 7 (sim-clock seconds from origin)</text>
+<text x="40" y="84" fill="#2e7d32">network_partition [PASS]</text>
+<line x1="260" y1="100" x2="1140" y2="100" stroke="#37474f" stroke-width="1"/>
+<line x1="260.0" y1="92" x2="260.0" y2="108" stroke="#90a4ae" stroke-width="1"/>
+<text x="260.0" y="122" text-anchor="start" fill="#90a4ae">network partition</text>
+<line x1="260.0" y1="92" x2="260.0" y2="108" stroke="#90a4ae" stroke-width="1"/>
+<text x="260.0" y="134" text-anchor="start" fill="#90a4ae">mid-outage health doc</text>
+<line x1="1111.6129032258063" y1="92" x2="1111.6129032258063" y2="108" stroke="#90a4ae" stroke-width="1"/>
+<text x="1111.6129032258063" y="122" text-anchor="end" fill="#90a4ae">transport heal</text>
+<circle cx="1140.0" cy="100" r="5" fill="#66bb6a"><title>declared_death_with_reason — transport loss is declared by the connection side, with the reason</title></circle>
+<circle cx="1140.0" cy="100" r="5" fill="#66bb6a"><title>named_gap_with_real_bounds — the blind window names its real bounds; the missed count is never invented</title></circle>
+<circle cx="1140.0" cy="100" r="5" fill="#66bb6a"><title>rebirth_recorded — the first message after heal announces the rebirth</title></circle>
+<circle cx="1140.0" cy="100" r="5" fill="#66bb6a"><title>no_silent_data_loss — append-only: pre-partition bytes untouched, every wire present, seq contiguous</title></circle>
+<circle cx="1140.0" cy="100" r="5" fill="#66bb6a"><title>mid_outage_broker_down — during the outage the doc says broker_down, not a guess</title></circle>
+<circle cx="1140.0" cy="100" r="5" fill="#66bb6a"><title>clean_recovery — after heal: online, gap closed by the rebirth</title></circle>
+<circle cx="1140.0" cy="100" r="5" fill="#66bb6a"><title>no_false_pagination — a recovered source pages nobody</title></circle>
+<text x="40" y="174" fill="#2e7d32">broker_restart [PASS]</text>
+<line x1="260" y1="190" x2="1140" y2="190" stroke="#37474f" stroke-width="1"/>
+<line x1="260.0" y1="182" x2="260.0" y2="198" stroke="#90a4ae" stroke-width="1"/>
+<text x="260.0" y="212" text-anchor="start" fill="#90a4ae">network partition</text>
+<line x1="1098.095238095238" y1="182" x2="1098.095238095238" y2="198" stroke="#90a4ae" stroke-width="1"/>
+<text x="1098.095238095238" y="212" text-anchor="end" fill="#90a4ae">broker restart</text>
+<line x1="1098.095238095238" y1="182" x2="1098.095238095238" y2="198" stroke="#90a4ae" stroke-width="1"/>
+<text x="1098.095238095238" y="224" text-anchor="end" fill="#90a4ae">process restart</text>
+<circle cx="1140.0" cy="190" r="5" fill="#66bb6a"><title>resume_accounting_not_duplicated — 1 gap records total — the restart re-reads the log, it does not re-write history</title></circle>
+<circle cx="1140.0" cy="190" r="5" fill="#66bb6a"><title>gap_window_rebuilt_from_log — the blind-window start survives the restart (rebuilt from the log, not lost with the process)</title></circle>
+<circle cx="1140.0" cy="190" r="5" fill="#66bb6a"><title>seq_continues_from_log — seq continues from the log — a restart never renumbers</title></circle>
+<circle cx="1140.0" cy="190" r="5" fill="#66bb6a"><title>event_ids_collision_free — ING- ids continue from the log&#x27;s counter — no collision</title></circle>
+<circle cx="1140.0" cy="190" r="5" fill="#66bb6a"><title>no_phantom_seq_holes — the resume scan names nothing that did not happen</title></circle>
+<circle cx="1140.0" cy="190" r="5" fill="#66bb6a"><title>no_silent_data_loss — append-only: pre-restart bytes untouched</title></circle>
+<circle cx="1140.0" cy="190" r="5" fill="#66bb6a"><title>clean_recovery — after the broker comes back: online, window closed</title></circle>
+<text x="40" y="264" fill="#2e7d32">torn_tail [PASS]</text>
+<line x1="260" y1="280" x2="1140" y2="280" stroke="#37474f" stroke-width="1"/>
+<line x1="260.0" y1="272" x2="260.0" y2="288" stroke="#90a4ae" stroke-width="1"/>
+<text x="260.0" y="302" text-anchor="start" fill="#90a4ae">torn tail</text>
+<circle cx="260.0" cy="280" r="5" fill="#66bb6a"><title>reader_sees_tear — the reader names the tear; the fragment is never parsed as an event</title></circle>
+<circle cx="260.0" cy="280" r="5" fill="#66bb6a"><title>doc_flags_torn — no death stands over a torn tail — state is honestly unknowable</title></circle>
+<circle cx="260.0" cy="280" r="5" fill="#66bb6a"><title>no_silent_data_loss — the tear sits AFTER the committed bytes; nothing before it moved</title></circle>
+<line x1="260.0" y1="272" x2="260.0" y2="288" stroke="#90a4ae" stroke-width="1"/>
+<text x="260.0" y="314" text-anchor="start" fill="#90a4ae">writer restart</text>
+<line x1="260.0" y1="272" x2="260.0" y2="288" stroke="#90a4ae" stroke-width="1"/>
+<text x="260.0" y="326" text-anchor="start" fill="#90a4ae">process restart</text>
+<circle cx="1140.0" cy="280" r="5" fill="#66bb6a"><title>uncommitted_tail_truncated — the fragment was never committed — truncating it is WAL recovery, not rewriting data</title></circle>
+<circle cx="1140.0" cy="280" r="5" fill="#66bb6a"><title>no_fused_line — the old behavior fused fragment + next record into one corrupt line the reader drops — silent loss; now every line stands alone (birth + 2 wires before the tear, 1 wire after)</title></circle>
+<circle cx="1140.0" cy="280" r="5" fill="#66bb6a"><title>committed_prefix_intact — truncation removed only the uncommitted tail</title></circle>
+<circle cx="1140.0" cy="280" r="5" fill="#66bb6a"><title>seq_and_ids_continue — seq and event ids continue from the log after recovery</title></circle>
+<circle cx="1140.0" cy="280" r="5" fill="#66bb6a"><title>clean_recovery — after the writer comes back: the source is online again</title></circle>
+<text x="40" y="354" fill="#2e7d32">clock_skew [PASS]</text>
+<line x1="260" y1="370" x2="1140" y2="370" stroke="#37474f" stroke-width="1"/>
+<line x1="260.0" y1="362" x2="260.0" y2="378" stroke="#90a4ae" stroke-width="1"/>
+<text x="260.0" y="392" text-anchor="start" fill="#90a4ae">clock skew</text>
+<circle cx="1140.0" cy="370" r="5" fill="#66bb6a"><title>skew_named_not_absorbed — clock_skew_records=1 — the doc names the skew so silent_for can be adjudicated against a known-bad stamp</title></circle>
+<circle cx="1140.0" cy="370" r="5" fill="#66bb6a"><title>last_seen_never_regresses — arrival order wins: the fresh record holds last-seen</title></circle>
+<circle cx="1140.0" cy="370" r="5" fill="#66bb6a"><title>no_false_death — a backdated stamp does not fabricate a dead source</title></circle>
+<circle cx="1140.0" cy="370" r="5" fill="#66bb6a"><title>timeline_intact — the skewed record keeps its arrival position; the log&#x27;s line order stays the timeline</title></circle>
+<circle cx="1140.0" cy="370" r="5" fill="#66bb6a"><title>no_false_pagination — a live source with a lagging clock pages nobody</title></circle>
+</svg>
