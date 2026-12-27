@@ -41,9 +41,19 @@ never rewrites it.
                                     # inject -> observe -> assert;
                                     # same seed = byte-identical logs;
                                     # --svg renders the timeline visual
+    uv run m6-recovery drill \
+        --run-dir run/recovery-drill \
+        --backup-dir run/recovery-drill-backup
+                                    # the exit test: feed -> snapshot ->
+                                    # simulated disk loss -> restore ->
+                                    # replay -> health doc shows
+                                    # recovery; also: snapshot (cadence,
+                                    # new files only) and retention
+                                    # (blob expiry recorded, log never
+                                    # pruned; dry by default, --apply)
 
-Later phases add their own scripts (recovery drill, versioning) — one
-per phase, per the entity map in MISSION.md.
+Later phases add their own scripts (versioning) — one per phase, per
+the entity map in MISSION.md.
 
 ## Naming guard
 

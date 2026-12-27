@@ -43,6 +43,10 @@ m6-observability = "milestone_6_app.observability:main"
 # injects. Same seeded run twice = byte-identical logs, or the suite
 # is lying about determinism.
 m6-chaos = "milestone_6_app.chaos.runner:main"
+# Recovery drills (R4): snapshot cadence, the replay drill (milestone
+# 6's exit test), blob retention. m3's retention design, enforced on
+# the ingest side — new files only, the canonical log never shrinks.
+m6-recovery = "milestone_6_app.recovery:main"
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]

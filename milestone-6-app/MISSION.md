@@ -139,12 +139,12 @@ milestone-6-app/
 
 ### R4 — Backup/recovery/retention drills (5.5)
 
-- [ ] `recovery.py`: snapshot cadence; **replay drill** — restore from snapshot
+- [x] `recovery.py`: snapshot cadence; **replay drill** — restore from snapshot
       after **simulated disk loss** → clean replay → health doc shows recovery
       (the exit test).
-- [ ] **Retention enforcement** (from m3's L5 design): compaction writes a **new**
+- [x] **Retention enforcement** (from m3's L5 design): compaction writes a **new**
       snapshot; the canonical log is never rewritten in place.
-- [ ] Gate: test output (disk-loss drill: snapshot → restore → replay → health
+- [x] Gate: test output (disk-loss drill: snapshot → restore → replay → health
       doc) + recovery transcript
 
 ### R5 — Schema + model versioning (5.6)
@@ -157,9 +157,9 @@ milestone-6-app/
 
 ## Exit test (whole app)
 
-- [ ] Restore from snapshot after a **simulated disk loss**.
-- [ ] Replay clean.
-- [ ] The health doc shows the recovery.
+- [x] Restore from snapshot after a **simulated disk loss**.
+- [x] Replay clean.
+- [x] The health doc shows the recovery.
 
 ## Success criteria (whole app)
 
@@ -415,4 +415,63 @@ self-certified without tool output)*
   `measure_latency` states its seam (no fsync) in its own output — a
   number without its measurement definition is a rumor.
 
-Gate status: **R3 VERIFIED** — R4 (recovery drills) open.
+### R4 — verified 2026-12-27 (`recovery.py`, committed with this entry)
+
+- **Built:** `src/milestone_6_app/recovery.py` — snapshot cadence, the
+  rehearsed replay drill (milestone 6's exit test), blob retention
+  enforcement. Script: `m6-recovery drill|snapshot|retention`. m3's L5
+  design enforced on the ingest side: snapshots are NEW files citing a
+  committed prefix (`SNAP-<boundary>-<sha8>.json`), the canonical log is
+  never rewritten by any operation here (a test pins its bytes), and a
+  snapshot whose derivation no longer holds is refused loudly, naming
+  the fallback — full replay from the log, which always works.
+- **The drill, phase by phase, each citing evidence off real files:**
+  feed (real pipeline + monitor, seeded SimClock) → snapshot (manifest
+  + prefix sha256) → **simulated disk loss** (real unlink; the backup
+  survives) → restore (new file, validated against the manifest —
+  sha + line count or it is removed and refused) → replay through the
+  REAL resume path (seqs continue 1..8, ids unique, no reset, no
+  duplicates) → health doc shows recovery (online, 0 open gaps, no torn
+  or corrupt lines). The first drill run FAILED its own snapshot phase
+  — the drill had no lifecycle monitor, so no birth record existed;
+  fixed by wiring the monitor pair exactly as the chaos harness does.
+  The drill caught its own author's bug before the gate ever saw it.
+- **Retention (m3 L5 policy, enforced):** `log_retention` is `forever`
+  — no operation here prunes a log line. What retention may reclaim is
+  payload-adjacent blobs only (camera JPEGs, 30 days hot). Expiry is
+  recorded in an append-only ledger (`retention.jsonl`), never silent;
+  already-recorded expiries are not re-recorded; applying is explicit
+  (`--apply`), the default is a dry report. A citation degrades to
+  "blob expired" — it never becomes a broken citation.
+- **Cadence is line-count driven** (committed lines past the last
+  snapshot boundary): deterministic, testable; wall-clock cadence is a
+  production seam, deliberately not faked here.
+- **Tests (`tests/test_r4.py`, 18 tests):** snapshot = new files only
+  (same boundary refused), committed-prefix only (torn tail excluded,
+  dirty middle line refused, log bytes pinned), foreign/stale snapshots
+  refused; validation detects truncation AND tampering, naming full
+  replay; restore refuses to overwrite a live log ("that is not
+  recovery") and validates what it wrote; cadence fires on lines not
+  clocks; retention dry-vs-apply, ledger append-only, fresh blobs
+  untouched, citation degradation; the drill end-to-end (all six phases
+  ok, restore sha == snapshot sha, seqs contiguous) and its refusal of
+  a dirty run dir; CLI exit codes. Suite: **63/63**
+  (`uv run pytest tests/`, R1 17 + R2 14 + R3 14 + R4 18).
+- **Mutation probe (`/tmp/opencode/m6-r4/probe.txt`):** sabotaging
+  `_scan_committed` to certify torn tails → the committed-prefix test
+  FAILS (`assert snap["covered_lines"] == 3`); control passes before
+  and after. The assertions bite.
+- **Gate evidence** (`/tmp/opencode/m6-r4/gate-transcript.txt`): suite
+  transcript (63/63), drill CLI transcript (exit 0, every phase
+  evidence-cited), determinism (two drills → byte-identical restored
+  logs, sha256 `5d08ff9e…36c91`), probe, sacred-artifact check.
+- **Sacred artifacts:** m1 canonical log sha256 `b828439a…7c1`
+  unchanged (re-checked after the gate run).
+- **Deviations / decisions (logged):** the drill's `created_at` is wall
+  clock (manifest metadata — the covered bytes and the drill's own
+  evidence are deterministic, proven by the byte-identical logs); a
+  corrupt line in the middle of a log blocks snapshotting by design (a
+  snapshot certifies committed data; fix the log first, and the R3 WAL
+  truncation owns the tail).
+
+Gate status: **R4 VERIFIED** — R5 (schema versioning) open.
