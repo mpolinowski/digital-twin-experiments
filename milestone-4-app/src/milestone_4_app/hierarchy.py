@@ -169,6 +169,7 @@ class EntityRow:
     step: str | None        # last step (created step, then each passed)
     created_line: int
     ended: bool = False     # rejected/disposed: position frozen, still known
+    order_id: str | None = None   # lineage: which order this unit serves
 
 
 class EntityIndex:
@@ -191,7 +192,8 @@ class EntityIndex:
             if entity_id and kind in registry.KINDS:
                 self.entities[entity_id] = EntityRow(
                     entity_id=entity_id, kind=kind,
-                    step=payload.get("step"), created_line=line_number)
+                    step=payload.get("step"), created_line=line_number,
+                    order_id=payload.get("order_id"))
         elif etype == "entity_step_passed":
             row = self.entities.get(payload.get("entity_id") or "")
             if row is not None and payload.get("step"):
@@ -227,8 +229,12 @@ def _kind_of(entity_id: str) -> str | None:
     return None
 
 
-def _step_union(tree: dict) -> dict[str, str]:
-    """step → node, derived from the placements (never a second table)."""
+def step_center_map(tree: dict) -> dict[str, str]:
+    """step → work-center node, derived from the placements (never a second table).
+
+    Public API: statemachine.py folds machine state off the same map —
+    one derivation, two consumers, no drift between them.
+    """
     union: dict[str, str] = {}
     for kind, placement in (tree.get("placements") or {}).items():
         for step, node in (placement.get("steps") or {}).items():
@@ -322,7 +328,7 @@ def resolve_record(record: dict, index: EntityIndex, tree: dict,
     # 4. step-only events (count boundaries): the step's work-center.
     step = payload.get("step")
     if isinstance(step, str) and step:
-        node = _step_union(tree).get(step)
+        node = step_center_map(tree).get(step)
         if node is not None:
             return Resolution(path=path_ids(tree, node), basis="step",
                               subject=None)
@@ -432,7 +438,7 @@ def check_consistency() -> dict:
     # The step vocabulary is the ported floor's: every declared placement
     # step must be a physical zone step, and every zone step must have a
     # placement. Drift in either direction is caught here.
-    union = _step_union(tree)
+    union = step_center_map(tree)
     zone_steps = set(STEP_ZONE)
     for step in set(union) - zone_steps:
         problems.append(f"placement step {step!r} is not a floor step")
@@ -520,6 +526,7 @@ if __name__ == "__main__":
 
 __all__ = [
     "HierarchyError", "EntityIndex", "EntityRow", "Resolution", "Unresolved",
-    "load_hierarchy", "node_path", "path_ids", "resolve_record", "resolve_log",
+    "load_hierarchy", "node_path", "path_ids", "step_center_map",
+    "resolve_record", "resolve_log",
     "check_consistency", "dump", "main",
 ]

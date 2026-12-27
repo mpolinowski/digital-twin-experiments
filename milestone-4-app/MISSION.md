@@ -112,12 +112,12 @@ milestone-4-app/
 
 ### C2 — Machine state machines (3.2)
 
-- [ ] `statemachine.py`: states + transitions **as events with guards** (equipment
+- [x] `statemachine.py`: states + transitions **as events with guards** (equipment
       state vocabulary: up-and-busy-on-job-x / down-pre-planned / down-remedial —
       AMS 300-1 dynamic flows).
-- [ ] **No drift:** derived state = pure fold of events; test: fold at every event
+- [x] **No drift:** derived state = pure fold of events; test: fold at every event
       ts == event-derived state, over the real log.
-- [ ] Guards: illegal transitions are **rejected as events** (recorded, not silently
+- [x] Guards: illegal transitions are **rejected as events** (recorded, not silently
       applied).
 - Gate: test output
 
@@ -277,4 +277,55 @@ self-certified without tool output)*
   grounding is ROADMAP stage 3 + MISSION + `references/` as quoted in
   MISSION. Hierarchy work follows the IEC 62264-2 bridge as specified.
 
-Gate status: **C1 VERIFIED** — awaiting C2.
+Gate status: **C2 VERIFIED** — awaiting C3.
+
+### C2 — Machine state machines (2026-12-27)
+
+- **pytest 29/29 green** (C1 12 + C2 17, 0.09s): no mocks, no network.
+- **Vocabulary as data** (`m4-state vocab`): 4 states (idle / up_and_busy /
+  down_pre_planned / down_remedial — AMS 300-1 equipment flows, the job
+  rendered as `up-and-busy-on-job-ORD-2026-0001`), 7 transitions, 3 named
+  guards (`always`, `job_matches`, `reason_present`). Machines are the
+  six work-centers **read from hierarchy.json** — `machines_in` is the
+  only source; an undeclared machine is a loud rejection.
+- **Fold over the real committed log** (`m4-state fold`): 170 machine
+  events derived, 12 applied (6 busy + 6 idle), **0 rejections, exit 0**.
+  Busy windows asserted against a HAND-DERIVED oracle (first material
+  event at a step → the floor's own `count_checked` for that step), not
+  against the code under test: WC-RECV 07:12→08:05, WC-QUAL 08:10→08:10,
+  WC-CUT 08:15→08:16, WC-CANN 08:21→08:22, WC-PACK 08:27→08:40,
+  WC-LOAD 08:45→08:46; every machine idle at `cycle_closed`.
+- **No-drift proof (the gate's headline):** the log folded prefix by
+  prefix — for every k, `derive(records[:k])` is a prefix of the batch
+  derivation, each prefix fold's history is a prefix of the batch
+  history (append-only: the twin never rewrites the past), and the
+  prefix state equals the batch state at that ts. Rejections are
+  append-only too. The fold is pure and deterministic (same events in,
+  byte-identical fold out).
+- **Guards — illegal transitions rejected as recorded events:** job
+  conflict (start on a busy/different job), completion with the wrong
+  job (`job_matches` guard), count at an idle center, fault on an idle
+  center, planned stop without reason (`reason_present`), cycle-closed
+  against a different-order job, and undeclared machines — all rejected
+  with reason + evidence refs (`line`/`event_id`), state untouched.
+  Repetition of an already-true fact (same job arriving twice) is a
+  no-op, not a rejection; `cycle_closed` on an idle center is likewise
+  idempotent (a settled fact repeated, not an anomaly).
+- **Mapping rules (declared, one per event type):** `entity_created` /
+  `entity_step_passed` at step X → `job_started` (job = entity's order,
+  chain of custody via the entity index); `entity_packed` → `job_started`
+  where the box_out stands (no hard-coded step name); `count_checked` →
+  `job_completed` (the floor's own batch boundary); `gate != pass` →
+  `fault_declared`; `entity_rejected/disposed` → `remedial_complete`;
+  `cycle_closed` → `order_cycle_closed` at every center. Declared
+  boundary steps (`shipped`) derive nothing; undeclared steps, unknown
+  entities, and unknown kinds raise `StateError` — refused, exit 1.
+- **Honest absences (logged):** the committed log carries no planned
+  stops, no gate failures, no rejections (clean shift) — so the real-log
+  fold never enters a down state. The vocabulary declares them anyway;
+  synthetic streams exercise every path, and the twin derives only what
+  the log records.
+- **Additive hierarchy changes (C1 surface, tested):** `step_center_map`
+  promoted public (one derivation, two consumers — hierarchy resolve and
+  state fold cannot drift apart); `EntityRow.order_id` for job lineage.
+  C1 suite re-run green after the change.
