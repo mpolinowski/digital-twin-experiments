@@ -96,12 +96,12 @@ milestone-5-app/
 
 ### S1 — DES engine + separate sim log (4.1)
 
-- [ ] `sim/engine.py`: discrete-event engine consuming the same asset model +
+- [x] `sim/engine.py`: discrete-event engine consuming the same asset model +
       process contract; writes `sim/events.jsonl` with `source: "sim"` + **own
       event-id space**.
-- [ ] **Physical log is sacred:** test — sha256 of the physical log before == after
+- [x] **Physical log is sacred:** test — sha256 of the physical log before == after
       any sim run (m1's replay read-only discipline).
-- [ ] Sim events never enter the physical log, untagged or otherwise.
+- [x] Sim events never enter the physical log, untagged or otherwise.
 - Gate: test output (id-space separation, physical-log byte-identity)
 
 ### S2 — What-if = forward simulation (4.2)
@@ -192,4 +192,75 @@ milestone-5-app/
 *(filled per phase: date, commits, gate evidence, deviations — never
 self-certified without tool output)*
 
-Gate status: **OPEN** — awaiting S1 (and the build-vs-present decision).
+### S1 — DES engine + separate sim log (2026-12-27)
+
+- **Port first (commit `8531bc6`):** scoped m3 core (registry/store/
+  process/zones/motion/quality/scenarios/adapter/emulator/mapping.json/
+  lifecycle/health) copied into `src/milestone_5_app/` — byte-identical
+  to m3's ported core except package names (m4 was itself a port of m3,
+  so its files *are* the m3 files, renamed). Smoke: the ported core
+  regenerates the clean log — **263/263 events, sha256
+  `2a50445c058078f255cb087bae1958404f6b4f8fd2299105e02595749f4d6d40`,
+  byte-identical to the m3 oracle**. `paho-mqtt` stays the sole runtime
+  dep (adapter); the sim lane is stdlib-only.
+- **Open decisions resolved (standing build directive; Mike can still
+  override before post 6):**
+  - *#1 build vs present:* **BUILD** — the MISSION is the design doc
+    either way, and the deferrable clause keeps post 6's choice open.
+  - *#2 DES engine:* **hand-rolled** (the recommendation) — the process
+    engine is already a DES in disguise; heapq event queue, one seeded
+    `random.Random`, no SimPy dep to justify.
+  - *#3 port scope:* **m3 core + m1 process core, m4 NOT a dependency**
+    — satisfied by porting m4's files (byte-identical to m3 except
+    names); the sim lane imports nothing from m4.
+- **Oracle deviation (documented):** the ported core emits aware
+  timestamps; m1's committed log is naive. The byte-identity oracle is
+  therefore **m3's log** (`milestone-3-app/run/events.jsonl`), not m1's;
+  the sacred copy is that log copied into `run/` (gitignored per the
+  conventions; digest recorded above and pinned in `tests/test_s1.py`).
+- **DES engine (`sim/engine.py`):** event-queue lane over the same asset
+  model, gates (`quality.py`) and seeded scores (`scenarios.py`). Office
+  half runs the contract's fixed schedule (order → invoices → PO →
+  delivery → OCR → receiving count); the line half (quality → cut →
+  canning → packing → loading → dock) runs single-server stations with
+  rates calibrated from the physical windows. Clean sim: **263 events —
+  same count and same per-type histogram as the physical log** — cycle
+  closes at 10:06 per the contract, 0 registry violations, 0 undeclared
+  types. The exception machinery is mirrored event-for-event: conditional
+  escalate/release (+1), hard fail → reject/draw/adjudicate (+1/+1),
+  false-detection return + reinstate, pool shortfall → reorder, the same
+  seven count boundaries (receiving/quality/cut/canning/packing/loading/
+  shipped), ts_desync backdating, and the unconditional weight draw with
+  the outlier override — so a detector calibrated on one lane reads the
+  other unchanged.
+- **Sim lane envelope:** every record carries `source: "sim"` and an id
+  from its own space (`SIM-nnnnnn`, sequential); the physical lane keeps
+  `EV-` ids and no `source` key. Id spaces proven disjoint (test).
+- **pytest 6/6 green** (`tests/test_s1.py`, 0.07s) — no mocks, no
+  network. Gate evidence:
+  - physical-log sha256 **before == after** any sim run (sacred), and
+    the regenerated physical log matches the oracle digest exactly;
+  - after a sim run the physical log contains no `SIM-` bytes and no
+    record carries a `source` key — sim never enters, untagged or
+    otherwise;
+  - determinism: same seed → byte-identical replay; different seed →
+    different bytes (the seed genuinely drives the rng, no global state
+    smuggling determinism in);
+  - AST scan of the sim lane: no `datetime.now/utcnow/today`, no
+    `time.time/time_ns/monotonic/perf_counter`, no `import time`, no
+    unseeded `random.Random()` — no wall clock, no hidden state;
+  - registry: the sim log validates clean (0 violations, 0 undeclared
+    types) — same asset-model contract, different source.
+- **Naming clarification (deviation):** MISSION prose says
+  `sim/events.jsonl`; the entity map (the fixed authority) says
+  `sim-run/` — the engine writes `sim-run/events.jsonl` (CLI `--run-dir`
+  defaults to it). Prose reads as shorthand for the entity map.
+- **Skill gap (deviation):** the `creating-a-digital-twin` skill is not
+  installed in this environment; grounding = ROADMAP stage 4 + this
+  MISSION, whose §UC3/§4.2 citations (asset-hierarchy.md) are preserved
+  verbatim above.
+- **Digests:** sacred physical copy `run/events.jsonl` =
+  `2a50445c…d6d40` (= m3 oracle); sim smoke log (seed 42, clean) =
+  `a5c8d582a57fcc5b7801eb1d36178a25cf83a91a0f3b93a2bd353d2cce29cbd4`.
+
+Gate status: **S1 VERIFIED — awaiting S2 (what-if).**
