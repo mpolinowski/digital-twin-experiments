@@ -1,0 +1,349 @@
+"""R1 — hardened orchestration + the gateway edge (5.1 + 5.2).
+
+The gate itself is compose-up + the auth transcript (docker proves the
+live wiring; that transcript lives in the verification log). What the
+suite proves is the edge's BRAIN and the port's contract:
+
+1. **Denials are policy tests, not handler tests** (m4's C4 discipline,
+   kept): decide()/authorize() — pure data checks — against the
+   committed policies.json. No handler is involved, because the gateway's
+   whole point is that the twin contains zero authorization logic.
+2. **The route-action map cannot drift**: the gateway's ACTION_MAP
+   mirrors the twin's ROUTES — a test pins the two to the same decisions,
+   so a route added without a policy action fails loudly here first.
+3. **Standalone by discipline**: gateway and consumer import stdlib only
+   (AST whitelist — m4's C5 pattern). The gateway cannot reach into the
+   app's internals; it could be swapped for any Ditto-shaped edge.
+4. **One real loopback end-to-end**: real twin + real gateway + the real
+   committed log on ephemeral loopback ports. No mocks, no external
+   network — the fixture tears the sockets down with the test.
+"""
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import sys
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from milestone_6_app.api import server
+
+APP_DIR = Path(__file__).resolve().parents[1]
+M1_LOG = APP_DIR.parent / "milestone-1-app" / "run" / "events.jsonl"
+GATEWAY_PATH = (APP_DIR / "src" / "milestone_6_app" / "deploy" / "gateway"
+                / "gateway.py")
+POLICIES_PATH = (APP_DIR / "src" / "milestone_6_app" / "api"
+                 / "policies.json")
+
+# The gateway is a deploy artifact, not a package module — loaded by
+# path, exactly as the image runs it (python /opt/gateway/gateway.py).
+_spec = importlib.util.spec_from_file_location("m6_gateway", GATEWAY_PATH)
+gateway = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gateway)
+
+# The full action vocabulary — every action the edge can name.
+ACTIONS = [
+    "read:health", "read:hierarchy", "read:entity", "read:lineage",
+    "read:state", "read:events", "read:kpis", "read:alarms",
+    "read:findings", "read:telemetry",
+]
+
+# Dev tokens — the same shape .env.example ships (config, not code).
+TOKEN_SPEC = ("ops:tok-ops,contractor:tok-con,analytics:tok-analytics,"
+              "auditor:tok-auditor")
+
+
+@pytest.fixture(scope="module")
+def policies():
+    return gateway.load_policies(POLICIES_PATH)
+
+
+@pytest.fixture(scope="module")
+def tokens():
+    return gateway.parse_tokens(TOKEN_SPEC)
+
+
+@pytest.fixture(scope="module")
+def twin():
+    return server.TwinAPI(M1_LOG)
+
+
+def _get(url: str, token: str | None = None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            return resp.status, json.load(resp)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.load(exc)
+
+
+# ---------------------------------------------------------------------------
+# the policy file itself — data the edge trusts, validated loudly
+# ---------------------------------------------------------------------------
+def test_shipped_policies_file_is_valid(policies):
+    assert policies["default"] == "deny"
+    assert set(policies["subjects"]) == {"ops", "contractor", "analytics",
+                                         "auditor"}
+
+
+def test_load_policies_refuses_a_broken_file(tmp_path):
+    bad = tmp_path / "policies.json"
+    bad.write_text('{"default": "allow", "subjects": {}}')
+    with pytest.raises(gateway.GatewayError, match="default must be 'deny'"):
+        gateway.load_policies(bad)
+    bad.write_text("not json at all")
+    with pytest.raises(gateway.GatewayError, match="cannot read policies"):
+        gateway.load_policies(bad)
+
+
+# ---------------------------------------------------------------------------
+# authn — tokens are edge configuration, parsed strictly
+# ---------------------------------------------------------------------------
+def test_parse_tokens_maps_token_to_subject(tokens):
+    assert tokens["tok-ops"] == "ops"
+    assert tokens["tok-con"] == "contractor"
+
+
+@pytest.mark.parametrize("spec,match", [
+    ("ops", "want subject:token"),
+    ("ops:,x:y", "empty subject/token"),
+    ("ops:t,other:t", "duplicate token"),
+    ("", "refuses to serve"),
+])
+def test_parse_tokens_refuses_bad_specs_loudly(spec, match):
+    with pytest.raises(gateway.GatewayError, match=match):
+        gateway.parse_tokens(spec)
+
+
+# ---------------------------------------------------------------------------
+# the route-action map — the twin's routes, mirrored, drift-proofed
+# ---------------------------------------------------------------------------
+def test_gateway_action_map_mirrors_twin_routes():
+    # GIVEN both surfaces' route knowledge:
+    twin_routes = {path: action for path, (action, _) in server.ROUTES.items()}
+    # THEN the gateway grants exactly the same actions for exactly the
+    # same paths — a new twin route without a policy action fails here,
+    # not as an unguarded production endpoint.
+    assert set(gateway.ACTION_MAP) == set(twin_routes)
+    for path, action in twin_routes.items():
+        assert gateway.ACTION_MAP[path] == action
+
+
+def test_route_action_prefix_and_unknown_paths():
+    assert gateway.route_action("/v1/entities/CAN-003") == "read:entity"
+    assert gateway.route_action("/v1/entities") == "read:entity"
+    # Unknown path = no grantable action -> decide() falls through to
+    # default-deny. The gateway never guesses what a path means.
+    assert gateway.route_action("/v1/ghost") is None
+    assert gateway.route_action("/") is None
+
+
+# ---------------------------------------------------------------------------
+# the policy matrix — the edge's decisions, as data (m4's C4 test, ported)
+# ---------------------------------------------------------------------------
+def test_policy_matrix_every_subject_every_action(policies):
+    # ops: full read surface.
+    for action in ACTIONS:
+        allowed, why = gateway.authorize(policies, "ops", action)
+        assert allowed, why
+
+    # contractor: raw log + liveness only — everything else falls through
+    # to default-deny.
+    contractor_allowed = {"read:events", "read:health", "read:telemetry"}
+    for action in ACTIONS:
+        allowed, _ = gateway.authorize(policies, "contractor", action)
+        assert allowed == (action in contractor_allowed), action
+
+    # analytics: deny wins over its broad allow.
+    for action in ACTIONS:
+        allowed, _ = gateway.authorize(policies, "analytics", action)
+        assert allowed == (action != "read:findings"), action
+
+    # auditor: deny wins over its broad allow.
+    for action in ACTIONS:
+        allowed, _ = gateway.authorize(policies, "auditor", action)
+        assert allowed == (action != "read:kpis"), action
+
+
+def test_unknown_subject_is_default_deny(policies):
+    for action in ACTIONS:
+        allowed, why = gateway.authorize(policies, "intruder", action)
+        assert not allowed
+        assert "default" in why
+
+
+# ---------------------------------------------------------------------------
+# decide() — the whole edge in one pure function
+# ---------------------------------------------------------------------------
+def test_decide_matrix(policies, tokens):
+    # valid token, known route -> allow, with the subject vouched for.
+    d = gateway.decide("GET", "Bearer tok-ops", "/v1/health", policies, tokens)
+    assert d["status"] == 200 and d["log"]["decision"] == "allow"
+    assert d["log"]["subject"] == "ops" and d["log"]["action"] == "read:health"
+
+    # no token / unknown token -> 401 at the edge, before any routing.
+    for header in (None, "Bearer garbage", "garbage", "Basic tok-ops"):
+        d = gateway.decide("GET", header, "/v1/health", policies, tokens)
+        assert d["status"] == 401 and d["log"]["decision"] == "unauthorized"
+        assert d["log"]["subject"] is None
+
+    # authn BEFORE method discipline: a stranger's POST is 401, never a
+    # method hint (m4's edge order, kept).
+    d = gateway.decide("POST", None, "/v1/health", policies, tokens)
+    assert d["status"] == 401
+
+    # authenticated write -> 405 at the edge; the twin is never asked.
+    d = gateway.decide("POST", "Bearer tok-ops", "/v1/health", policies, tokens)
+    assert d["status"] == 405 and d["log"]["decision"] == "method_not_allowed"
+
+    # policy denials cite the policy row.
+    d = gateway.decide("GET", "Bearer tok-con", "/v1/kpis", policies, tokens)
+    assert d["status"] == 403 and d["log"]["decision"] == "forbidden"
+    assert "policies.json" in d["payload"]["detail"]
+    d = gateway.decide("GET", "Bearer tok-analytics", "/v1/findings",
+                       policies, tokens)
+    assert d["status"] == 403   # deny wins
+    d = gateway.decide("GET", "Bearer tok-auditor", "/v1/kpis",
+                       policies, tokens)
+    assert d["status"] == 403   # deny wins
+
+    # unknown path with a valid token -> no action -> default-deny, and
+    # the detail says so (no route-existence oracle).
+    d = gateway.decide("GET", "Bearer tok-ops", "/v1/ghost", policies, tokens)
+    assert d["status"] == 403
+    assert "no policy action" in d["payload"]["detail"]
+
+    # every decision carries the audit row fields — denials are never
+    # quieter than the response the client sees.
+    for verdict in ("allow", "unauthorized", "forbidden", "method_not_allowed"):
+        cases = {
+            "allow": ("GET", "Bearer tok-ops", "/v1/health"),
+            "unauthorized": ("GET", None, "/v1/health"),
+            "forbidden": ("GET", "Bearer tok-con", "/v1/kpis"),
+            "method_not_allowed": ("POST", "Bearer tok-ops", "/v1/health"),
+        }
+        m, h, p = cases[verdict]
+        d = gateway.decide(m, h, p, policies, tokens)
+        assert d["log"]["decision"] == verdict
+        row = d["log"]
+        assert set(row) == {"at", "method", "path", "subject", "action",
+                            "decision", "status", "why"}
+        if verdict != "allow":
+            assert row["why"]
+
+
+# ---------------------------------------------------------------------------
+# standalone by discipline — AST whitelists (m4's C5 pattern, twice over)
+# ---------------------------------------------------------------------------
+def _imported_top_names(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            # level > 0 = relative import (from . import x) — internal by
+            # definition, however spelled.
+            assert node.level == 0, \
+                f"{path.name} line {node.lineno}: relative import"
+            imported.add((node.module or "").split(".")[0])
+    assert imported, f"AST scan of {path.name} found no imports — broken"
+    return imported
+
+
+def test_gateway_imports_stdlib_only():
+    # GIVEN the gateway's own source:
+    imported = _imported_top_names(GATEWAY_PATH)
+    # THEN it reaches into no internals and no third parties — the edge
+    # could be swapped for any Ditto-shaped gate tomorrow.
+    internal = imported & {"milestone_6_app", "milestone_4_app",
+                           "milestone_3_app", "milestone_1_app"}
+    assert not internal, f"gateway reaches into internals: {internal}"
+    non_stdlib = imported - set(sys.stdlib_module_names)
+    assert not non_stdlib, f"gateway imports non-stdlib: {non_stdlib}"
+
+
+def test_consumer_imports_stdlib_only():
+    # The second consumer stays a stranger: HTTP + bearer, nothing else.
+    imported = _imported_top_names(
+        APP_DIR / "src" / "milestone_6_app" / "consumer.py")
+    internal = imported & {"milestone_6_app", "milestone_4_app",
+                           "milestone_3_app", "milestone_1_app"}
+    assert not internal, f"consumer reaches into internals: {internal}"
+    non_stdlib = imported - set(sys.stdlib_module_names)
+    assert not non_stdlib, f"consumer imports non-stdlib: {non_stdlib}"
+
+
+# ---------------------------------------------------------------------------
+# the twin behind the edge — a pure reader, no auth left inside
+# ---------------------------------------------------------------------------
+def test_twin_dispatch_is_read_only_and_versioned(twin):
+    # The signature is the proof: dispatch() takes no subject and no
+    # token — authorization is not here, the gateway decided already.
+    status, payload = twin.dispatch("GET", "/v1/health")
+    assert status == 200 and payload["status"] == "ok"
+
+    assert twin.dispatch("POST", "/v1/health")[0] == 405
+    assert twin.dispatch("GET", "/v2/health")[0] == 404
+    assert twin.dispatch("GET", "/")[0] == 404
+
+
+def test_twin_refuses_to_serve_an_empty_log(tmp_path):
+    empty = tmp_path / "events.jsonl"
+    empty.write_text("")
+    with pytest.raises(server.ApiError, match="refuses to serve an empty log"):
+        server.TwinAPI(empty)
+
+
+# ---------------------------------------------------------------------------
+# the real edge — twin + gateway + the committed log, loopback only
+# ---------------------------------------------------------------------------
+def test_end_to_end_through_the_real_edge(policies, tokens, twin):
+    # GIVEN the real twin serving the real committed log, and the real
+    # gateway in front of it — ephemeral loopback ports, torn down below:
+    twin_server = server.serve(twin, host="127.0.0.1", port=0)
+    twin_port = twin_server.server_address[1]
+    gw_server = gateway.serve(policies, tokens,
+                              f"http://127.0.0.1:{twin_port}",
+                              host="127.0.0.1", port=0)
+    gw_port = gw_server.server_address[1]
+    threads = [threading.Thread(target=s.serve_forever, daemon=True)
+               for s in (twin_server, gw_server)]
+    for t in threads:
+        t.start()
+    base = f"http://127.0.0.1:{gw_port}"
+    try:
+        # WHEN a valid token asks for health:
+        status, payload = _get(f"{base}/v1/health", "tok-ops")
+        # THEN the edge vouched and forwarded, and the twin answered.
+        assert status == 200 and payload["status"] == "ok"
+
+        # WHEN a stranger asks with a garbage token:
+        status, payload = _get(f"{base}/v1/health", "garbage")
+        # THEN the edge said 401 — the twin never saw the request.
+        assert status == 401 and payload["error"] == "unauthorized"
+
+        # WHEN a policy-limited subject asks for a denied action:
+        status, payload = _get(f"{base}/v1/kpis", "tok-con")
+        # THEN the edge denied, citing the policy row.
+        assert status == 403 and "policies.json" in payload["detail"]
+
+        # WHEN anyone writes:
+        request = urllib.request.Request(f"{base}/v1/health", method="POST",
+                                         headers={"Authorization":
+                                                  "Bearer tok-ops"})
+        try:
+            urllib.request.urlopen(request, timeout=5)
+            pytest.fail("write method was not refused")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 405
+    finally:
+        for s in (gw_server, twin_server):
+            s.shutdown()
+            s.server_close()

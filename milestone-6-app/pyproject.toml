@@ -1,0 +1,42 @@
+[project]
+name = "milestone-6-app"
+version = "0.1.0"
+description = "Boring & Recoverable: orchestration, chaos drills, backup/recovery, and schema versioning"
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    # Ported core keeps m3/m4's sole runtime dep: the adapter's MQTT
+    # shell. Everything else in the ported core (lifecycle, process,
+    # quality, scenarios, store, api, gateway) is stdlib-only.
+    "paho-mqtt>=2,<3",
+]
+
+[project.scripts]
+# One console script per phase (MISSION entity map). The gateway is
+# deliberately NOT installed as a script — it is a deploy artifact run
+# from /opt/gateway in the image, standalone stdlib by design.
+milestone-6-app = "milestone_6_app:main"
+m6-hierarchy = "milestone_6_app.hierarchy:main"
+m6-state = "milestone_6_app.statemachine:main"
+m6-kpi = "milestone_6_app.kpi:main"
+m6-alarms = "milestone_6_app.alarms:main"
+m6-api = "milestone_6_app.api.server:main"
+m6-consumer = "milestone_6_app.consumer:main"
+m6-health = "milestone_6_app.health:main"
+m6-registry = "milestone_6_app.registry:main"
+# Ported core: the adapter is the twin's ear (wire in, canonical events
+# out). lifecycle/process/quality/scenarios/emulator are libraries it
+# and the drills import — no script of their own (m4 precedent).
+m6-adapter = "milestone_6_app.adapter:main"
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]

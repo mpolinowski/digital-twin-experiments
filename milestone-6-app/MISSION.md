@@ -1,0 +1,274 @@
+# MISSION — milestone-6-app · "Boring & Recoverable" · Stage 5
+
+> Source of truth for the build. Drafted from `DRAFT.md` (Mike's seed, 2026-12-26)
+> + `../ROADMAP.md` stage 5 + the repo foundations (skill `creating-a-digital-twin`
+> → `references/ingestion-standards.md` (latency measurement, chaos corpus),
+> `asset-hierarchy.md`). Every gate below is verified with tool output before the
+> phase closes — never self-certified. Keyword-packed on purpose: these are the
+> goals.
+
+## Mission
+
+**Make it survive production.** Orchestration, gateway auth, observability, a
+chaos suite, backup/recovery/retention drills, and schema/model versioning. This
+is the leg that **earns the closer's checklist** (post 6): canonical asset model →
+standardized ingestion → lifecycle → health panel → retention & versioning →
+observability & chaos drills → authn/RBAC → backup/recovery. Every item on that
+checklist is earned here, not promised.
+
+**Naming guard:** the plant is never named — "Food Processing Plant" only.
+**Stance:** read-only digital shadow. Hardening is about reliability, not capability —
+the twin still never writes back; this leg makes sure it never *falls over* either.
+
+## Relation to milestone-3/4-app
+
+m6 **hardens, doesn't rebuild**: orchestration hardens m4's 3.5 compose; gateway
+authn/RBAC hardens m4's 3.4 policy-as-data; alerting rides m3's health doc (L3);
+the chaos suite extends m3's broker-kill exit test (the seed) + the watchdog test
+corpus (collision-free ID derivation is the seed); retention enforcement executes
+m3's L5 retention design; schema versioning generalizes m1's freeze badge
+(`validateLayout`). It ports m3/m4's core scoped, same "port, not redesign"
+discipline.
+
+Grounding already recorded (do not re-litigate):
+- **Auth terminates at the edge** (Ditto gateway pattern: JWT/OIDC at the edge,
+  stateless — `../ROADMAP.md` §3 table). Not in handlers.
+- **Measure your own latency** (`ingestion-standards.md`): both case-study papers
+  ran their own microbenchmarks (n=10); ours should too — cheap to add when the
+  chaos tests run. Don't extrapolate Cho & Noh's 12.4 ms to our network.
+- **The watchdog corpus is the seed** for chaos (ROADMAP 5.4): torn-tail
+  quarantine, desync, collision-free ID derivation already proved the pattern.
+
+## Non-negotiables (inherited + new for this leg)
+
+Inherited verbatim from milestone-1/3/4-app:
+- **Motion honesty, extended to recovery:** every restore, drill and alert cites
+  the events/snapshots it derives from. Evidence rows, not verdicts.
+- **Read-only shadow:** recovery drills never mutate the physical log; the log is
+  append-only; retention compaction writes a **new** snapshot, never rewrites the
+  canonical log in place.
+- **Human approves:** alerting routes to prepared sentences → findings sidecar →
+  ADVISORY; a human decides (m1 `advise.py` stance).
+- **Tests via extracted helpers, no mocks.** Real sqlite files, real event logs.
+  Chaos scenarios are deterministic (seeded) where they can be.
+- **Entity-map discipline:** paths fixed below; never improvise mid-project.
+- **Mike's files:** screenshots/recordings land in `assets/`, never regenerated or
+  renamed by the agent.
+- **Keyword-packed docs:** README + this MISSION point at the goals above.
+
+New for this leg:
+- **Hardening, not rebuilding:** every m6 component extends an existing m3/m4
+  artifact (compose, policies, health doc, watchdog corpus, retention design,
+  freeze badge). If a gate asks you to rebuild something, you've misread the leg.
+- **Chaos scenarios name their expected behavior:** each chaos injection has a
+  documented expected twin response (named gap, no silent data loss, clean
+  recovery) — asserted, not observed-and-hoped.
+- **Recovery = replay, rehearsed:** the exit test is a real drill (snapshot →
+  simulated disk loss → restore → replay → health doc shows recovery), not a
+  paper claim.
+
+## Entity map (fixed)
+
+```
+milestone-6-app/
+├── MISSION.md                  ← this file; gates + verification log
+├── README.md                   ← keyword-packed, points at MISSION goals
+├── pyproject.toml              ← uv; console scripts per phase
+├── src/milestone_6_app/
+│   ├── deploy/
+│   │   ├── compose.yaml        ← hardened orchestration: broker + twin + gateway + consumer (5.1)
+│   │   └── gateway/            ← authn/RBAC terminates here; policy-as-data (5.2)
+│   ├── observability.py        ← structured logs + metrics + traces; health-doc alerting (5.3)
+│   ├── chaos/
+│   │   ├── scenarios.py        ← partition, broker restart, torn tail, clock skew (5.4)
+│   │   └── runner.py           ← inject → observe → assert expected twin behavior (5.4)
+│   ├── recovery.py             ← snapshot cadence, replay drills, retention enforcement (5.5)
+│   ├── versioning.py           ← event-schema version tag, migrations (5.6)
+│   └── (ported core from m3/m4: registry, adapter, lifecycle, health, store, process, api)
+├── tests/                      ← pytest, one file per phase; chaos deterministic where seeded
+├── run/                        ← events.jsonl, plant.db, snapshots/
+└── assets/                     ← Mike's evidence screenshots/recordings
+```
+
+## Phase gates
+
+### R1 — Orchestration + gateway (5.1 + 5.2)
+
+- [x] Harden m4's compose (3.5) — **don't rebuild**: service health checks,
+      restart policies, resource limits. `docker compose up` → running stack.
+- [x] **Gateway:** authn/RBAC terminates at the edge (Ditto gateway pattern:
+      JWT/OIDC at the edge, stateless). Policies are data (from m4's
+      `policies.json`), enforced at the gateway, not in handlers.
+- [x] Gate: compose-up + gateway auth transcript (valid token passes, invalid
+      denied **at the edge**)
+
+### R2 — Observability (5.3)
+
+- [ ] Structured logs + metrics + traces. **Decision:** OpenTelemetry SDK (the
+      ROADMAP-named standard) vs stdlib logging + a small metrics sidecar.
+      Recommend: OTel API + console/stdout exporter (minimal deps), full OTLP
+      exporter as a documented seam.
+- [ ] **Alerting on m3's health doc** (L3): health doc is the alert source —
+      `source_offline` / gap-count-threshold → alert event → findings sidecar.
+- [ ] Gate: test output (health-doc → alert path) + metrics/logs dump
+
+### R3 — Chaos suite (5.4)
+
+- [ ] `chaos/scenarios.py`: **network partition, broker restart, torn tail, clock
+      skew** — extends the watchdog test corpus (collision-free ID derivation is
+      the seed) + m3's broker-kill exit test (the seed).
+- [ ] Each chaos scenario → **documented expected twin behavior**: named gap, no
+      silent data loss, clean recovery. `chaos/runner.py` injects → observes →
+      asserts.
+- [ ] **Latency microbenchmark n=10** (`ingestion-standards.md`: "measure your own
+      latency" — both case-study papers did; cheap to add when the chaos tests
+      run). Numbers recorded, not extrapolated from Cho & Noh.
+- [ ] Gate: test output (chaos suite green) + chaos timeline visual (post 5)
+
+### R4 — Backup/recovery/retention drills (5.5)
+
+- [ ] `recovery.py`: snapshot cadence; **replay drill** — restore from snapshot
+      after **simulated disk loss** → clean replay → health doc shows recovery
+      (the exit test).
+- [ ] **Retention enforcement** (from m3's L5 design): compaction writes a **new**
+      snapshot; the canonical log is never rewritten in place.
+- [ ] Gate: test output (disk-loss drill: snapshot → restore → replay → health
+      doc) + recovery transcript
+
+### R5 — Schema + model versioning (5.6)
+
+- [ ] `versioning.py`: **event-schema version tag** on every event; migration
+      tests; **old logs replay under new schema** (freeze badge generalized — m1's
+      `validateLayout` freeze badge is the seed).
+- [ ] Gate: test output (old committed logs replay under new schema version;
+      migration tests green)
+
+## Exit test (whole app)
+
+- [ ] Restore from snapshot after a **simulated disk loss**.
+- [ ] Replay clean.
+- [ ] The health doc shows the recovery.
+
+## Success criteria (whole app)
+
+- [ ] One-command hardened stack; auth terminates at the gateway (R1).
+- [ ] Observability: logs/metrics/traces + health-doc alerting (R2).
+- [ ] Chaos suite: four scenarios, each with documented expected behavior asserted;
+      latency measured (R3).
+- [ ] Backup/recovery/retention drills rehearsed on a real snapshot (R4).
+- [ ] Schema versioning: old logs replay under new schemas (R5).
+- [ ] pytest green at every phase; read-only invariant never broken.
+- [ ] Evidence committed: canonical logs, chaos transcripts, recovery drill
+      recording, Mike's recordings → `assets/`.
+
+## Media (for the series)
+
+- Restore-drill recording + chaos timeline visual (post 5 chaos half + post 6
+  closer — the production checklist, earned).
+
+## Out of scope (later seams)
+
+- Kubernetes / multi-node orchestration (compose is the dev stack; k8s is a
+  production seam beyond this repo's scope).
+- Real edge devices (Pi + sensors speaking actual Sparkplug B via Tahu clients —
+  the adapter already understands the lifecycle).
+- Multi-site federation, OPC UA/WoT (Ditto revisit triggers: ≥2 sites, ≥50
+  devices, external-partner access — `../ROADMAP.md` §3).
+- Write-back / closed-loop control (Kritzinger 4 — not this milestone, by stance).
+- Full OTLP collector stack (the seam is documented; the exporter is the build).
+
+## Open decisions (flagged for Mike — override before building)
+
+1. **Observability = OTel API + stdout exporter** (recommended, named standard,
+   minimal deps) vs full OTLP + collector (heavier) vs stdlib logging only.
+2. **Chaos injection mechanism:** compose-level for broker/partition (docker
+   network partition, broker stop — honest, heavier) + in-process for clock skew /
+   torn tail (seeded, deterministic). Mixed approach recommended.
+3. **Retention enforcement** lives in `recovery.py` (separate compaction tool that
+   reads the log and writes a compacted snapshot); the store stays append-only
+   (recommended) vs compaction inside `store.py`.
+
+## Conventions (inherited)
+
+- One discrete commit per milestone; explicit-path `git add`; docs synced
+  alongside.
+- uv; `run/` gitignored; `assets/` = Mike's screenshots/recordings only.
+- Skill `creating-a-digital-twin` governs observability + chaos work
+  (`references/ingestion-standards.md`).
+- Verification log at the bottom of this file; gate-status line always current.
+
+## Verification log
+
+*(filled per phase: date, commits, gate evidence, deviations — never
+self-certified without tool output)*
+
+### R1 — Orchestration + gateway (2026-12-27)
+
+- **Port first:** m3/m4 core copied into `src/milestone_6_app/` — store,
+  registry, zones, statemachine, hierarchy, kpi, alarms, health, consumer,
+  api/server + policies, **and the adapter closure** (adapter, lifecycle,
+  process, quality, scenarios, emulator, mapping.json — the entity map's
+  ported core names adapter/lifecycle/process; their transitive deps ride
+  along, m5's S1 port precedent). Renames `milestone_4_app`→`milestone_6_app`,
+  `m4-*`→`m6-*`, `M4_`→`M6_*`; remaining m3/m4 mentions are provenance docs.
+  Sole runtime dep: `paho-mqtt` (adapter's shell); everything else stdlib.
+  Smoke: every module imports; gateway loads standalone by path (as the
+  image runs it). Suite: **17/17** (`uv run pytest tests/`).
+- **server.py surgery (harden, don't rebuild):** the policy engine and
+  authn block are REMOVED from the twin — `dispatch()` takes no subject,
+  the handler demands no token, `serve()`/`main()` take no tokens/policies.
+  The twin is a pure reader: GET-only, 404 off-`/v1/`, result caps intact.
+  `X-Subject` rides along from the gateway for traceability; nothing
+  downstream re-decides.
+- **Gateway (`deploy/gateway/gateway.py`):** standalone stdlib edge —
+  authn (bearer `subject:token` from `GATEWAY_TOKENS`), RBAC (the SAME
+  `policies.json`, deny wins, default-deny, prefix-segment match), fail-closed
+  at every step. Decision order: authn → method (405) → action → policy →
+  forward. Unknown path = no action = default-deny (no route-existence
+  oracle); upstream death = 502, never a silent 404. One JSON access-log
+  line per request — denials land in `docker compose logs gateway` citing
+  the policy row that caused them. AST tests prove stdlib-only imports
+  (gateway + consumer, m4 C5 pattern) and a drift-guard test pins the
+  gateway's ACTION_MAP to the twin's ROUTES.
+- **Compose hardening (m4 3.5 deltas, no rebuild):** healthchecks on all
+  long-running services; restart policies (consumer stays `restart: "no"` —
+  one-shot reporter, its exit code IS its health); mem/cpu limits; bounded
+  json-file logs; `cap_drop: ALL` + `no-new-privileges` + read-only rootfs
+  (tmpfs /tmp) on twin/gateway/consumer; broker keeps m4's Debian-package
+  build (Docker Hub unreachable — C5 deviation carried, logged in
+  broker.Dockerfile). The gateway is the ONLY published port (8799); the
+  twin publishes nothing and serves the m1 canonical log mounted read-only.
+  Canonical log digest **before == after** the whole run:
+  `b828439ab34914bfc5c2c1581ac3bad9baba5533da75f829ea931233f8dfa7c1`
+  (note: m5's `2a50445c…` digest is the **m3 oracle** log, not m1's —
+  both untouched; git-clean on both).
+- **Gate evidence (tool output, transcript `/tmp/opencode/m6-r1/auth-transcript.txt`):**
+  - `docker compose up -d --build` → broker/twin/gateway **healthy**;
+    consumer **Exited (0)** with the full shift report through the gateway
+    (health/oee/gates/cycle/wip/alarms/telemetry/evidence — naming guard
+    intact: "Food Processing Plant").
+  - Auth transcript at the edge: valid ops token → **200** (twin answered);
+    garbage token → **401**; no token → **401**; contractor→`/v1/kpis` →
+    **403** citing policies.json ("grants nothing … default deny");
+    analytics→`/v1/findings` → **403** ("deny wins"); authenticated POST →
+    **405** at the edge; unknown path `/v1/ghost` with valid token → **403**
+    ("refuses what it cannot grant" — no oracle).
+  - Gateway access log: one JSON line per request, e.g.
+    `{"decision": "forbidden", "subject": "contractor", "action":
+    "read:kpis", "why": "denied: policies.json grants nothing for
+    'read:kpis' on 'contractor' — default deny", ...}`.
+  - `docker compose down` clean; m1 log digest unchanged (above).
+- **Deviations / decisions (logged, not re-litigated):**
+  - Env namespace: `.env` keeps the project's `M6_GATEWAY_TOKENS`; the
+    gateway's standalone contract is `GATEWAY_TOKENS`. Compose maps once
+    (`environment:`); neither side renames for the other. Gateway drops
+    `env_file` — least privilege (consumer token never reaches the edge).
+  - Twin healthcheck carries no token: auth terminated at the gateway, so
+    the twin probe answers "is the twin alive" — the gateway's OWN
+    healthcheck is the authenticated full-path probe (authn → policy →
+    forward → twin), so an edge failure can never hide behind a green twin.
+  - Adapter/lifecycle/process/emulator ported as the entity map's ported
+    core names them; emulator is a lazy import inside adapter's CLI but
+    ships anyway — a dangling lazy import is a landmine, not a saving.
+
+Gate status: **R1 VERIFIED** — R2 (observability) open.

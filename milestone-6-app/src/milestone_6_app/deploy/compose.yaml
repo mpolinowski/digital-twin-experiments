@@ -1,0 +1,180 @@
+# One-command HARDENED dev stack (R1 / ROADMAP 5.1): broker + twin + gateway + consumer.
+#
+#   cp .env.example .env                              # tokens: config, not code
+#   docker compose up -d --build                     # stack up
+#   docker compose ps                                # every service healthy
+#   docker compose logs gateway                      # the auth edge — denials land here
+#   docker compose logs consumer                     # the second consumer's report
+#   docker compose down
+#
+# Hardening over m4's 3.5 stack (hardens, doesn't rebuild — R1):
+#   - healthcheck on every long-running service; restart policies; the
+#     consumer is a one-shot reporter (its exit code IS its health).
+#   - resource limits + bounded logs: predictable disk, no runaway twin.
+#   - cap_drop ALL + no-new-privileges + read-only root fs (tmpfs /tmp):
+#     nothing in this stack needs to write outside its volumes.
+#   - the GATEWAY is the only public surface (Ditto pattern): twin runs
+#     behind it with zero auth logic and publishes no port; authn/RBAC
+#     terminate at the edge, stateless, policy-as-data.
+#   - depends_on conditions are the real ones: gateway needs twin
+#     healthy, consumer needs gateway healthy. Twin declares NO broker
+#     dependency — it serves the mounted canonical log and never
+#     connects; the broker stays in the stack because it is the plant's
+#     wire (adapter's endpoint, R3's chaos target), not a twin input.
+#
+# Config separated from code: tokens come from .env (gitignored), the
+# broker config is a mounted file, and the canonical log mounts
+# READ-ONLY — the stack can serve the plant, never rewrite it.
+
+name: m6-twin
+
+x-logging: &logging            # bounded logs: predictable disk, no surprises
+  logging:
+    driver: json-file
+    options:
+      max-size: "1m"
+      max-file: "2"
+
+services:
+  broker:
+    build:
+      context: .
+      dockerfile: broker.Dockerfile
+    image: m6-broker:dev
+    volumes:
+      - ./mosquitto.conf:/mosquitto.conf:ro
+    ports:
+      - "18883:1883"    # host 1883 belongs to the real mosquitto; dev wire on 18883
+    healthcheck:
+      # mosquitto_pub has no timeout flag in 2.0.x; compose's own
+      # healthcheck timeout (5s) covers a wedged broker.
+      test: ["CMD", "mosquitto_pub", "-h", "127.0.0.1",
+             "-t", "dev/healthcheck", "-m", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    <<: *logging
+
+  twin:
+    build:
+      context: ../../..
+      dockerfile: src/milestone_6_app/deploy/Dockerfile
+    image: m6-app:dev
+    # No ports: the gateway is the only public surface. Twin is a pure
+    # reader behind the edge — reachable on the compose network only.
+    command:
+      - m6-api
+      - serve
+      - --events
+      - /data/events.jsonl
+      - --findings
+      - /data/state/findings.jsonl
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8799"
+    volumes:
+      # The canonical log: committed, read-only. The twin serves it;
+      # it never writes what it serves.
+      - ../../../../milestone-1-app/run/events.jsonl:/data/events.jsonl:ro
+      # Derived state (findings sidecar) — the only writable corner.
+      - twin-state:/data/state
+    healthcheck:
+      # No token: auth terminated at the gateway. This probe answers
+      # "is the twin alive and serving", which is all a twin healthcheck
+      # is for — the edge's healthcheck proves the full path.
+      test: ["CMD", "python", "-c", "import json, urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8799/v1/health', timeout=5); assert json.load(response)['status'] == 'ok'"]
+      interval: 5s
+      timeout: 10s
+      retries: 6
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 1.0
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    <<: *logging
+
+  gateway:
+    build:
+      context: ../../..
+      dockerfile: src/milestone_6_app/deploy/Dockerfile
+    image: m6-app:dev           # one image, two roles (m4 precedent)
+    environment:
+      # .env keeps the project's M6_ namespace; the gateway's standalone
+      # contract is GATEWAY_TOKENS (its documented env, no prefix).
+      # Map once, here — neither side renames for the other. No env_file:
+      # the gateway needs its own tokens and nothing else (least privilege).
+      GATEWAY_TOKENS: ${M6_GATEWAY_TOKENS:?set M6_GATEWAY_TOKENS in deploy/.env}
+    command:
+      - python
+      - /opt/gateway/gateway.py
+      - --upstream
+      - http://twin:8799
+      - --policy
+      - /app/src/milestone_6_app/api/policies.json
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8799"
+    ports:
+      - "8799:8799"    # the stack's ONLY public surface
+    depends_on:
+      twin:
+        condition: service_healthy
+    healthcheck:
+      # Authenticated on purpose — this one probe proves the WHOLE path:
+      # gateway authn -> policy -> forward -> twin -> response. If it is
+      # healthy, the edge works; if it is not, nothing else can hide it.
+      test: ["CMD", "python", "-c", "import json, os, urllib.request; token = os.environ['GATEWAY_TOKENS'].split(',')[0].split(':', 1)[1]; request = urllib.request.Request('http://127.0.0.1:8799/v1/health', headers={'Authorization': 'Bearer ' + token}); response = urllib.request.urlopen(request, timeout=5); assert json.load(response)['status'] == 'ok'"]
+      interval: 5s
+      timeout: 10s
+      retries: 6
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    <<: *logging
+
+  consumer:
+    image: m6-app:dev           # the twin build, reused — one image, three roles
+    # No env_file: least privilege. The consumer's token arrives via the
+    # ${M6_CONSUMER_TOKEN} substitution (compose reads .env at parse
+    # time); it never needs the gateway's token list.
+    depends_on:
+      gateway:
+        condition: service_healthy
+    # One-shot reporter: the report IS the probe. Exit discipline is the
+    # health signal — 0 rendered, 1 denied by policy, 2 transport failure.
+    # A restart policy would either mask a denial (retry loop) or hide a
+    # success; "no" is the honest choice, documented.
+    restart: "no"
+    command:
+      - m6-consumer
+      - report
+      - --base-url
+      - http://gateway:8799
+      - --token
+      - ${M6_CONSUMER_TOKEN:?set M6_CONSUMER_TOKEN in deploy/.env}
+    mem_limit: 128m
+    cpus: 0.25
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    <<: *logging
+
+volumes:
+  twin-state:

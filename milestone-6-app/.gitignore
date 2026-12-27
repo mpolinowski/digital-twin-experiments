@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+.pytest_cache/
+
+# The canonical log is committed upstream (m1) and the stack mounts it
+# read-only; everything under run/ is regenerable (snapshots, plant.db,
+# drills). Digests live in the verification log (MISSION conventions).
+run/
+
+# Viewer/recording artifacts from the drills.
+*.rrd
+
+# Secrets: tokens are config, never code (R1/5.1). .env.example ships;
+# .env does not.
+deploy/.env
+src/milestone_6_app/deploy/.env

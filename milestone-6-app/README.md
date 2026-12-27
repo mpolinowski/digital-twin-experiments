@@ -1,0 +1,39 @@
+# milestone-6-app · "Boring & Recoverable"
+
+Stage 5 of the digital-twin build: **make it survive production.**
+Hardened orchestration, gateway auth, observability, a chaos suite,
+backup/recovery/retention drills, and schema versioning — earned, not
+promised.
+
+**Goals, gates, evidence, and deviations live in [MISSION.md](MISSION.md)** —
+that file is the build spec and the verification log; this README points
+at its goals, it does not restate them.
+
+## The stack (R1)
+
+One-command hardened dev stack — broker + twin + **gateway** + consumer.
+Authn/RBAC terminate at the gateway (Ditto pattern: stateless edge,
+policy-as-data); the twin behind it is a pure reader and publishes no
+port. The canonical log mounts read-only — the stack serves the plant,
+never rewrites it.
+
+    cd src/milestone_6_app/deploy
+    cp .env.example .env                          # tokens: config, not code
+    docker compose up -d --build                  # stack up
+    docker compose ps                             # every service healthy
+    docker compose logs gateway                   # the edge — denials land here
+    docker compose down
+
+## Phase tools
+
+    uv sync --group dev
+    uv run pytest tests/            # no network, no mocks
+    uv run milestone-6-app          # point at the phase tools
+    uv run m6-health --run-dir run  # the health doc (m3 L3 port)
+
+Later phases add their own scripts (chaos runner, recovery drill,
+versioning) — one per phase, per the entity map in MISSION.md.
+
+## Naming guard
+
+The plant is never named — "Food Processing Plant" only.
