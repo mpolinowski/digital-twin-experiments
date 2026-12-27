@@ -351,15 +351,33 @@ def render_timeline_svg(report: dict) -> str:
         parts.append(f'<line x1="{label_w + pad}" y1="{y0 + 40}" '
                      f'x2="{label_w + pad + plot_w - 20}" y2="{y0 + 40}" '
                      f'stroke="#37474f" stroke-width="1"/>')
-        for j, e in enumerate(entries):
+        # Label layout: place each mark label on the first row that does not
+        # collide with one already placed (shelf algorithm, monospace width
+        # estimate), and flip the text anchor near the right edge so labels
+        # grow inward instead of clipping off the canvas.
+        char_w = 7.2  # monospace advance at font-size 12
+        shelves: list[float] = []  # right edge of the last label per row
+        for e in entries:
             ex = x(e["at"])
             if e["kind"] == "mark":
                 parts.append(
                     f'<line x1="{ex}" y1="{y0 + 32}" x2="{ex}" '
                     f'y2="{y0 + 48}" stroke="#90a4ae" stroke-width="1"/>')
+                what = html.escape(e["what"])
+                w = len(e["what"]) * char_w + 6
+                anchor = "end" if ex + w > width - pad else "start"
+                lx0, lx1 = (ex - w, ex) if anchor == "end" else (ex, ex + w)
+                row = next((k for k, edge in enumerate(shelves)
+                            if lx0 >= edge + 8), None)
+                if row is None:
+                    shelves.append(lx1)
+                    row = len(shelves) - 1
+                else:
+                    shelves[row] = lx1
                 parts.append(
-                    f'<text x="{ex}" y="{y0 + 62 + (j % 2) * 12}" '
-                    f'fill="#90a4ae">{html.escape(e["what"])}</text>')
+                    f'<text x="{ex}" y="{y0 + 62 + row * 12}" '
+                    f'text-anchor="{anchor}" '
+                    f'fill="#90a4ae">{what}</text>')
             else:
                 c = "#66bb6a" if e["ok"] else "#ef5350"
                 parts.append(
