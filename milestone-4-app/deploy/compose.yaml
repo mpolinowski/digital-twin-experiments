@@ -20,7 +20,10 @@ services:
     volumes:
       - ./mosquitto.conf:/mosquitto.conf:ro
     ports:
-      - "18883:1883"    # host 1883 belongs to the real mosquitto; dev wire on 18883
+      # Loopback-only bind: the anonymous broker is acceptable HERE and
+      # only here — nothing off this machine can reach the port. A
+      # non-loopback bind with allow_anonymous would be a wide-open wire.
+      - "127.0.0.1:18883:1883"    # host 1883 belongs to the real mosquitto; dev wire on 18883
     healthcheck:
       # mosquitto_pub has no timeout flag in 2.0.x; compose's own
       # healthcheck timeout (5s) covers a wedged broker.
@@ -48,10 +51,17 @@ services:
       - --port
       - "8799"
     ports:
-      - "8799:8799"
+      # Loopback-only bind: this is a DEV stack, and the one published
+      # port should not answer to the LAN. Off-machine exposure is a
+      # deliberate seam (TLS, real creds), never a docker-compose default.
+      - "127.0.0.1:8799:8799"
     volumes:
       # The canonical log: committed, read-only. The twin serves it;
       # it never writes what it serves.
+      # MOUNT COUPLING: this path is 2 levels up from compose.yaml
+      # (milestone-4-app/deploy/) into milestone-1-app. Moving the repo
+      # layout or this file breaks the stack — the mount, not the image,
+      # is the contract.
       - ../../milestone-1-app/run/events.jsonl:/data/events.jsonl:ro
       # Derived state (findings sidecar) — the only writable corner.
       - twin-state:/data/state

@@ -393,3 +393,122 @@ def test_mcp_cli_refuses_a_subjectless_session(tmp_path, monkeypatch):
     rc = mcp_server.main(["serve", "--events", str(tmp_path / "nope.jsonl"),
                           "--subject", "ops"])
     assert rc == 1
+
+# ---------------------------------------------------------------------------
+# record contract + log liveness — the review's two traps, pinned
+# ---------------------------------------------------------------------------
+def _write_log(tmp_path, records):
+    log = tmp_path / "events.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in records),
+                   encoding="utf-8")
+    return log
+
+
+def test_record_missing_a_field_is_refused_at_load_naming_the_line(tmp_path):
+    # A record that parses as JSON but lacks a field the readers index is
+    # corruption, not a record: served, it turns every read into a 404 'at'
+    # that blames the caller's path. Refuse at load, naming the line.
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read",
+         "at": "2026-12-25T06:00:00", "payload": {}},
+        {"event_id": "EV-2", "type": "telemetry_read", "payload": {}},
+    ])
+    with pytest.raises(edge.ApiError) as excinfo:
+        edge.TwinAPI(log, POLICIES)
+    assert ":2:" in str(excinfo.value)        # the offending line, named
+    assert "'at'" in str(excinfo.value)       # the offending field, named
+
+
+def test_unparseable_at_is_refused_at_load(tmp_path):
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read", "at": "not-a-time",
+         "payload": {}},
+    ])
+    with pytest.raises(edge.ApiError):
+        edge.TwinAPI(log, POLICIES)
+
+
+def test_garbage_time_params_are_refused_400_naming_the_offender(app):
+    status, payload = app.dispatch(
+        "GET", "/v1/events", "ops", {"since": ["last tuesday"]})
+    assert status == 400
+    assert "since" in payload["detail"]
+
+    status, payload = app.dispatch(
+        "GET", "/v1/kpis", "ops", {"as_of": ["yesterday-ish"]})
+    assert status == 400
+    assert "as_of" in payload["detail"]
+
+
+def test_time_filters_compare_instants_not_strings():
+    # "06:00+01:00" IS 05:00 UTC — earlier than 05:30, yet it sorts AFTER
+    # it as text. String comparison lies; instant comparison does not.
+    rec = (1, {"event_id": "EV-1", "type": "telemetry_read",
+               "at": "2026-12-25T06:00:00+01:00", "payload": {}})
+    # as_of 05:30 UTC: the 05:00-UTC record is IN the prefix (string
+    # compare would have dropped it).
+    assert edge._prefix([rec], "2026-12-25T05:30:00") == [rec]
+    # as_of 04:30 UTC: the record is NOT yet known.
+    assert edge._prefix([rec], "2026-12-25T04:30:00") == []
+
+
+def test_telemetry_since_filters_by_instant(tmp_path):
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read",
+         "at": "2026-12-25T06:00:00+01:00",       # 05:00 UTC
+         "payload": {"ts": "2026-12-25T06:00:00+01:00",
+                     "metric": "temp_c", "value": 3.8}},
+    ])
+    app = edge.TwinAPI(log, POLICIES)
+    # since 05:30 UTC: the 05:00-UTC reading is excluded — string
+    # comparison would have (wrongly) kept it.
+    status, payload = app.dispatch(
+        "GET", "/v1/telemetry", "ops",
+        {"since": ["2026-12-25T05:30:00"]})
+    assert status == 200
+    assert payload["telemetry"] == []
+    # since 04:30 UTC: it is in.
+    status, payload = app.dispatch(
+        "GET", "/v1/telemetry", "ops",
+        {"since": ["2026-12-25T04:30:00"]})
+    assert len(payload["telemetry"]) == 1
+
+
+def test_log_append_is_visible_without_a_restart(tmp_path):
+    # The edge used to serve a snapshot frozen at startup: health lied
+    # about what the twin knew, and an append was invisible until
+    # restart. The log is alive — re-read on change.
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read",
+         "at": "2026-12-25T06:00:00", "payload": {}},
+    ])
+    app = edge.TwinAPI(log, POLICIES)
+    status, payload = app.dispatch("GET", "/v1/health", "ops")
+    assert payload["events"] == 1
+
+    with log.open("a") as fh:
+        fh.write(json.dumps({"event_id": "EV-2", "type": "telemetry_read",
+                             "at": "2026-12-25T06:01:00",
+                             "payload": {}}) + "\n")
+    status, payload = app.dispatch("GET", "/v1/health", "ops")
+    assert status == 200
+    assert payload["events"] == 2
+
+
+def test_a_rotten_append_keeps_the_last_good_snapshot(tmp_path, capsys):
+    # Dirt is data, not a takedown: a log that grew into corruption does
+    # not kill the surface — the last validated snapshot keeps serving,
+    # and the refusal is announced on stderr, once per change.
+    log = _write_log(tmp_path, [
+        {"event_id": "EV-1", "type": "telemetry_read",
+         "at": "2026-12-25T06:00:00", "payload": {}},
+    ])
+    app = edge.TwinAPI(log, POLICIES)
+    with log.open("a") as fh:
+        fh.write(json.dumps({"event_id": "EV-2", "type": "telemetry_read",
+                             "at": "yesterday-ish", "payload": {}}) + "\n")
+
+    status, payload = app.dispatch("GET", "/v1/health", "ops")
+    assert status == 200
+    assert payload["events"] == 1        # the last good snapshot, on duty
+    assert "refused" in capsys.readouterr().err

@@ -533,3 +533,89 @@ Gate status: **C4 VERIFIED** — awaiting C5.
   to ingest. Honest stack, honest claims.
 
 Gate status: **C5 VERIFIED — milestone 4 complete.**
+
+---
+
+## Review verification + fixes — `REVIEW.md` (unattended hardening pass)
+
+Every claim in `REVIEW.md` re-checked with tool output before any code
+moved; every confirmed defect fixed with a regression test. Transcripts
+in `/tmp/opencode/m4-review/`.
+
+### Claims verified (evidence, not vibes)
+
+| Claim | Verdict | How verified |
+| --- | --- | --- |
+| Suite green (was 82 tests pre-review) | ✅ | `uv run pytest tests/` at review time: 82 passed |
+| Adapter inherited from m3, torn tail and all | ✅ | diff vs m3: prog-name only; m3's `_truncate_uncommitted_tail` backported from m6's `adapter.py` (2 call sites + def, byte-identical modulo prog name); regression test appended to `test_c1.py` |
+| 404 trap: one fieldless record → every endpoint `404 'at'` | ✅ reproduced LIVE pre-fix | probe: `/v1/health` → `404 {"detail": "'at'"}` — the log's rot blamed on the caller's path |
+| `compare_digest` absent from both token paths | ✅ | grep: `authenticate` used `token == supplied` dict walk |
+| `as_of`/`since` compared as raw strings | ✅ | `rec["at"] <= as_of` in `_prefix`/`read_events`; `"…T06:00:00+01:00"` sorts after `"…T05:30:00"` as text but is earlier as an instant |
+| Log snapshot frozen at startup (staleness) | ✅ | `TwinAPI.__init__` read once; append invisible without restart |
+| compose binds `0.0.0.0` (anonymous broker) | ✅ | `ports: "18883:1883"` / `"8799:8799"` — no bind address; mosquitto `allow_anonymous true` |
+| `wip_at` raw stamp comparison | ✅ | `created > t` / `done <= t` in `kpi.py` — TypeError on a mixed naive/aware pair, a lie when formats diverge |
+| `.env.example`/compose gates (test_c5) | ✅ still green after loopback edits | compose text is token-neutral; `.env` remains gitignored; subjects unchanged |
+
+### Fixes shipped (one regression test each)
+
+- **adapter torn tail**: m6's `_truncate_uncommitted_tail` backported
+  (kills the half-written final line before the log is trusted) —
+  `test_c1.py`.
+- **record contract at load** (`server.py` `_read_log`): every record
+  must carry non-empty-string `event_id`/`type`/`at`, `at` must parse
+  ISO-8601; refusal names the offending **line and field**
+  (`events.jsonl:2: … 'at' must be a non-empty string`). Missing
+  `payload` is tolerated (handlers default it). Empty-log refusal
+  message preserved byte-for-byte. `store.py` untouched — sacred m1
+  lineage. — `test_c4.py` (2 tests).
+- **404 → 500 second lock** (`dispatch`): `except KeyError` placed
+  BEFORE `except LookupError` (KeyError subclasses LookupError — the
+  order is load-bearing): a record that slips through load breaks a
+  read → 500 "record broke the contract", never a 404 blaming the
+  caller. — covered by the load-refusal path tests.
+- **time params are instants**: `_parse_time_arg` refuses garbage with
+  a 400 naming the offender (`since must be an ISO-8601 timestamp —
+  got 'last tuesday'`); `_prefix`/`read_events`/`read_telemetry` parse
+  both sides and compare instants; naive stamps normalize to UTC.
+  Design deviation from the review's letter: instead of
+  `as_of_ts`/`since_ts` dispatch keys (a second source of truth), the
+  readers parse the raw params internally — HTTP, MCP and direct
+  callers all get the same treatment, and `args` keeps the raw strings
+  for the JSON echo. Telemetry rows whose own `ts` is unparseable are
+  quarantined under a `since` filter, never guessed at. — `test_c4.py`
+  (3 tests).
+- **the log is alive** (`_stat_log`/`_refresh_if_log_changed`): the
+  edge re-reads the log on any mtime/size change, first line of
+  `dispatch()`. A rotten append keeps the **last good snapshot** on
+  duty and announces the refusal on stderr (once per change) — dirt is
+  data, not a takedown. `mcp_server.py` inherits this automatically. —
+  `test_c4.py` (2 tests).
+- **constant-time tokens**: `authenticate` walks the token table with
+  `hmac.compare_digest` (parser guarantees unique tokens → at most one
+  match; same result, no prefix oracle). — existing auth tests unchanged
+  and green.
+- **kpi stamps are instants** (`kpi.py`): `_ts` normalizes naive→UTC;
+  `wip_at` parses the cutoff once and compares instants. Same exposure
+  in the CLIs: an unparseable log stamp now surfaces as a loud refusal
+  (exit 2 alarms / exit 1 kpi), not a bare traceback — `ValueError`
+  added to both `main` refusal tuples (this is what `test_c3`'s
+  broken-log CLI test was screaming about).
+- **compose hardening**: broker + API binds now `127.0.0.1:` (anonymous
+  broker acceptable ONLY behind the loopback bind — noted in
+  `mosquitto.conf`, the two decisions stand or fall together); mount
+  coupling documented at the `volumes:` entry (the `../../` path, not
+  the image, is the contract).
+
+### Suite + probes
+
+- `uv run pytest tests/` — **90 passed** (82 pre-review + 8 regression:
+  adapter truncate, 2 contract, 3 time, 2 liveness).
+- Probe transcript (`/tmp/opencode/m4-review/probe-transcript.txt`):
+  the pre-fix 404 trap is now a named line+field refusal at load;
+  garbage `since`/`as_of` → 400 with the offender quoted; append visible
+  on the next request without restart.
+- test_c5 compose gates re-run inside the suite: green.
+- Sacred artifacts: `milestone-1-app/run/events.jsonl` untouched (the
+  fixes read it; nothing wrote it).
+
+Gate status: **REVIEW FIXES VERIFIED — suite 90/90, probes green.**

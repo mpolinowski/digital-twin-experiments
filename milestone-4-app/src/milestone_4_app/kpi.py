@@ -68,7 +68,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import hierarchy, statemachine
@@ -92,7 +92,18 @@ class KpiError(ValueError):
 
 
 def _ts(value: str) -> datetime:
-    return datetime.fromisoformat(value)
+    """Parse an ISO-8601 stamp; naive stamps normalize to UTC.
+
+    The log's stamps are naive ISO; an as_of from a caller may carry a
+    timezone. Subtracting an aware stamp from a naive one is a
+    TypeError, and comparing them as strings is a lie whenever the
+    formats diverge ("…T06:00:00+01:00" sorts after "…T05:30:00" as
+    text but is earlier as an instant). Normalize, then measure.
+    """
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=timezone.utc)
+    return stamp
 
 
 def _minutes(later: str, earlier: str) -> float:
@@ -205,6 +216,11 @@ def _event_id_at(records: list[tuple[int, dict]], line: int) -> str | None:
 # ---------------------------------------------------------------------------
 def wip_at(records: list[tuple[int, dict]], tree: dict, t: str) -> dict:
     """WIP count + oldest age at time t. Pure: same (log, t) in, same out."""
+    # t is a caller-supplied ISO stamp; the log's stamps are naive ISO.
+    # Parse BOTH sides once and compare instants — raw string comparison
+    # only works while every format happens to match, and _minutes()
+    # would TypeError on a mixed naive/aware pair.
+    cutoff = _ts(t)
     flows = statemachine.flow_kinds(tree)
     index = hierarchy.EntityIndex()
     counts_by_step_order: dict[tuple[str, str], str] = {}   # (order, step) -> ts
@@ -249,10 +265,10 @@ def wip_at(records: list[tuple[int, dict]], tree: dict, t: str) -> dict:
         rec = by_line.get(row.created_line)
         created = ((rec or {}).get("payload") or {}).get("created_at") \
             or (rec or {}).get("at")
-        if created is None or created > t:
+        if created is None or _ts(created) > cutoff:
             continue
         done = complete_at(row)
-        if done is not None and done <= t:
+        if done is not None and _ts(done) <= cutoff:
             continue                     # complete at or before t
         wip.append({"entity_id": row.entity_id, "kind": row.kind,
                     "created_at": created,
@@ -504,7 +520,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"sidecar: {record['kpi_id']} -> {args.out}",
                   file=sys.stderr)
         return 0
-    except (KpiError, StateError, hierarchy.HierarchyError) as exc:
+    except (KpiError, StateError, ValueError,
+            hierarchy.HierarchyError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
 

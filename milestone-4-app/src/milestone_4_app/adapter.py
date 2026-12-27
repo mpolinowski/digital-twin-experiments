@@ -314,9 +314,16 @@ class IngestPipeline:
     def _resume_from_log(self) -> None:
         """seq and event ids continue from the log — the log is the truth,
         a restart never renumbers. A torn last line is quarantined by
-        iter_jsonl exactly as everywhere else."""
+        iter_jsonl exactly as everywhere else — AND truncated here, because
+        the writer cannot append after it without corrupting the join (the
+        next record would fuse onto the fragment's line and the reader
+        would drop both: silent data loss on the recovery path). The torn
+        tail was never committed — a writer died mid-flush — so truncating
+        it is WAL recovery, not rewriting committed data. Readers never
+        truncate; quarantine stays as defense in depth."""
         if not self.log_path.exists():
             return
+        self._truncate_uncommitted_tail()
         max_seq = 0
         max_event = 0
         for _, record in iter_jsonl(self.log_path):
@@ -333,6 +340,19 @@ class IngestPipeline:
                     pass  # malformed id: the log validator will name it
         self._next_seq = max_seq + 1
         self._next_event_id = max_event + 1
+
+    def _truncate_uncommitted_tail(self) -> bool:
+        """Drop a physically incomplete last line (no trailing newline).
+        Returns True if anything was truncated. A complete record always
+        ends with '\\n' (the append path writes record + newline), so an
+        unterminated tail can only be a mid-flush fragment."""
+        data = self.log_path.read_bytes()
+        if not data or data.endswith(b"\n"):
+            return False
+        cut = data.rfind(b"\n") + 1
+        with open(self.log_path, "r+b") as fh:
+            fh.truncate(cut)
+        return True
 
     def ingest(self, topic: str, payload_str: str) -> dict | None:
         """Feed one wire message. Returns the canonical record, or None
