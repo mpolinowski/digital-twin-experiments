@@ -106,22 +106,41 @@ commands above; the recorded verification lives in [MISSION.md](MISSION.md).
 | `sim-run/deviations.jsonl` + `deviation-report.json` | per-lane sidecar | Plan-vs-actual on the anomaly trio |
 | `sim-run/recommendations.jsonl` + `recommendations-report.json` | ADVISORY sidecar | Rules-first recommendations — a human approves, always |
 
-## Screenshots — shot list (to capture)
+## Screenshots
 
-Files land in `assets/`, committed as-is; never regenerated or renamed by
-the agent. Each caption cites the gate the shot proves.
+The viewer replaying the `whatif-bottleneck` what-if on the sim lane:
 
-- [ ] `m5-01-two-lane-viewer.png` — Rerun replaying both lanes: the sim
-      bottleneck reproduces as congestion + dwell findings citing `SIM-` rows
-      (exit test). (`m5-viewer --run-dir sim-run --lane sim`)
-- [ ] `m5-02-whatif-report.png` — a `whatif-*/report.json` rendered: the
-      scenario, the fault, the outcome — and the log beside it staying clean (S2).
-- [ ] `m5-03-deviation-sidecar.png` — plan-vs-actual deviations: dwell /
-      ts-regression / count-drift, per lane, no cross-contamination (S3).
-- [ ] `m5-04-advisory.png` — a predictive recommendation marked **ADVISORY**,
-      with the rule that fired and the history it read (S4).
-- [ ] `m5-05-sacred-log.png` — terminal: sha256 of the physical log before ==
-      after a full sim run (the digest gate, caught live).
+```bash
+uv run m5-viewer --run-dir sim-run/whatif-bottleneck --lane sim
+```
+
+Scrub the timeline and the fault plays out — quality starves, the queue
+builds, and the Deviations panel names every slip, each finding citing the
+`SIM-` rows it derives from.
+
+![The line at rest — seven contract stations, the twin's stage](assets/milestone-5-line_01.png)
+
+*07:12 — the stage: seven contract stations (receiving → quality → cut →
+canning → packing → loading → dock), the line just initialized, nothing
+queued. The fault has not bitten yet (it starts at 08:10).*
+
+![The bottleneck bites — units stack where quality is starved](assets/milestone-5-line_05.png)
+
+*08:31 — quality runs at a quarter rate inside the fault window (08:10–08:40);
+entity dots stack up as the queue cannot clear. The first dwell deviation
+fires at 08:30 — this is the congestion the exit test asks for.*
+
+![The twin names it — five dwell deviations, each citing its evidence rows](assets/milestone-5-deviation_01.png)
+
+*End of timeline — the Deviations panel: plan-vs-actual (quality
+**135.0 → 150.0, +15.0 min**) and five `dwell_deviation` findings, each
+citing the `SIM-` evidence rows it came from (`SIM-000238`, `SIM-000241`,
+`SIM-000245`, `SIM-000255`, `SIM-000258`). A read-only shadow — the twin
+names the evidence; a human decides what it means.*
+
+The sacred-log gate — physical `run/events.jsonl` sha256 identical before and
+after every sim run — is test-gated and digest-pinned rather than screenshotted;
+see [Conventions](#conventions) and [Tests](#tests).
 
 ## Conventions
 
