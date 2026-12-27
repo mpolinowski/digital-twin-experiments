@@ -25,6 +25,8 @@ m3-registry = "milestone_3_app.registry:main"
 m3-adapter = "milestone_3_app.adapter:main"
 m3-health = "milestone_3_app.health:main"
 m3-viewer = "milestone_3_app.viewer:main"
+m3-registration = "milestone_3_app.registration:main"
+m3-perception = "milestone_3_app.perception:main"
 
 [dependency-groups]
 dev = [

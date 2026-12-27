@@ -56,6 +56,14 @@ from .store import iter_jsonl
 
 MAPPING_PATH = Path(__file__).with_name("mapping.json")
 
+# Detection provenance: how a wire record arrived. Stamped by the pipeline
+# at ingest (the ingest side knows its own mode; the read side must not
+# have to guess). "unattributed" is perception.py's honest fallback for
+# records written before the stamp existed — never a silent guess.
+METHOD_EMULATOR = "emulator"
+METHOD_CAMERA = "camera"
+_METHODS = frozenset({METHOD_EMULATOR, METHOD_CAMERA})
+
 # --- decode vocabulary (the wire contract, in code) ----------------------------
 # Bit tables grounded in the netops alarmserver parser contract (probed on
 # the live broker): triggers area1-8 / pir / input / audio / manual; objects
@@ -277,7 +285,17 @@ class IngestPipeline:
 
     def __init__(self, run_dir: str | Path, mqtt_id: str,
                  mapping: dict | None = None,
-                 clock: Callable[[], str] = _wall_clock) -> None:
+                 clock: Callable[[], str] = _wall_clock,
+                 method: str | None = None) -> None:
+        """``method`` (MISSION L4) stamps every wire record with how it
+        arrived — "emulator" or "camera". It is ingest-time provenance:
+        the pipeline knows its own mode, the read side must not guess.
+        None (default) leaves records unstamped — pre-L4 callers and
+        tests keep their exact byte shape; perception.py reports the
+        absence honestly as "unattributed"."""
+        if method is not None and method not in _METHODS:
+            raise ValueError(f"unknown ingest method {method!r}; "
+                             f"choose from {sorted(_METHODS)}")
         self.run_dir = Path(run_dir)
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.mapping = mapping if mapping is not None else load_mapping()
@@ -285,6 +303,7 @@ class IngestPipeline:
         self.source_entity_id = f"CAM-{mqtt_id}"  # registry camera_source prefix
         self.log_path = self.run_dir / self.LOG_NAME
         self._clock = clock
+        self.method = method
         self._next_seq = 1
         self._next_event_id = 1
         self._resume_from_log()
@@ -345,6 +364,9 @@ class IngestPipeline:
 
         payload = {"source_entity_id": self.source_entity_id, "seq": seq,
                    "topic": topic, **additions}
+        if self.method is not None:
+            # L4 provenance: every wire record carries how it arrived.
+            payload["method"] = self.method
         if artifact is not None:
             payload["path"] = self._write_snapshot(payload["sha256"], artifact)
             self.stats["snapshots"] += 1
@@ -561,7 +583,8 @@ def main(argv: list[str] | None = None) -> None:
         from .lifecycle import LifecycleMonitor
 
         emulator = CameraEmulator(seed=args.seed, scenario=args.scenario)
-        pipeline = IngestPipeline(args.run_dir, emulator.mqtt_id)
+        pipeline = IngestPipeline(args.run_dir, emulator.mqtt_id,
+                                  method=METHOD_EMULATOR)
         monitor = LifecycleMonitor(pipeline)
         for topic, payload in emulator.messages():
             monitor.ingest(topic, payload)
@@ -573,7 +596,8 @@ def main(argv: list[str] | None = None) -> None:
         from .lifecycle import LifecycleMonitor
 
         env = _live_env(args)
-        pipeline = IngestPipeline(args.run_dir, env["mqtt_id"])
+        pipeline = IngestPipeline(args.run_dir, env["mqtt_id"],
+                                  method=METHOD_CAMERA)
         monitor = LifecycleMonitor(pipeline)
         source = MqttSource(pipeline, env["host"], env["port"],
                             env["user"], env["password"], env["mqtt_id"],

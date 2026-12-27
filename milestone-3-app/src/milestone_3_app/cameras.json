@@ -1,0 +1,48 @@
+{
+  "_comment": [
+    "Camera calibration data (MISSION L4, P4 item 4) — data, not code, same",
+    "tier as mapping.json. One entry per calibrated camera, keyed by the",
+    "registry cam_id (CAM- prefix). Model: pinhole (K) + radial/tangential",
+    "distortion (k1, k2, p1, p2, k3) + rigid extrinsics (R, t) mapping the",
+    "world frame into the camera frame (OpenCV convention: p_cam = R @ P + t,",
+    "camera looks along +z, image v grows downward). 'frame' names the world",
+    "frame the extrinsics refer to; 'floor_z0' is the zones.py floor plan,",
+    "z=0 the ground plane the homography projects onto.",
+    "",
+    "CAM-224 is a SYNTHETIC calibration (no real lens survey exists yet —",
+    "the live camera's snapshots are evidence, not calibrated geometry). It",
+    "is derived, not guessed: a ceiling camera at eye=(3.5, -10.5, 9.5) m",
+    "looking at target=(3.5, 0.5, 0) m on the floor, up=+z, built with the",
+    "standard look-at (f=normalize(target-eye), r=normalize(f x up),",
+    "u=f x r, R=[r;u;f], t=-R*eye), fx=fy=480 px, 640x480. Verified by",
+    "tests/test_l4.py: det(R)=+1 and R orthonormal; the whole zone line",
+    "(dock..ship, x in [-4.9, 11.9] m incl. pad corners) projects inside",
+    "the frame with margin (u in [21, 619], v in [232, 273]); homography",
+    "equals the full camera model to ~1e-13 px on the z=0 plane.",
+    "",
+    "Distortion is zero here; the seam accepts real coefficients — the",
+    "undistort path is exercised with nonzero distortion in test_l4.py.",
+    "When a real lens survey lands, replace this entry's numbers, keep the",
+    "shape, and the reprojection gate re-proves the acceptance (< ~5 px)."
+  ],
+  "cameras": [
+    {
+      "cam_id": "CAM-224",
+      "image_size": [640, 480],
+      "K": [
+        [480.0, 0.0, 320.0],
+        [0.0, 480.0, 240.0],
+        [0.0, 0.0, 1.0]
+      ],
+      "distortion": [0.0, 0.0, 0.0, 0.0, 0.0],
+      "R": [
+        [1.0, 0.0, 0.0],
+        [0.0, -0.6536198703460924, -0.7568230077691596],
+        [0.0, 0.7568230077691596, -0.6536198703460924]
+      ],
+      "t": [-3.5, 0.32680993517304635, 14.156030349864054],
+      "frame": "floor_z0",
+      "_pose": "eye=(3.5, -10.5, 9.5) m, target=(3.5, 0.5, 0.0) m, up=+z; ceiling mount south of the line, oblique down. Coverage: the full floor line dock..ship plus pad margin — every zone pad projects inside 640x480 with >=10 px margin (verified, see _comment)."
+    }
+  ]
+}

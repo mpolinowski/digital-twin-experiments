@@ -274,19 +274,22 @@ the adapter holds no accumulated state, correlation is a read-side concern
 
 ### L4 — Perception (P1′ + P4 item 4)
 
-- [ ] `perception.py`: detections → canonical events with **provenance**
+- [x] `perception.py`: detections → canonical events with **provenance**
       (`camera_id`, ts, confidence, frame ref, `method`=emulator|camera).
       Vision-derived unit ids; barcode/QR/RFID remains primary identity, vision
       re-ID is fallback flagged `meta.source: "vision"` (`vision-pipeline.md`).
-- [ ] Detection overlays in the viewer: `cam/<cam_id>/image` +
+- [x] Detection overlays in the viewer: `cam/<cam_id>/image` +
       `cam/<cam_id>/detections` (Boxes2D, same timestamp) — H1 recipe; one shared
-      `shift` timeline scrubs feed + boxes + floor together.
-- [ ] `registration.py`: camera↔scene — floor homography per camera → project
+      `shift` timeline scrubs feed + boxes + floor together. *("Same timestamp"
+      deviation logged at the L4 verification entry: the wire carries no
+      snapshot↔frame correlation id, so pairing would be fabrication; each
+      record logs at its own timestamp on the one shared `shift` timeline.)*
+- [x] `registration.py`: camera↔scene — floor homography per camera → project
       detections onto the floor; `cameras.json` `{cam_id, K, distortion, R, t,
       frame}`. **Acceptance:** reprojection error < ~5 px on test points; 10
       detections land on the right floor zones before wiring into the twin
       (`vision-pipeline.md` acceptance gate).
-- [ ] **Planted perception failures** (each caught and named, per run — m1's
+- [x] **Planted perception failures** (each caught and named, per run — m1's
       "injection passes gates, watchdog catches" discipline extended to
       perception): double-count from two overlapping cameras; detection arriving
       after the unit moved; occlusion gap. The twin names **which** it caught.
@@ -574,3 +577,93 @@ Gate status: **L2 VERIFIED** — proceeding to L3.
   at L2; the README carried the stale number).
 
 Gate status: **L3 VERIFIED** — proceeding to L4.
+
+### L4 — Perception (2026-12-27)
+
+- pytest **90/90 green** (L1 10 + L2 24 + L3 23 + L4 33): same discipline —
+  no network, no MQTT, no mocks. Every test drives the REAL
+  `IngestPipeline` (emulator scenarios or synthetic wire frames) against a
+  temp log, and the read side (`perception_doc`) is a pure function of the
+  records read back — same inputs → byte-identical doc (pinned).
+- **Registration acceptance gate (vision-pipeline.md), as numbers:**
+  `cameras.json` ships a verified synthetic calibration for CAM-224
+  (look-at basis; the fail-closed loader enforces det(R)=+1, 5 distortion
+  coeffs, frame ∈ {world, camera_link}, non-zero focal, unique cam_id —
+  each rejection is a test). `m3-registration` on the standard test points
+  (7 zone centres + 4 pad corners each = 35 points): **35/35 resolved,
+  max re-projection 5.7e-14 px** (mean 3.2e-15; floor round-trip
+  2.3e-15 m) — machine precision because the synthetic lens is
+  zero-distortion; the distortion path is proven **live**, not dead code,
+  by its own test: a warped model shifts zone-centre pixels by 9.3 px and
+  still round-trips at 3e-12 px. Homography ≡ full pinhole model on z=0
+  to 1.1e-13 px (one geometry, two paths). Horizon rays near the 200 m
+  bound get `None`, never a fabricated floor hit.
+- **The 10-detection zone gate, through the whole path:** 10 ground-truth
+  floor points (7 zone centres + 3 in-pad jitter) forward-projected into
+  wire-exact bboxes → written through the REAL pipeline (registry-validated
+  canonical log) → back-projected by the read side: **10/10 land on their
+  ground-truth zone**. Asserted both directly (`localize_detection`) and
+  through wire→log→doc, so the gate tests the shipped calibration, not a
+  private copy of the math.
+- **Provenance:** every detection carries `camera_id`, `ts`, `confidence`,
+  `frame_ref` (resolves to the real `detection_observed` record, ts equal
+  to its `at`), and `method` — stamped by the adapter at ingest (the
+  pipeline knows its own mode; the `None` default keeps pre-L4 callers and
+  their logs byte-identical). Records from before the stamp report
+  `unattributed` — honestly, never guessed (pinned). The reid seam flags
+  `meta.source: "vision"` (vision-pipeline.md convention: barcode primary,
+  vision re-ID fallback flagged); the seam exists before the fallback does,
+  so nothing gets retro-fitted later.
+- **Pads are not sightings:** the wire's 8-slot YOLO arrays use `"none"`
+  slots as padding (L2 contract: the canonical log preserves every slot —
+  evidence stays raw). The read side separates: pads are counted per frame
+  as `pad_slots`, never a detection, never overlaid, never back-projected
+  (a zero-area pad box would draw a fake floor hit at pixel (0,0)). The
+  viewer applies the same split; a test pins log-vs-doc pad accounting on a
+  real run.
+- **Planted failures — each caught AND named, per run** (seed 42, one run +
+  one doc per scenario; CLI exit codes match): `occlusion` →
+  **occlusion_gap**, exit 1 (evidence: fire/clear ids, both bitmask events,
+  0 detection frames); `double` → **double_count**, exit 1 (both arrival
+  event ids, `moved_evidence: null` — nothing moved between, the
+  overlapping-camera signature); `stale` → **stale_detection**, exit 1 (the
+  failure names the trigger-mask change that arrived *between* the two
+  arrivals of the frozen frame — the movement evidence, not just "it
+  repeated"); `nominal` → clean, exit 0. Naming is pure read-side
+  derivation from the log alone: the emulator plants wire-level facts, the
+  read side names them (m1's discipline extended). Episode correlation
+  (fire→clear) happens at read time — the adapter holds no state; a clear
+  without fire is an anomaly, never smoothed into an episode; an episode the
+  log never closes stays open.
+- **Viewer (Rerun 0.47):** the shared **`shift`** timeline replaces L3's
+  `feed` — image + boxes + floor hits + health scrub together (pinned:
+  every `set_time` call in a replay names `shift`, nothing else). Floor
+  hits land under `world/cam/<id>/floor_detections` as `Points3D` at
+  z=0.2 (pad top + margin), zone-coloured, off-pad grey, labelled
+  `"class @zone"` / `"class (off-pad)"`. Evidence run (nominal, seed 42):
+  `events=11 cameras=1 calibrated=1 floor_hits=4 torn=False` — the 4 are
+  honest: emulator random bboxes mostly miss the narrow floor band
+  (v∈[231.5, 272.6] px); 3 resolve off-pad (grey), 1 lands on `canning`.
+  Overlay recording `/tmp/opencode/m3-l4/view.rrd` + screenshot
+  `overlay-2d.png` (detection box over the camera view, `shift` timeline,
+  health panel, entity tree `cam/` + `world/cam/` + `world/zones`);
+  transcript `/tmp/opencode/m3-l4/transcript.txt` (registration numbers +
+  all four scenario runs). The re-runnable proof of the same behaviour is
+  `tests/test_l4.py` (no network) — same evidence category as L3's
+  broker-kill demo.
+  - **Deviation (logged):** the gate wording says image + Boxes2D "same
+    timestamp", but the wire carries **no correlation id** between a
+    snapshot and a detection frame (L3's finding) — pairing them would be
+    fabrication. Each record logs at its own record's timestamp on the one
+    shared `shift` timeline; the timeline is the synchronisation, not a
+    fake pairing.
+- **Registry: no bump — 3.1.0 stands.** Failure naming adds no entity kinds
+  and no event classes; the `method` payload key rides the existing
+  `detection_observed` class (`validate_record` tolerates extra payload
+  keys; read-side docs are printed, never written into the log — pinned:
+  the CLI leaves the run dir untouched). Pinned by test.
+- CLI: `m3-registration` (calibration report; exit 1 if any test point is
+  unresolved or ≥ 5 px), `m3-perception` (doc; exit 1 on named failures,
+  torn tail, or corrupt records).
+
+Gate status: **L4 VERIFIED** — proceeding to L5.

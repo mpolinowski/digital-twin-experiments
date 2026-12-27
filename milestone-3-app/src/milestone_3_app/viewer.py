@@ -1,20 +1,27 @@
-"""Replay the ingestion log into Rerun (MISSION L3).
+"""Replay the ingestion log into Rerun (MISSION L3 + L4).
 
     m3-viewer --run-dir run                     # spawn the viewer
     m3-viewer --run-dir run --save run/view.rrd # record only
 
-Two surfaces, both derived only from the canonical ingestion log (nothing
+Surfaces, all derived only from the canonical ingestion log (nothing
 fabricated — same discipline as the m1 viewer):
 
   * **Perception** — the H1 camera recipe. Each ``snapshot_captured`` is
     logged as an ``EncodedImage`` at ``cam/<cam_id>/image``; each YOLO
-    detection frame as ``Boxes2D`` at ``cam/<cam_id>/detections``, on one
-    shared ``feed`` timeline. The 2D view's origin is the CAMERA ROOT so
-    the image and the sibling boxes share one subtree (an image-path
-    origin would silently drop the boxes). The wire carries **no
-    correlation id** between a snapshot and a detection frame, so each is
-    logged at its own timestamp — pairing them would be fabrication.
-    Landing detections on the floor is L4's ``registration.py`` job.
+    detection frame as ``Boxes2D`` at ``cam/<cam_id>/detections`` — one
+    shared ``shift`` timeline scrubs feed + boxes + floor + floor hits
+    together (L4 gate). The 2D view's origin is the CAMERA ROOT so the
+    image and the sibling boxes share one subtree (an image-path origin
+    would silently drop the boxes). The wire carries **no correlation
+    id** between a snapshot and a detection frame, so each is logged at
+    its own record's timestamp — pairing them would be fabrication
+    (deviation from the gate's "same timestamp" wording, logged in
+    MISSION.md).
+  * **Registration** (L4) — for calibrated cameras (``cameras.json``),
+    every detection's bbox centre is back-projected onto the floor via
+    ``registration.py`` and drawn as ``Points3D`` under
+    ``world/cam/<cam_id>/floor_detections``, coloured by the zone it
+    landed in (grey = off-pad). Same ``shift`` timeline as the feed.
   * **Health** — ``health.health_doc`` evaluated at the end of the replay,
     rendered as a markdown panel: per-source state (the trichotomy),
     last-seen, and gap accounting. Pure function of (events, t), so it
@@ -39,12 +46,20 @@ import numpy as np
 import rerun as rr
 import rerun.blueprint as rrb
 
-from . import health, motion, zones
+from . import health, motion, registration, zones
 from .motion import parse_ts
 
 APP_ID = "milestone_3_app"
-FEED_TIMELINE = "feed"
+# The L4 gate's shared timeline: feed + boxes + floor + floor hits all
+# scrub together (L3 used "feed" for boxes-only; L4 widens it).
+SHIFT_TIMELINE = "shift"
 LOG_NAME = "ingest.jsonl"
+
+# Off-pad floor hits draw grey; in-pad hits draw their zone's colour.
+OFF_PAD_RGB = (150, 155, 165)
+# Pad Boxes3D span z ∈ [-PAD_HALF[2], +PAD_HALF[2]]; float floor hits
+# just above the pad top so they are not buried inside the pads.
+FLOOR_HIT_Z = zones.PAD_HALF[2] + 0.05
 
 
 # --- floor (static spatial context) ------------------------------------------
@@ -117,10 +132,19 @@ def _log_snapshot(run_dir: pathlib.Path, cam_id: str, payload: dict) -> None:
               file=sys.stderr, flush=True)
 
 
+def _real_detections(payload: dict) -> list[dict]:
+    """The wire's "none" slots are padding, not sightings (L2 contract:
+    the log preserves them; the read side interprets them — same split
+    as ``perception.py``). Zero-area pad boxes would clutter the overlay
+    and back-project to a fake floor hit at pixel (0, 0)."""
+    return [d for d in (payload.get("detections") or [])
+            if d.get("class") != "none"]
+
+
 def _log_detections(cam_id: str, payload: dict) -> None:
-    dets = payload.get("detections")
+    dets = _real_detections(payload)
     if not dets:
-        return  # alarm-only frame (no YOLO array) — nothing to draw
+        return  # alarm-only / all-pad frame — nothing to draw
     array = np.array(
         [[d.get("x", 0), d.get("y", 0), d.get("w", 0), d.get("h", 0)]
          for d in dets],
@@ -135,6 +159,48 @@ def _log_detections(cam_id: str, payload: dict) -> None:
             show_labels=True,
         ),
     )
+
+
+def _log_floor_detections(cam_id: str, payload: dict,
+                          model: registration.CameraModel) -> int:
+    """Registration surface (L4): bbox centres → floor points.
+
+    Each detection's centre is back-projected through the calibration
+    (``registration.localize_detection``) and drawn on the floor,
+    coloured by the zone it landed in — grey when off-pad (the honest
+    answer) or when the ray never meets the floor within bounds.
+    Returns the number of detections drawn.
+    """
+    dets = _real_detections(payload)
+    positions, colors, labels = [], [], []
+    for det in dets:
+        hit = registration.localize_detection(model, det)
+        floor = hit["floor"]
+        label = str(det.get("class", "?"))
+        if floor is None:
+            continue  # ray misses the floor in bounds — no floor claim
+        positions.append([floor["x"], floor["y"], FLOOR_HIT_Z])
+        zone = floor["zone"]
+        if zone is None:
+            colors.append(OFF_PAD_RGB)
+            label += " (off-pad)"
+        else:
+            colors.append(zones.ZONES[zone][2])
+            label += f" @{zone}"
+        labels.append(label)
+    if not positions:
+        return 0
+    rr.log(
+        f"world/cam/{cam_id}/floor_detections",
+        rr.Points3D(
+            positions=np.array(positions, dtype=np.float32),
+            colors=np.array(colors, dtype=np.uint8),
+            labels=labels,
+            radii=rr.Radius.ui_points(5.0),
+            show_labels=True,
+        ),
+    )
+    return len(positions)
 
 
 # --- health panel -------------------------------------------------------------
@@ -179,12 +245,29 @@ def _gap_detail(g: dict) -> str:
 
 
 # --- replay -------------------------------------------------------------------
+def _load_cameras() -> dict[str, registration.CameraModel]:
+    """Calibrations for the registration surface; empty when none exist.
+
+    A missing cameras.json is survivable (the viewer degrades to boxes +
+    image only); a MALFORMED one is not — fail closed, a bad calibration
+    silently mis-lands every detection on the floor.
+    """
+    try:
+        return registration.load_cameras()
+    except FileNotFoundError:
+        print("[viewer] no cameras.json — registration surface off",
+              file=sys.stderr, flush=True)
+        return {}
+
+
 def replay(run_dir: pathlib.Path) -> dict:
     events, torn, corrupt = health.read_ingest_log(run_dir / LOG_NAME)
 
     log_floor()
+    cameras = _load_cameras()
 
     cams: dict[str, int] = {}
+    floor_hits = 0
     last_epoch: float | None = None
     for ev in events:
         payload = ev.get("payload")
@@ -196,7 +279,7 @@ def replay(run_dir: pathlib.Path) -> dict:
         at = ev.get("at")
         t = parse_ts(at) if at else None
         if t is not None:
-            rr.set_time(FEED_TIMELINE, timestamp=t)
+            rr.set_time(SHIFT_TIMELINE, timestamp=t)
             ep = health._epoch(at)
             if ep is not None and (last_epoch is None or ep > last_epoch):
                 last_epoch = ep
@@ -207,6 +290,9 @@ def replay(run_dir: pathlib.Path) -> dict:
             cams.setdefault(cam_id, 0)
         elif etype == "detection_observed" and payload.get("detections"):
             _log_detections(cam_id, payload)
+            model = cameras.get(cam_id)
+            if model is not None:
+                floor_hits += _log_floor_detections(cam_id, payload, model)
             cams.setdefault(cam_id, 0)
 
     # Health panel: the doc at the end of the replay (pure function of
@@ -220,6 +306,8 @@ def replay(run_dir: pathlib.Path) -> dict:
     return {
         "events": len(events),
         "cameras": len(cams),
+        "calibrated": sum(1 for c in cams if c in cameras),
+        "floor_hits": floor_hits,
         "torn_tail": torn,
         "corrupt_lines": corrupt,
         "health": doc["summary"],
@@ -274,6 +362,7 @@ def main(argv: list[str] | None = None) -> None:
 
     summary = replay(run_dir)
     print(f"[viewer] events={summary['events']} cameras={summary['cameras']} "
+          f"calibrated={summary['calibrated']} floor_hits={summary['floor_hits']} "
           f"torn={summary['torn_tail']} health={summary['health']}")
     rr.script_teardown(args)
 
