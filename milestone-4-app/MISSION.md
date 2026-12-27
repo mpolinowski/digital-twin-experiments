@@ -1,0 +1,280 @@
+# MISSION — milestone-4-app · "One Twin, Many Consumers" · Stage 3
+
+> Source of truth for the build. Drafted from `DRAFT.md` (Mike's seed, 2026-12-26)
+> + `../ROADMAP.md` stage 3 + the repo foundations (skill `creating-a-digital-twin`
+> → `references/asset-hierarchy.md`, `ingestion-standards.md`). Every gate below is
+> verified with tool output before the phase closes — never self-certified.
+> Keyword-packed on purpose: these are the goals.
+
+## Mission
+
+The operational layer on top of the honest listener: **hierarchy, state, KPIs, and
+an API that knows how to say no.** ISA-95 hierarchy as data, machine state machines
+with guards, an alarms + KPI service beside the log, a versioned read-only
+MCP/HTTP surface with RBAC as policy-as-data, and containers with a one-command dev
+stack. The exit test is a **second consumer** that consumes the same API without
+touching internals — and an unauthorized caller denied by policy.
+
+**Naming guard:** the plant is never named — "Food Processing Plant" only.
+**Stance:** read-only digital shadow (Kritzinger 1–3). The MCP surface is read-only
+**by design**: agents get context, never a command path. "The twin never writes
+back" as an API contract — milestone-6-app closes the loop on audit, this leg
+proves there is no write path to reach.
+
+## Relation to milestone-3-app
+
+m4 builds on m3's foundation: the formal asset model (registry), the ingestion
+seam, the lifecycle/health layer. It **ports m3's core scoped** (registry, store,
+adapter, lifecycle, health + the ported process core underneath) so the leg is
+self-contained and testable — same "port, not redesign" discipline as m2 N1, with
+the ported suite as the contract against drift. The operational layer (hierarchy,
+state machines, KPI, API, containers) is genuinely new.
+
+Grounding already recorded (do not re-litigate):
+- **ISA-95 / IEC 62264-2** is the standards bridge for the hierarchy (the IEC twin
+  of ISA-95 — `asset-hierarchy.md` §3.3). NIST AMS 300-1's functional models are
+  the reference; note AMS 300-1 never mentions ISA-95 — any mapping is our
+  inference, not the paper's.
+- **Ditto: policy-as-data RBAC** — authorization as data (per-subject allow/deny),
+  enforced at the edge, not hardcoded in handlers (`../ROADMAP.md` §3 table).
+- **Negri's data-model argument** validates the registry investment: lifecycle
+  phases consume operational information "stored in a unique data source" —
+  independent confirmation of append-only JSONL as single source of truth with
+  read-only projections.
+
+## Non-negotiables (inherited + new for this leg)
+
+Inherited verbatim from milestone-1-app / milestone-3-app:
+- **Motion honesty, extended to the API:** every KPI, alarm and API result cites
+  the events it derives from. Evidence rows, not verdicts. Result caps + evidence
+  refs (m1 MCP discipline).
+- **Read-only shadow:** the canonical event log is append-only and never mutated;
+  the API has **no write path**; the KPI service is a sidecar beside the log, like
+  the findings sidecar.
+- **Human approves:** alarms route to prepared sentences → findings sidecar →
+  ADVISORY recommendations; a human decides (m1 `advise.py` stance).
+- **Tests via extracted helpers, no mocks.** Real sqlite files, real event logs.
+  No network in tests.
+- **Entity-map discipline:** paths fixed below; never improvise mid-project.
+- **Mike's files:** screenshots/recordings land in `assets/`, never regenerated or
+  renamed by the agent.
+- **Keyword-packed docs:** README + this MISSION point at the goals above.
+
+New for this leg:
+- **Hierarchy is data, not code:** `hierarchy.json` is the contract; the registry
+  keys asset ids to hierarchy paths; an unresolved event is a **loud failure**, not
+  a silent drop.
+- **Derived state is a pure fold of events:** machine state, KPIs, alarms are all
+  pure functions of (events, t) — scrub-safe, no drift, no accumulated state (the
+  discipline m2's panels proved).
+- **Policy-as-data, enforced at the edge:** RBAC lives in `policies.json`, checked
+  at the API boundary — not in handler code. An unauthorized caller is denied by
+  **policy**, provable by a policy test, not by a handler test.
+
+## Entity map (fixed)
+
+```
+milestone-4-app/
+├── MISSION.md                  ← this file; gates + verification log
+├── README.md                   ← keyword-packed, points at MISSION goals
+├── pyproject.toml              ← uv; console scripts per phase
+├── src/milestone_4_app/
+│   ├── hierarchy.py            ← ISA-95 levels as data (3.1)
+│   ├── hierarchy.json          ← the hierarchy contract (data, not code)
+│   ├── statemachine.py         ← machine states + guarded transitions (3.2)
+│   ├── kpi.py                  ← OEE, cycle time, WIP age, gate pass rates (3.3)
+│   ├── alarms.py               ← severity → sentence → findings sidecar (3.3)
+│   ├── api/
+│   │   ├── server.py           ← stdlib http.server, versioned /v1/ routes (3.4)
+│   │   ├── mcp_server.py       ← stdio JSON-RPC, read-only by construction (3.4)
+│   │   └── policies.json       ← RBAC as policy-as-data (Ditto pattern) (3.4)
+│   ├── consumer.py             ← second-consumer CLI (exit-test proof) (3.5)
+│   ├── registry.py / store.py / adapter.py / lifecycle.py / health.py
+│   │                           ← ported from m3 (scoped)
+│   └── process.py / zones.py / motion.py / schema.sql
+│                               ← ported via m3 (scoped)
+├── tests/                      ← pytest, one file per phase; no network
+├── run/                        ← events.jsonl, plant.db, kpi.jsonl, findings.jsonl
+├── deploy/                     ← Dockerfile(s), compose (3.5)
+└── assets/                     ← Mike's evidence screenshots/recordings
+```
+
+## Phase gates
+
+### C1 — ISA-95 hierarchy as data (3.1)
+
+- [x] `hierarchy.json`: formal levels **enterprise → site → area → work-center →
+      machine** as data, not code (IEC 62264-2 bridge; `asset-hierarchy.md`).
+- [x] Registry (ported from m3 L1) keys asset ids to hierarchy paths.
+- [x] **Every event resolves to a hierarchy path** — test: 100% of the ported
+      m3/m1 events resolve; unresolved = loud failure, not silent drop.
+- Gate: test output (resolution over the real log) + hierarchy dump
+
+### C2 — Machine state machines (3.2)
+
+- [ ] `statemachine.py`: states + transitions **as events with guards** (equipment
+      state vocabulary: up-and-busy-on-job-x / down-pre-planned / down-remedial —
+      AMS 300-1 dynamic flows).
+- [ ] **No drift:** derived state = pure fold of events; test: fold at every event
+      ts == event-derived state, over the real log.
+- [ ] Guards: illegal transitions are **rejected as events** (recorded, not silently
+      applied).
+- Gate: test output
+
+### C3 — Alarms + KPI service (3.3)
+
+- [ ] `kpi.py`: **OEE** (availability × performance × quality), **cycle time**,
+      **WIP age**, **gate pass rates** — derived, read-only, sidecar beside the
+      log (findings-sidecar pattern). Pure function of (events, t) — scrub-safe,
+      asserted like m2's panels.
+- [ ] `alarms.py`: severity → prepared sentence (watchdog `sentences.py` pattern)
+      → findings sidecar; ADVISORY only, human approves (m1 `advise.py` stance).
+- [ ] KPI values asserted against the real committed log (not synthetic).
+- Gate: test output (KPI values vs real log) + sidecar dump
+
+### C4 — Versioned API + policy-as-data RBAC (3.4)
+
+- [ ] `api/`: HTTP (stdlib `http.server`) + MCP (stdio JSON-RPC, ported from m1's
+      10-tool discipline) surface, **versioned `/v1/`**. Authn: token at the edge.
+- [ ] **RBAC as policy-as-data** (`policies.json` — Ditto per-subject allow/deny):
+      enforced at the edge, not in handlers.
+- [ ] **MCP surface read-only by design:** no write path exists. Tests: MCP client
+      cannot reach a write path (there isn't one); unauthorized caller denied by
+      **policy** (policy test, not handler test); result caps + evidence refs
+      (m1 MCP discipline: SELECT-only by construction, result-capped, every result
+      carries evidence refs).
+- Gate: test output (policy denials, versioning, read-only proof) + curl transcript
+  against a live server
+
+### C5 — Containers + one-command dev stack (3.5)
+
+- [ ] `deploy/`: Dockerfile (`python:3.14-slim` base), compose: **broker
+      (mosquitto) + twin + consumer**. Config separated from code (env + config
+      files). `docker compose up` → running stack.
+- [ ] **Second-consumer demo:** `consumer.py` (CLI) consumes the same v1 API
+      without touching internals — the exit test.
+- [ ] **Denied-caller moment:** an unauthorized caller is denied by policy, with
+      the denial recorded — the demo beat for post 6.
+- Gate: compose-up transcript + consumer output + denied-caller transcript
+
+## Exit test (whole app)
+
+- [ ] A second consumer (CLI) consumes the same API without touching app
+      internals.
+- [ ] An unauthorized caller gets denied **by policy** (not by handler code).
+- [ ] An MCP client cannot reach a write path — there isn't one.
+
+## Success criteria (whole app)
+
+- [ ] Hierarchy is data; every event resolves to a path; unresolved is loud (C1).
+- [ ] Machine state machines: transitions as guarded events; no drift (C2).
+- [ ] KPIs + alarms derived, read-only, sidecar, scrub-safe, asserted against the
+      real log (C3).
+- [ ] Versioned read-only API; RBAC as policy-as-data enforced at the edge (C4).
+- [ ] One-command dev stack; second consumer + denied caller proven (C5).
+- [ ] pytest green at every phase; read-only invariant never broken.
+- [ ] Evidence committed: canonical logs, transcripts, Mike's recordings →
+      `assets/`.
+
+## Media (for the series)
+
+- Second-consumer demo + denied-caller moment (post 6 — closer; the operational
+  checklist beats: hierarchy, KPI, authn/RBAC).
+
+## Out of scope (later seams)
+
+- Dashboard consumer (CLI proves the contract first; m2's Babylon app could be the
+  dashboard consumer later — that's a port project, don't start there).
+- Kubernetes / production orchestration (compose is the dev stack; k8s is a
+  production seam for milestone-6-app).
+- Real edge devices / OPC UA federation (the adapter seam is ready; the devices
+  aren't here).
+- Write-back / actuation (Kritzinger 4 — not this milestone, by stance).
+- ML predictive maintenance (rules-first only; milestone-5-app 4.4).
+
+## Open decisions (flagged for Mike — override before building)
+
+1. **Second consumer = CLI** (recommended first) vs dashboard. CLI proves the
+   contract without UI debt; the dashboard is a later consumer, not the proof.
+2. **API framework = stdlib `http.server`** (recommended, matches m1's hand-rolled
+   MCP posture) vs FastAPI/uvicorn (new deps).
+3. **Port scope:** m3 core (registry/store/adapter/lifecycle/health) + the m1
+   process core underneath (recommended) — self-contained leg, ported suite =
+   contract.
+
+## Conventions (inherited)
+
+- One discrete commit per milestone; explicit-path `git add`; docs synced
+  alongside.
+- uv; `run/` gitignored; `assets/` = Mike's screenshots/recordings only.
+- Skill `creating-a-digital-twin` governs hierarchy + API work
+  (`references/asset-hierarchy.md`, `ingestion-standards.md`).
+- Verification log at the bottom of this file; gate-status line always current.
+
+## Verification log
+
+*(filled per phase: date, commits, gate evidence, deviations — never
+self-certified without tool output)*
+
+### C1 — ISA-95 hierarchy as data (2026-12-27)
+
+- **Port first:** scoped m3 core (registry/store/process/zones/motion/
+  quality/scenarios/adapter/mapping.json/lifecycle/health/emulator)
+  copied into `src/milestone_4_app/`, package refs renamed, prog names
+  `m3-*` → `m4-*`. Smoke: the ported core regenerates the committed m1
+  log — 263/263 events, identical modulo the documented naive-vs-aware
+  timestamp form m3 L1 normalized. `paho-mqtt>=2,<3` joins as the sole
+  runtime dep (adapter); the operational layer is stdlib-only.
+- **pytest 12/12 green** (`tests/test_c1.py`, 0.03s): no mocks, no
+  network. Positive proofs run over the REAL committed logs; negative
+  proofs are synthetic by necessity — you cannot fabricate a broken
+  chain of custody out of honest data.
+- **Resolution over the real logs (gate evidence):**
+  `m4-hierarchy check` → `consistent: true`, 12 nodes across all five
+  ISA-95 levels (1 enterprise, 1 site, 3 areas, 6 work-centers, 1
+  machine), 0 problems; step union derived from placements matches the
+  ported floor vocabulary exactly (`check_consistency` fails on drift
+  in either direction).
+  `m4-hierarchy resolve --events ../milestone-1-app/run/events.jsonl`
+  → **263/263 resolved, 0 unresolved**, exit 0; by_basis: entity 238,
+  document 17, step 6, entity-list 1, boundary 1. Every resolved path
+  roots at ENT-1 and terminates at a declared node.
+  `m4-hierarchy resolve --events ../milestone-3-app/run/ingest.jsonl`
+  → **11/11 resolved**, all `machine` basis at
+  `ENT-1/SITE-1/AREA-PROC/WC-CUT/CAM-224` — the camera attaches as
+  itself.
+- **Loud-failure proofs:** dangling reference, reference to an entity
+  created LATER (causal fold — the index knows only log-prefix state),
+  undeclared step (`grilling`), shipment spanning two docks, and three
+  broken-contract shapes (duplicate id, skipped ISA-95 rung, no root)
+  all fail loudly: `Unresolved` with reason / `HierarchyError`. CLI
+  `resolve` exits 1 on any unresolved event (tested), 0 when clean.
+- **Decisions (documented, MISSION open-decisions style):**
+  - *Registry ↔ hierarchy:* the ported registry keys asset ids to kinds
+    (byte-identical to m3); the hierarchy CONTRACT keys kinds+steps to
+    nodes. Putting path knowledge inside registry.py would hard-code
+    the tree into model code — against "hierarchy is data, not code".
+    The combined asset-id → path mapping is proven by the resolution
+    report, which is the honest reading of the C1 checkbox.
+  - *Subject first:* an event's path hangs on the entity whose state it
+    changes (`entity_id` > `can_id` > `box_out_id` > `source_entity_id`
+    > `parent_id`); every reference field is still checked, chain of
+    custody included.
+  - *Position = last step:* flow entities hang at the work-center of
+    their last passed step (created step if none) — the process-segment
+    view over the equipment skeleton.
+  - *Documents are not equipment:* orders/invoices/pool/telemetry
+    resolve to the site; inventing a position would be fabrication.
+  - *Boundary steps declared in data:* the shipped count (EV-000262,
+    `step: "shipped"`) has no work-center — zones.py already declares
+    `shipped` never maps (floor exit). `hierarchy.json` declares
+    `boundary_steps: {shipped → SITE-1}`; the data answers, the code
+    stays strict (undeclared steps still fail loud).
+  - *Shipments leave one dock:* `order_shipped`'s box_out_ids must all
+    resolve to the same work-center, else unresolved.
+- **Deviation (logged, standing precedent from m3):** skill
+  `creating-a-digital-twin` is not installed in this environment;
+  grounding is ROADMAP stage 3 + MISSION + `references/` as quoted in
+  MISSION. Hierarchy work follows the IEC 62264-2 bridge as specified.
+
+Gate status: **C1 VERIFIED** — awaiting C2.

@@ -1,0 +1,71 @@
+{
+  "mapping_version": "1.0.0",
+  "registry_version": "3.1.0",
+  "_comment": [
+    "Declarative wire->canonical mapping for one source (MISSION L2:",
+    "mapping is data, not code). Routing lives here; decode semantics live",
+    "in adapter.py under the named `decode` vocabulary (same split as",
+    "Ditto declarative payload mapping referencing named transforms).",
+    "Rules are evaluated in order, first match wins: `exact` matches the",
+    "topic suffix after the source root; `prefix` matches the suffix or",
+    "anything below it on a path-segment boundary. Unmapped topics under",
+    "the root (the retained config tree, ~660 topics) are counted and",
+    "ignored by design - the mapping declares interest, nothing else.",
+    "Topics outside the source root are foreign (shared broker) and never",
+    "touched: the narrow subscriptions below are the first gate, the root",
+    "check is the second."
+  ],
+  "source": {
+    "kind": "instar_cam",
+    "mqtt_id_env": "CAM_1_MQTT_ID",
+    "topic_root": "cameras/{mqtt_id}"
+  },
+  "subscriptions": [
+    { "topic": "cameras/{mqtt_id}/status/#", "qos": 1 },
+    { "topic": "cameras/{mqtt_id}/mute/state/#", "qos": 1 }
+  ],
+  "rules": [
+    {
+      "match": "exact",
+      "suffix": "status/alarm/triggered",
+      "event": "detection_observed",
+      "decode": "alarm_state",
+      "_note": "val 1/0 -> alarm_state fire/clear; the episode pair (fire..clear) correlates at read time (L4), the adapter holds no buffered state"
+    },
+    {
+      "match": "exact",
+      "suffix": "status/alarm/triggered/triggers",
+      "event": "detection_observed",
+      "decode": "trigger_bitmask",
+      "_note": "bitmask -> trigger_flags + unknown_trigger_bits preserved (bit table grounded in the netops parser contract: area1-8, pir, input, audio, manual)"
+    },
+    {
+      "match": "exact",
+      "suffix": "status/alarm/triggered/object",
+      "event": "detection_observed",
+      "decode": "object_bitmask",
+      "_note": "bitmask -> object_flags (person/vehicle/animal) + unknown_object_bits preserved"
+    },
+    {
+      "match": "prefix",
+      "suffix": "status/alarm/triggered/objects",
+      "event": "detection_observed",
+      "decode": "yolo_objects",
+      "_note": "8-slot YOLO array (val is a JSON string); class/confidence/x/y/w/h per slot, 'none' pads preserved, malformed slots counted and reported, all-malformed fails closed; prefix also covers an objects/manual variant if the broker publishes one"
+    },
+    {
+      "match": "exact",
+      "suffix": "status/task/photoseries/snap/base64",
+      "event": "snapshot_captured",
+      "decode": "snapshot_base64",
+      "_note": "data:image/jpeg;base64 URI -> JPEG written under run/snapshots/; the event cites sha256 + byte count + relative path, the blob never lands in the log"
+    },
+    {
+      "match": "prefix",
+      "suffix": "mute/state/",
+      "event": "heartbeat",
+      "decode": "passthrough",
+      "_note": "keepalive: the {\"val\": ...} scalar is carried as-is; Sparkplug identity-vs-measurement split - the val is the measurement"
+    }
+  ]
+}

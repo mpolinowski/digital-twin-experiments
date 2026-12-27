@@ -1,0 +1,33 @@
+{
+  "hierarchy_version": "1.0.0",
+  "registry_version": "3.1.0",
+  "levels": ["enterprise", "site", "area", "work-center", "machine"],
+  "root_level": "enterprise",
+  "comment": "ISA-95 / IEC 62264-2 physical asset model as data. The plant is never named (naming guard): 'Food Processing Plant' only. Placements key the registry's asset kinds onto the tree; hierarchy.py is the only reader.",
+  "nodes": [
+    {"id": "ENT-1", "level": "enterprise", "name": "Food Processing Enterprise", "parent": null},
+    {"id": "SITE-1", "level": "site", "name": "Food Processing Plant", "parent": "ENT-1"},
+    {"id": "AREA-RECV", "level": "area", "name": "Receiving Area", "parent": "SITE-1"},
+    {"id": "AREA-PROC", "level": "area", "name": "Processing Area", "parent": "SITE-1"},
+    {"id": "AREA-PACK", "level": "area", "name": "Packaging Area", "parent": "SITE-1"},
+    {"id": "WC-RECV", "level": "work-center", "name": "Receiving Station", "parent": "AREA-RECV"},
+    {"id": "WC-QUAL", "level": "work-center", "name": "Quality Station", "parent": "AREA-PROC"},
+    {"id": "WC-CUT", "level": "work-center", "name": "Cut Station", "parent": "AREA-PROC"},
+    {"id": "WC-CANN", "level": "work-center", "name": "Canning Line", "parent": "AREA-PROC"},
+    {"id": "WC-PACK", "level": "work-center", "name": "Packing Station", "parent": "AREA-PACK"},
+    {"id": "WC-LOAD", "level": "work-center", "name": "Loading Dock", "parent": "AREA-PACK"},
+    {"id": "CAM-224", "level": "machine", "name": "Vision Camera 224", "parent": "WC-CUT", "kind": "camera_source"}
+  ],
+  "placements": {
+    "box_in": {"attach": "step", "steps": {"receiving": "WC-RECV"}},
+    "pineapple": {"attach": "step", "steps": {"quality": "WC-QUAL", "cut": "WC-CUT"}},
+    "can": {"attach": "step", "steps": {"canning": "WC-CANN"}},
+    "box_out": {"attach": "step", "steps": {"packing": "WC-PACK", "loading": "WC-LOAD"}},
+    "camera_source": {"attach": "self"}
+  },
+  "document_events": {"attach": "node", "node": "SITE-1"},
+  "boundary_steps": {
+    "shipped": {"node": "SITE-1", "why": "shipment verification happens at the gate; the goods have left the floor — zones.py declares 'shipped' never maps to a work-center"}
+  },
+  "comment_placements": "Flow entities hang at the work-center of their last passed step (created step if none) — the process-segment view over the equipment skeleton. Machines attach as themselves: the entity id IS the node. Plant-level documents (orders, invoices, emergency pool, telemetry stream) resolve to the site — documents are not equipment. Boundary steps (post-floor, e.g. the shipped count) resolve to their declared node; an undeclared step is still a loud failure."
+}

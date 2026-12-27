@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# Derived SQL projection — rebuildable by replaying run/events.jsonl (the
+# canonical log). Committed evidence is the log, not the binary database.
+run/*.db
+# Derived sidecars (KPI values, findings) — same philosophy: replay the
+# canonical log and they come back. Gate evidence is the transcript, not
+# the live sidecar.
+run/kpi.jsonl
+run/findings.jsonl
+# Viewer recordings: rebuildable from the canonical log via the viewer's
+# --save (m3 convention).
+*.rrd

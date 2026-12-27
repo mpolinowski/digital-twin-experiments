@@ -1,0 +1,37 @@
+[project]
+name = "milestone-4-app"
+version = "0.1.0"
+description = "One Twin, Many Consumers: ISA-95 hierarchy, state machines, KPIs, and a versioned API that says no"
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    # Ported from milestone-3-app: the MQTT adapter is the twin's ear
+    # (same sole runtime dep, same rationale — pure Python, no native deps).
+    # The operational layer (hierarchy, states, KPIs, API) is stdlib-only.
+    "paho-mqtt>=2,<3",
+]
+
+[project.scripts]
+# Operational layer — one console script per phase (MISSION entity map).
+m4-hierarchy = "milestone_4_app.hierarchy:main"
+m4-state = "milestone_4_app.statemachine:main"
+m4-kpi = "milestone_4_app.kpi:main"
+m4-api = "milestone_4_app.api.server:main"
+m4-mcp = "milestone_4_app.api.mcp_server:main"
+m4-consumer = "milestone_4_app.consumer:main"
+# Ported core tools the dev stack runs (adapter = the twin's ear).
+m4-adapter = "milestone_4_app.adapter:main"
+m4-registry = "milestone_4_app.registry:main"
+m4-health = "milestone_4_app.health:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
