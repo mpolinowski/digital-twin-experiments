@@ -38,6 +38,10 @@ ACTIONS = [
     # action — deliberately NOT read:health, so the contractor's narrow
     # "raw log + liveness only" grant does not widen to derived state.
     "read:perception",
+    # O2 scope change (Mike-approved): the floor layout contract. Covered by
+    # the ops/analytics/auditor "read" prefix; the contractor's narrow grant
+    # does not reach it (floor geometry is derived plant knowledge).
+    "read:layout",
 ]
 
 
@@ -611,3 +615,57 @@ def test_perception_route_refuses_bad_query_params(app_ingest):
     status, _ = app_ingest.dispatch(
         "GET", "/v1/perception-health", "ops", query={"silence": ["-5"]})
     assert status == 400
+
+
+# ---------------------------------------------------------------------------
+# /v1/layout — the O2 scope change (Mike-approved): the floor geometry over
+# /v1/. The m2 viewer served the layout contract at /layout.json; the
+# operator surface needs it from the twin like everything else. Static
+# geometry: no log fold, no ingest dependency — always available, and the
+# jitter parity oracle holds because the client reproduces offsets from
+# THIS contract's jitterExtent, not a hard-coded copy.
+# ---------------------------------------------------------------------------
+def test_layout_route_serves_the_contract(app):
+    status, layout = app.dispatch("GET", "/v1/layout", "ops")
+    assert status == 200
+    # The contract's shape — zones + kind colours + step map + jitter + floor.
+    assert set(layout) == {
+        "zones", "kindColors", "stepZone", "jitterExtent", "floor"}
+    # The jitter extent is zones.py's single number — the served contract
+    # and the jitter math cannot drift apart.
+    assert layout["jitterExtent"] == edge.zones.JITTER_EXTENT
+    floor = layout["floor"]
+    assert set(floor) == {"rooms", "doors", "doorWidth", "conveyor"}
+    # Every zone: id + plan coords + a #rrggbb colour. The client draws
+    # from this and never re-derives geometry.
+    for z in layout["zones"]:
+        assert set(z) == {"id", "x", "y", "color"}
+        assert z["color"].startswith("#") and len(z["color"]) == 7
+    # Rooms carry the plan frame + the label + the step they host, so the
+    # floor makes all 12 steps legible.
+    for r in floor["rooms"]:
+        assert {"id", "x0", "y0", "x1", "y1", "color",
+                "label", "steps"} <= set(r)
+    # Doors name the two rooms they join; conveyor endpoints are {x, y}.
+    for d in floor["doors"]:
+        assert set(d) == {"a", "b", "x", "y"}
+    for p in floor["conveyor"]:
+        assert set(p) == {"x", "y"}
+
+
+def test_layout_route_denies_contractor_with_the_policy_cited(app):
+    # Floor geometry is derived plant knowledge — the contractor's narrow
+    # "raw log + liveness only" grant does not reach it. Denial cites the row.
+    status, payload = app.dispatch("GET", "/v1/layout", "contractor")
+    assert status == 403
+    assert "read:layout" in payload["action"]
+
+
+def test_layout_route_is_static_geometry_not_a_log_fold(app):
+    # No evidence stamp: layout is the twin's own geometry, not a fold of
+    # the record — the same discipline as read_hierarchy. And it needs no
+    # ingest log (unlike perception-health), so it answers 200 even on the
+    # bare `app` fixture.
+    status, layout = app.dispatch("GET", "/v1/layout", "ops")
+    assert status == 200
+    assert "evidence" not in layout

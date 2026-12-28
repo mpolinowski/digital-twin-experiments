@@ -38,7 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .. import alarms, health, hierarchy, kpi, statemachine
+from .. import alarms, health, hierarchy, kpi, statemachine, zones
 from ..statemachine import StateError
 from ..store import iter_jsonl
 
@@ -318,6 +318,58 @@ def read_hierarchy(tree: dict) -> dict:
     }
 
 
+def _hex(rgb: tuple[int, int, int]) -> str:
+    """sRGB tuple -> '#rrggbb' — the layout contract's colour format."""
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def read_layout() -> dict:
+    """The floor layout contract: zones, kind colours, the N2 floor plan.
+
+    Layout is data, not code: every rectangle, door and seam the operator
+    surface (m7) draws comes from zones.py, served here. O2 scope change
+    (Mike-approved) — /v1/ carried step->work-center ids but no geometry,
+    so the floor could not render from layout-as-data until this route.
+
+    Static presentation geometry: no log event feeds it, so it carries no
+    evidence stamp — read_layout() takes no record input at all, so there
+    is nothing to stamp (unlike the log-fold readers, which are wrapped).
+    The plan is the twin's own geometry, not a fold of the record. The web
+    client maps plan (x, y) -> screen (x, z); it never re-derives any of
+    this, and the jitter parity oracle holds because the client reproduces
+    offsets from THIS contract's jitterExtent, not a copy.
+    """
+    return {
+        "zones": [
+            {"id": zid, "x": x, "y": y, "color": _hex(rgb)}
+            for zid, (x, y, rgb) in zones.ZONES.items()
+        ],
+        "kindColors": {
+            kind: _hex(rgb) for kind, rgb in zones.KIND_RGB.items()
+        },
+        "stepZone": dict(zones.STEP_ZONE),
+        "jitterExtent": zones.JITTER_EXTENT,
+        "floor": {
+            "rooms": [
+                {
+                    "id": rid,
+                    "x0": r[0], "y0": r[1], "x1": r[2], "y1": r[3],
+                    "color": _hex(r[4]),
+                    "label": zones.ROOM_LABEL[rid],
+                    "steps": zones.STEP_OF_ROOM[rid],
+                }
+                for rid, r in zones.FLOOR_ROOMS.items()
+            ],
+            "doors": [
+                {"a": a, "b": b, "x": x, "y": y}
+                for a, b, x, y in zones.FLOOR_DOORS
+            ],
+            "doorWidth": zones.DOOR_WIDTH,
+            "conveyor": [{"x": x, "y": y} for x, y in zones.CONVEYOR],
+        },
+    }
+
+
 def _index(records: list) -> hierarchy.EntityIndex:
     index = hierarchy.EntityIndex()
     for line, rec in records:
@@ -535,6 +587,13 @@ ROUTES: dict[str, tuple[str, str]] = {
     # action — NOT read:health — so the contractor's narrow "raw log +
     # liveness only" grant does not silently widen to derived state.
     "/v1/perception-health": ("read:perception", "perception_health"),
+    # O2 scope change (Mike-approved): the floor layout contract. The m2
+    # viewer served it at /layout.json; the operator surface needs it over
+    # /v1/ like everything else. Its own action — read:layout — covered by
+    # the ops/analytics/auditor "read" prefix; the contractor's narrow grant
+    # does not reach it (floor geometry is derived plant knowledge, not raw
+    # log + liveness).
+    "/v1/layout": ("read:layout", "layout"),
 }
 
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
@@ -729,6 +788,10 @@ class TwinAPI:
                 # (ingest log, per-source seqs, corrupt lines) — stamping
                 # canonical-log evidence on it would mix two streams.
                 payload = read_perception_health(self.ingest_path, args)
+            elif route[1] == "layout":
+                # Static geometry from zones.py — no log fold, no evidence
+                # stamp (see read_layout's docstring).
+                payload = read_layout()
             else:  # telemetry
                 payload = with_evidence(self.records, self.events_path,
                                         read_telemetry(self.records, args))
@@ -882,4 +945,5 @@ __all__ = [
     "read_health", "read_hierarchy", "read_entities", "read_entity",
     "read_lineage", "read_state", "read_events", "read_kpis", "read_alarms",
     "read_findings", "read_telemetry", "read_perception_health",
+    "read_layout",
 ]
