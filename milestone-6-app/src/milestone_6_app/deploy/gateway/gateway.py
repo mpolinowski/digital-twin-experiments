@@ -12,19 +12,26 @@ Decision order per request — fail-closed at every step:
 
 1. authn: ``Authorization: Bearer <token>`` -> subject (stateless env
    lookup). Missing or unknown token -> 401. No routing knowledge is
-   used and no handler runs.
-2. method: GET only; writes are 405 at the edge (the twin is read-only
-   by construction too — the edge refuses first, loudly). Authn comes
-   first: a stranger's POST is 401, never a method hint.
+   used and no handler runs. Authn comes first EVERYWHERE: a stranger's
+   POST is 401, never a method hint.
+2. method + the ONE write (O4 scope change, Mike-approved): POST
+   ``/v1/alarms/decisions`` is the narrow alarm ack/resolve — authz,
+   then body validation, then append to the audit lane
+   (``--audit-log``); the 201 is promised only once the record is on
+   disk. It terminates HERE — the twin never sees it. Every other write
+   method is 405 at the edge (the twin is read-only by construction too
+   — the edge refuses first, loudly).
 3. action: path -> policy action via ACTION_MAP (mirrors the twin's
    ROUTES; a test asserts the two never drift). Unknown path -> no
    action -> step 4's default.
 4. RBAC: policies.json. Denied -> 403 citing the policy row. No action
    for the path -> denied by the file's default ("the gateway refuses
    what it cannot grant" — fail-closed, no route-existence oracle).
-5. allow: forward to the twin (X-Subject rides along for traceability),
-   stream the response back verbatim. Upstream down -> 502, never a
-   silent 404.
+5. allow: forward to the twin (X-Subject rides along for traceability;
+   the caller's bearer rides along too, so the STANDALONE twin — m4,
+   the dev stack's edge — can re-verify; the deployed twin m6 trusts
+   the edge's decision and ignores it), stream the response back
+   verbatim. Upstream down -> 502, never a silent 404.
 
 Standalone by discipline: imports stdlib ONLY — it cannot reach into
 the app's internals (an AST test proves it, the m4 consumer pattern).
@@ -62,6 +69,11 @@ ACTION_MAP: dict[str, str] = {
     "/v1/kpis":      "read:kpis",
     "/v1/alarms":    "read:alarms",
     "/v1/findings":  "read:findings",
+    # O4 scope change (Mike-approved): the audit lane — human ack/resolve
+    # decisions the gateway's ONE write path appends and the twin reads
+    # back. Read action like the rest of this map; the write path itself
+    # is WRITE_PATHS, deliberately not here.
+    "/v1/audit": "read:audit",
     "/v1/telemetry": "read:telemetry",
     # O1 scope change (Mike-approved): perception health doc over /v1/.
     # Mirrored here so the route is never an unguarded production endpoint.
@@ -73,7 +85,27 @@ ACTION_MAP: dict[str, str] = {
 }
 ENTITY_PREFIX = "/v1/entities/"
 
+# The ONE write path (O4 scope change, Mike-approved): alarm ack/resolve.
+# Deliberately NOT in ACTION_MAP — those are READ actions the twin serves;
+# this is the edge's own surface, it never forwards to the twin (which
+# stays read-only by construction). Separate by design, so the
+# ROUTES<->ACTION_MAP drift test can never conflate the two.
+WRITE_PATHS: dict[str, str] = {
+    "/v1/alarms/decisions": "write:alarms",
+}
+
+# The narrow write's whole vocabulary (Q7 default: ack + resolve, nothing
+# else — DESIGN §8: the only UI writes are alarm/finding acknowledge +
+# resolve; mute/snooze are deferred, bulk ack is deferred with them).
+DECISION_ACTIONS = ("ack", "resolve")
+DECISION_TARGET_KINDS = ("violation", "finding")
+
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+# The decision body is a few hundred bytes; anything near this cap is
+# either a bug or someone testing the edge's patience. Capped so a
+# hostile Content-Length can't turn one request into an OOM.
+MAX_BODY_BYTES = 16 * 1024
 
 FORWARD_TIMEOUT_S = 10
 
@@ -182,13 +214,53 @@ def route_action(path: str) -> str | None:
     return None
 
 
+def _validate_decision(
+        body: str | bytes | None) -> tuple[dict | None, str | None]:
+    """Parse and validate a decision body. (record fields, error detail).
+
+    Pure: no file, no clock — the caller stamps ``at``. The narrow write
+    accepts exactly ONE shape; anything else is a 400 that names the
+    problem. The target id is opaque here: the gateway knows nothing of
+    the twin's violation/finding schemas, it records what a human decided
+    against — it does not second-guess whether the target still exists
+    (a resolved finding does not un-resolve; the lane is append-only).
+    """
+    if body is None:
+        return None, "a decision needs a JSON body"
+    try:
+        doc = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return None, f"body is not valid JSON: {exc}"
+    if not isinstance(doc, dict):
+        return None, "body must be a JSON object"
+    action = doc.get("action")
+    if action not in DECISION_ACTIONS:
+        return None, ("'action' must be one of "
+                      + ", ".join(repr(a) for a in DECISION_ACTIONS)
+                      + f" — got {action!r}")
+    target = doc.get("target")
+    if not isinstance(target, dict):
+        return None, "'target' must be an object: {kind, id}"
+    kind = target.get("kind")
+    if kind not in DECISION_TARGET_KINDS:
+        return None, ("'target.kind' must be one of "
+                      + ", ".join(repr(k) for k in DECISION_TARGET_KINDS)
+                      + f" — got {kind!r}")
+    tid = target.get("id")
+    if not isinstance(tid, str) or not tid.strip():
+        return None, "'target.id' must be a non-empty string"
+    return {"action": action, "target": {"kind": kind, "id": tid}}, None
+
+
 def decide(method: str, auth_header: str | None, path: str,
-           policies: dict, tokens: dict[str, str]) -> dict:
+           policies: dict, tokens: dict[str, str],
+           body: str | bytes | None = None) -> dict:
     """One request, one decision. Pure: (status, payload, log row).
 
     The whole edge in one function — tests drive this directly, no
     sockets, and the access log is assembled from the same fields the
-    client sees, so a denial is never quieter than its 403.
+    client sees, so a denial is never quieter than its 403. ``body`` is
+    read only by the narrow write path (O4); everything else ignores it.
     """
     at = datetime.now(timezone.utc).isoformat()
 
@@ -211,7 +283,41 @@ def decide(method: str, auth_header: str | None, path: str,
                               "every route, including health"},
                    "missing or unknown bearer token")
 
-    # 2. method discipline — the edge refuses writes before forwarding.
+    # 2. the ONE write path (O4) — alarm decisions terminate HERE, before
+    #    any forwarding. Method first (the endpoint is POST-only), then
+    #    authz, then body validation: a denied subject never probes the
+    #    schema, and a stranger never reaches this branch (step 1 caught
+    #    them — authn before method, kept).
+    if path in WRITE_PATHS and method in WRITE_METHODS:
+        action = WRITE_PATHS[path]
+        if method != "POST":
+            return row(subject, action, "method_not_allowed", 405,
+                       {"error": "method not allowed",
+                        "detail": "the alarm decision endpoint is "
+                                  "POST-only"},
+                       "the narrow write path is POST-only")
+        allowed, why = authorize(policies, subject, action)
+        if not allowed:
+            return row(subject, action, "forbidden", 403,
+                       {"error": "forbidden", "detail": why,
+                        "subject": subject, "action": action}, why)
+        fields, err = _validate_decision(body)
+        if err is not None:
+            return row(subject, action, "bad_request", 400,
+                       {"error": "bad request", "detail": err,
+                        "subject": subject, "action": action}, err)
+        # The record IS the response: the caller sees exactly the line
+        # destined for the audit lane (the handler appends it, and only a
+        # decision actually on disk earns its 201). origin is "ui"
+        # because every row in this lane is a human decision — the twin
+        # never writes, so DESIGN §8's auto-vs-human column has exactly
+        # one honest value today.
+        record = {"at": at, "actor": subject, **fields, "origin": "ui"}
+        return row(subject, action, "allow", 201, record,
+                   f"allowed: {fields['action']!r} by {subject!r} on "
+                   f"{fields['target']['kind']} {fields['target']['id']!r}")
+
+    # 3. method discipline — every OTHER write is refused before forwarding.
     if method in WRITE_METHODS:
         return row(subject, None, "method_not_allowed", 405,
                    {"error": "method not allowed",
@@ -219,7 +325,7 @@ def decide(method: str, auth_header: str | None, path: str,
                               "gateway refuses writes before the twin"},
                    "write method refused at the edge")
 
-    # 3+4. action, then RBAC. Unknown path -> no action -> default-deny.
+    # 4+5. action, then RBAC. Unknown path -> no action -> default-deny.
     action = route_action(path)
     if action is None:
         return row(subject, None, "forbidden", 403,
@@ -235,7 +341,7 @@ def decide(method: str, auth_header: str | None, path: str,
                     "subject": subject, "action": action},
                    why)
 
-    # 5. allow — the handler forwards; this brain stays pure.
+    # 6. allow — the handler forwards; this brain stays pure.
     return row(subject, action, "allow", 200, {}, why)
 
 
@@ -264,16 +370,25 @@ def _bearer(tokens: dict[str, str], header: str | None) -> str | None:
 # stdlib http.server wiring — the only part that touches sockets
 # ---------------------------------------------------------------------------
 def forward(upstream: str, method: str, path: str,
-            subject: str) -> tuple[int, bytes, str]:
+            subject: str, auth_header: str | None = None
+            ) -> tuple[int, bytes, str]:
     """GET one path from the twin, verbatim. (status, body, content-type).
 
     The twin's answer is streamed back untouched — the gateway forwards,
     it does not re-render. Upstream failure is 502 with the reason: an
     edge that hides its upstream's death invents a silent 404.
+
+    The caller's bearer rides along (O4): the deployed twin (m6) trusts
+    the edge's decision and ignores it; the STANDALONE twin (m4 — the
+    dev stack's edge) authenticates on its own, and X-Subject alone would
+    make every proxied read a 401 there. Same credentials, same decision,
+    two deployment shapes.
     """
     url = upstream.rstrip("/") + path
-    request = urllib.request.Request(url, method=method,
-                                     headers={"X-Subject": subject or ""})
+    headers = {"X-Subject": subject or ""}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    request = urllib.request.Request(url, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=FORWARD_TIMEOUT_S) as resp:
             return (resp.status, resp.read(),
@@ -291,6 +406,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     policies: dict = {}            # set by serve()
     tokens: dict = {}              # set by serve()
     upstream: str = ""             # set by serve()
+    audit_path: Path | None = None  # set by serve() (O4: --audit-log)
 
     def do_GET(self) -> None:  # noqa: N802 — stdlib naming
         self._handle("GET")
@@ -309,8 +425,14 @@ class _GatewayHandler(BaseHTTPRequestHandler):
 
     def _handle(self, method: str) -> None:
         parsed = urlparse(self.path)
+        # Write methods carry the body into decide() (O4: the narrow
+        # write's payload). GETs never read one. The read is capped; a
+        # truncated body fails validation as invalid JSON — and we close
+        # the connection rather than leave unread bytes to poison
+        # keep-alive.
+        body = self._read_body() if method in WRITE_METHODS else None
         decision = decide(method, self.headers.get("Authorization"),
-                          parsed.path, self.policies, self.tokens)
+                          parsed.path, self.policies, self.tokens, body)
         status, payload, log_row = (decision["status"], decision["payload"],
                                     decision["log"])
 
@@ -319,9 +441,18 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             qs = parsed.query
             url_path = parsed.path + (f"?{qs}" if qs else "")
             status, body, ctype = forward(
-                self.upstream, method, url_path, log_row["subject"])
+                self.upstream, method, url_path, log_row["subject"],
+                self.headers.get("Authorization"))
             payload = None
         else:
+            if status == 201:
+                # The ONE write (O4): append the decision to the audit
+                # lane, and keep the access log honest if it cannot.
+                status, payload = self._record_decision(payload)
+                log_row["status"] = status
+                if status != 201:
+                    log_row["decision"] = "refused"
+                    log_row["why"] = payload["detail"]
             body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
             ctype = "application/json"
 
@@ -335,16 +466,61 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         # row that caused them (the R1 gate's evidence, in the log).
         print(json.dumps(log_row, sort_keys=True), flush=True)
 
+    def _read_body(self) -> bytes | None:
+        """The request body, capped at MAX_BODY_BYTES. None = no body.
+
+        A declared length beyond the cap is read only up to the cap —
+        the remainder stays unread, so the connection closes instead of
+        desyncing keep-alive. The client sees a 400 from decide()'s
+        validation (truncated JSON), never a hang or an OOM.
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return None
+        body = self.rfile.read(min(length, MAX_BODY_BYTES))
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+        return body
+
+    def _record_decision(self, record: dict) -> tuple[int, dict]:
+        """Append the decision to the audit lane; (status, payload) after.
+
+        201 is promised ONLY once the record is on disk. No audit lane
+        configured -> 503 (the edge refuses to record what it cannot
+        write); an append that fails -> 500 naming the reason. A decision
+        that did not land is not a decision — the response says so.
+        """
+        if self.audit_path is None:
+            return 503, {"error": "unavailable",
+                         "detail": "no audit lane configured — start the "
+                                   "gateway with --audit-log; the edge "
+                                   "refuses to record what it cannot write"}
+        try:
+            with self.audit_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, sort_keys=True) + "\n")
+        except OSError as exc:
+            return 500, {"error": "refused",
+                         "detail": f"the decision could not be recorded: "
+                                   f"{exc} — the audit lane is append-only; "
+                                   f"a decision that did not land is not a "
+                                   f"decision"}
+        return 201, record
+
     def log_message(self, fmt, *args) -> None:  # quiet but honest
         print(f"m6-gateway: {self.address_string()} {fmt % args}",
               file=sys.stderr)
 
 
 def serve(policies: dict, tokens: dict[str, str], upstream: str,
-          host: str = "127.0.0.1", port: int = 8799) -> ThreadingHTTPServer:
+          host: str = "127.0.0.1", port: int = 8799,
+          audit_path: str | Path | None = None) -> ThreadingHTTPServer:
     _GatewayHandler.policies = policies
     _GatewayHandler.tokens = tokens
     _GatewayHandler.upstream = upstream
+    _GatewayHandler.audit_path = Path(audit_path) if audit_path else None
     server = ThreadingHTTPServer((host, port), _GatewayHandler)
     return server
 
@@ -367,6 +543,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tokens", default=None,
                         help="'subject:token,subject:token' "
                              "(default: $GATEWAY_TOKENS)")
+    parser.add_argument("--audit-log", default=None,
+                        help="audit lane sidecar for the ONE write (O4): "
+                             "alarm ack/resolve decisions append here, and "
+                             "the twin reads them back via /v1/audit. "
+                             "Without it the write answers 503 — the edge "
+                             "refuses to record what it cannot write")
     args = parser.parse_args(argv)
 
     try:
@@ -378,7 +560,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     server = serve(policies, tokens, args.upstream,
-                   host=args.host, port=args.port)
+                   host=args.host, port=args.port,
+                   audit_path=args.audit_log)
     print(f"m6-gateway: authn+RBAC on http://{args.host}:{args.port} -> "
           f"{args.upstream} — {len(tokens)} token(s), "
           f"{len(policies['subjects'])} subject(s), fail-closed",
@@ -399,5 +582,6 @@ if __name__ == "__main__":
 __all__ = [
     "GatewayError", "parse_tokens", "load_policies", "authorize",
     "route_action", "decide", "forward", "serve", "ACTION_MAP",
+    "WRITE_PATHS", "DECISION_ACTIONS", "DECISION_TARGET_KINDS",
     "WRITE_METHODS", "main",
 ]

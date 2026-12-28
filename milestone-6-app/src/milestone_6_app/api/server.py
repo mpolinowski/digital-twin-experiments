@@ -408,6 +408,16 @@ def read_alarms(records: list, tree: dict, args: dict) -> dict:
     record; the surface only reads what they decided."""
     prefix = _prefix(records, args.get("as_of"))
     violations = alarms.scan(prefix, tree, t=args.get("as_of"))
+    # O4 (mirror of the m4 twin): every violation carries a STABLE,
+    # deterministic id — the handle the audit lane records decisions
+    # against. (kind, subject) alone can repeat, so occurrences are
+    # numbered: "kind:subject#1", "#2", ... Derived purely from the fold's
+    # output: same log, same ids, every time. scan() is untouched.
+    seen: dict[str, int] = {}
+    for v in violations:
+        base = f"{v['kind']}:{v.get('subject', '?')}"
+        seen[base] = seen.get(base, 0) + 1
+        v["id"] = f"{base}#{seen[base]}"
     return {"violations": violations,
             "as_of": args.get("as_of") or (
                 records[-1][1]["at"] if records else None)}
@@ -426,6 +436,25 @@ def read_findings(findings_path: Path, args: dict) -> dict:
     limit = _limit(args)
     rows, truncated = _cap(rows, limit)
     return {"findings": rows, "truncated": truncated, "limit": limit}
+
+
+def read_audit(audit_path: Path, args: dict) -> dict:
+    """The audit lane (O4, mirror of the m4 twin): human ack/resolve
+    decisions, sidecar discipline. Append-only, written by the GATEWAY's
+    one narrow write path — never by the twin. The canonical log is
+    untouched by any of it. Missing file = empty lane with a note."""
+    if not audit_path.exists():
+        return {"entries": [], "truncated": False,
+                "note": "no audit lane yet — nothing has been acked or "
+                        "resolved; the canonical log is untouched either way"}
+    rows = []
+    for line, rec in iter_jsonl(audit_path):
+        rows.append({"line": line, **rec})
+    rows.sort(key=lambda r: (r.get("at") or "",
+                             str((r.get("target") or {}).get("id", ""))))
+    limit = _limit(args)
+    rows, truncated = _cap(rows, limit)
+    return {"entries": rows, "truncated": truncated, "limit": limit}
 
 
 def read_telemetry(records: list, args: dict) -> dict:
@@ -474,6 +503,11 @@ ROUTES: dict[str, tuple[str, str]] = {
     "/v1/kpis":      ("read:kpis", "kpis"),
     "/v1/alarms":    ("read:alarms", "alarms"),
     "/v1/findings":  ("read:findings", "findings"),
+    # O4 scope change (Mike-approved): the audit lane — human ack/resolve
+    # decisions, appended by the GATEWAY's one narrow write path and read
+    # here. Mirrors the m4 twin — same action, same sidecar read. The
+    # gateway's ACTION_MAP must list this too (drift test enforces it).
+    "/v1/audit": ("read:audit", "audit"),
     "/v1/telemetry": ("read:telemetry", "telemetry"),
     # O1 scope change (Mike-approved): perception health doc over /v1/.
     # Mirrors the m4 twin — same action, same pure fold. The gateway's
@@ -503,7 +537,8 @@ class TwinAPI:
     def __init__(self, events_path: str | Path,
                  findings_path: str | Path | None = None,
                  ingest_path: str | Path | None = None,
-                 energy_path: str | Path | None = None):
+                 energy_path: str | Path | None = None,
+                 audit_path: str | Path | None = None):
         self.events_path = str(events_path)
         self._log_stamp = self._stat_log()
         self.records = self._read_log()
@@ -518,6 +553,12 @@ class TwinAPI:
         # the KPI fold's energy section degrades to unavailable — a
         # missing stream is not a zero-energy plant.
         self.energy_path = str(energy_path) if energy_path else None
+        # The audit lane (O4): human ack/resolve decisions, appended by the
+        # gateway's one narrow write path. The twin READS it exactly like
+        # findings — append-only, never rewritten here. Appended at the end
+        # of the signature: every existing positional caller stays valid.
+        self.audit_path = Path(audit_path) if audit_path else \
+            Path("run") / "audit.jsonl"
 
     # -- the log is alive: contract validation + staleness ----------------
     def _stat_log(self) -> tuple[int, int] | None:
@@ -668,6 +709,11 @@ class TwinAPI:
                 payload = with_evidence(self.records, self.events_path,
                                         read_findings(self.findings_path,
                                                       args))
+            elif route[1] == "audit":
+                # Sidecar like findings — the evidence stamp cites the
+                # canonical log the snapshot came from (mirror of m4).
+                payload = with_evidence(self.records, self.events_path,
+                                        read_audit(self.audit_path, args))
             elif route[1] == "perception_health":
                 # Not with_evidence-wrapped: the doc's evidence is its own
                 # (ingest log, per-source seqs, corrupt lines) — stamping
@@ -771,12 +817,17 @@ def main(argv: list[str] | None = None) -> int:
                    help="energy sidecar (m6-energy's output) for the "
                         "KPI energy section; without it that section "
                         "degrades to unavailable — no stream, no number")
+    p.add_argument("--audit-log", default=None,
+                   help="audit lane sidecar to read (default: "
+                        "run/audit.jsonl) — the gateway's ack/resolve "
+                        "decisions land there; the twin only reads")
     args = parser.parse_args(argv)
 
     try:
         app = TwinAPI(args.events, findings_path=args.findings,
                       ingest_path=args.ingest_log,
-                      energy_path=args.energy_log)
+                      energy_path=args.energy_log,
+                      audit_path=args.audit_log)
     except (ApiError, kpi.KpiError, StateError,
             hierarchy.HierarchyError) as exc:
         print(f"refused to serve: {exc}", file=sys.stderr)
@@ -804,6 +855,6 @@ __all__ = [
     "DEFAULT_LIMIT", "MAX_LIMIT", "main",
     "read_health", "read_hierarchy", "read_entities", "read_entity",
     "read_lineage", "read_state", "read_events", "read_kpis", "read_alarms",
-    "read_findings", "read_telemetry", "read_perception_health",
+    "read_findings", "read_audit", "read_telemetry", "read_perception_health",
     "read_layout",
 ]

@@ -50,7 +50,7 @@ _spec.loader.exec_module(gateway)
 ACTIONS = [
     "read:health", "read:hierarchy", "read:entity", "read:lineage",
     "read:state", "read:events", "read:kpis", "read:alarms",
-    "read:findings", "read:telemetry",
+    "read:findings", "read:audit", "read:telemetry",
 ]
 
 # Dev tokens — the same shape .env.example ships (config, not code).
@@ -163,7 +163,8 @@ def test_policy_matrix_every_subject_every_action(policies):
     # analytics: deny wins over its broad allow.
     for action in ACTIONS:
         allowed, _ = gateway.authorize(policies, "analytics", action)
-        assert allowed == (action != "read:findings"), action
+        assert allowed == (action not in ("read:findings", "read:audit")), \
+            action
 
     # auditor: deny wins over its broad allow.
     for action in ACTIONS:
@@ -236,6 +237,87 @@ def test_decide_matrix(policies, tokens):
                             "decision", "status", "why"}
         if verdict != "allow":
             assert row["why"]
+
+
+# ---------------------------------------------------------------------------
+# O4 — the ONE write: alarm ack/resolve, decided at the edge, pure
+# ---------------------------------------------------------------------------
+def test_narrow_write_decision_matrix_is_pure(policies, tokens):
+    # The order is the contract: authn BEFORE method BEFORE authz BEFORE
+    # body. A stranger never learns the endpoint exists; a denied subject
+    # never probes the schema; nobody earns a 201 the policies didn't.
+    # GIVEN a well-formed decision body:
+    body = json.dumps({"action": "ack",
+                       "target": {"kind": "violation", "id": "stuck:WC-CUT#1"}})
+
+    # WHEN a stranger posts:
+    stranger = gateway.decide("POST", "Bearer no-such-token",
+                              "/v1/alarms/decisions", policies, tokens, body)
+    # THEN 401 — authn first, even on the write path:
+    assert stranger["status"] == 401
+    assert stranger["log"]["subject"] is None
+
+    # WHEN ops posts well-formed:
+    granted = gateway.decide("POST", "Bearer tok-ops",
+                             "/v1/alarms/decisions", policies, tokens, body)
+    # THEN 201 carrying the record itself — actor stamped server-side,
+    # clock stamped by the edge, origin honest ("ui": every row in this
+    # lane is a human decision; the twin never writes):
+    assert granted["status"] == 201
+    record = granted["payload"]
+    assert record["actor"] == "ops"
+    assert record["action"] == "ack"
+    assert record["target"] == {"kind": "violation", "id": "stuck:WC-CUT#1"}
+    assert record["origin"] == "ui"
+    assert record["at"], "the edge stamps the clock, not the client"
+    assert granted["log"]["decision"] == "allow"
+
+    # WHEN a non-ops subject posts:
+    denied = gateway.decide("POST", "Bearer tok-con",
+                            "/v1/alarms/decisions", policies, tokens, body)
+    # THEN 403 citing the policy row — default-deny for write:alarms:
+    assert denied["status"] == 403
+    assert "write:alarms" in denied["payload"]["detail"]
+
+    # WHEN the wrong verb targets the same path:
+    wrong_verb = gateway.decide("DELETE", "Bearer tok-ops",
+                                "/v1/alarms/decisions", policies, tokens, body)
+    assert wrong_verb["status"] == 405
+
+    # WHEN the body is garbage — each case 400 naming the problem:
+    for bad, why in [
+            (None, "needs a JSON body"),
+            ("not json", "not valid JSON"),
+            ('[1,2]', "must be a JSON object"),
+            (json.dumps({"action": "mute", "target": {"kind": "violation",
+                                                       "id": "x"}}),
+             "must be one of"),
+            (json.dumps({"action": "ack"}), "'target' must be an object"),
+            (json.dumps({"action": "ack", "target": {"kind": "snooze",
+                                                      "id": "x"}}),
+             "'target.kind' must be"),
+            (json.dumps({"action": "ack", "target": {"kind": "violation",
+                                                      "id": "  "}}),
+             "non-empty string"),
+    ]:
+        got = gateway.decide("POST", "Bearer tok-ops",
+                             "/v1/alarms/decisions", policies, tokens, bad)
+        assert got["status"] == 400, bad
+        assert why in got["payload"]["detail"]
+
+
+def test_the_stack_has_exactly_one_write_path(policies, tokens):
+    # O4 widened the surface by EXACTLY ONE path. The write map is one
+    # entry, deliberately NOT in ACTION_MAP (the edge's own surface —
+    # never forwarded to the twin), and every OTHER path still refuses
+    # writes before they can reach the read-only twin.
+    assert gateway.WRITE_PATHS == {"/v1/alarms/decisions": "write:alarms"}
+    assert "/v1/alarms/decisions" not in gateway.ACTION_MAP
+    ok = "Bearer tok-ops"
+    for method, path in [("PUT", "/v1/entities"), ("POST", "/v1/findings"),
+                         ("DELETE", "/v1/health"), ("PATCH", "/v1/audit")]:
+        d = gateway.decide(method, ok, path, policies, tokens)
+        assert d["status"] == 405, (method, path)
 
 
 # ---------------------------------------------------------------------------
@@ -347,6 +429,115 @@ def test_end_to_end_through_the_real_edge(policies, tokens, twin):
         for s in (gw_server, twin_server):
             s.shutdown()
             s.server_close()
+
+
+# ---------------------------------------------------------------------------
+# O4 end-to-end — the ONE write over real sockets, and the sacred log
+# ---------------------------------------------------------------------------
+def _post(url: str, token: str, body: str | None):
+    headers = {"Authorization": f"Bearer {token}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = body.encode("utf-8")
+    else:
+        data = None
+    request = urllib.request.Request(url, method="POST", data=data,
+                                     headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
+def test_narrow_write_end_to_end_and_the_sacred_log_untouched(
+        policies, tokens, tmp_path):
+    # The O4 hard proof, over real sockets: a human ack lands in the
+    # audit sidecar, comes back through /v1/audit, and the canonical
+    # log's sha256 is IDENTICAL before and after. The twin never
+    # writes, the log stays sacred, the decision is recorded — all
+    # three at once.
+    import hashlib
+    canonical_before = hashlib.sha256(M1_LOG.read_bytes()).hexdigest()
+
+    # GIVEN a twin reading a lane the gateway writes — same file, both
+    # sides, exactly as the deploy wires them:
+    lane = tmp_path / "audit.jsonl"
+    twin_app = server.TwinAPI(M1_LOG, audit_path=lane)
+    twin_server = server.serve(twin_app, host="127.0.0.1", port=0)
+    twin_port = twin_server.server_address[1]
+    gw_server = gateway.serve(policies, tokens,
+                              f"http://127.0.0.1:{twin_port}",
+                              host="127.0.0.1", port=0, audit_path=lane)
+    gw_port = gw_server.server_address[1]
+    threads = [threading.Thread(target=s.serve_forever, daemon=True)
+               for s in (twin_server, gw_server)]
+    for t in threads:
+        t.start()
+    base = f"http://127.0.0.1:{gw_port}"
+    body = json.dumps({"action": "ack",
+                       "target": {"kind": "violation", "id": "gate_failed:PIN-001#1"}})
+    try:
+        # WHEN ops acks through the edge:
+        status, record = _post(f"{base}/v1/alarms/decisions", "tok-ops", body)
+        # THEN the 201 IS the audit row — promised only once on disk:
+        assert status == 201
+        assert record["actor"] == "ops" and record["action"] == "ack"
+        assert record["target"] == {"kind": "violation",
+                                    "id": "gate_failed:PIN-001#1"}
+        assert record["origin"] == "ui"
+
+        # AND the lane on disk holds exactly that line, nothing else:
+        lines = lane.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        assert json.loads(lines[0]) == record
+
+        # AND the twin serves the decision back through the same edge:
+        status, payload = _get(f"{base}/v1/audit", "tok-ops")
+        assert status == 200
+        assert [e["action"] for e in payload["entries"]] == ["ack"]
+        assert payload["entries"][0]["actor"] == "ops"
+
+        # WHEN a contractor tries the same write:
+        status, payload = _post(f"{base}/v1/alarms/decisions", "tok-con", body)
+        # THEN 403 — and the lane did NOT grow:
+        assert status == 403
+        assert len(lane.read_text(encoding="utf-8").splitlines()) == 1
+
+        # WHEN ops posts a malformed body:
+        status, _ = _post(f"{base}/v1/alarms/decisions", "tok-ops", "{oops")
+        # THEN 400 — and still one line:
+        assert status == 400
+        assert len(lane.read_text(encoding="utf-8").splitlines()) == 1
+
+        # AND the canonical log is untouched — the sha256 proof:
+        assert hashlib.sha256(M1_LOG.read_bytes()).hexdigest() \
+            == canonical_before
+    finally:
+        for s in (gw_server, twin_server):
+            s.shutdown()
+            s.server_close()
+
+
+def test_write_without_an_audit_lane_is_503(policies, tokens):
+    # The edge refuses to record what it cannot write: a gateway started
+    # WITHOUT --audit-log answers the write 503 — never a silent success.
+    # (Upstream is irrelevant: the write terminates at the edge.)
+    gw_server = gateway.serve(policies, tokens, "http://127.0.0.1:1",
+                              host="127.0.0.1", port=0)
+    port = gw_server.server_address[1]
+    thread = threading.Thread(target=gw_server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        body = json.dumps({"action": "ack",
+                           "target": {"kind": "violation", "id": "x#1"}})
+        status, payload = _post(f"http://127.0.0.1:{port}"
+                                "/v1/alarms/decisions", "tok-ops", body)
+        assert status == 503
+        assert "audit lane" in payload["detail"]
+    finally:
+        gw_server.shutdown()
+        gw_server.server_close()
 
 
 def test_denials_are_logged_as_one_json_line(policies, tokens, twin, capsys):
