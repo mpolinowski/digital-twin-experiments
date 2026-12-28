@@ -4,11 +4,13 @@ __pycache__/
 # Derived SQL projection — rebuildable by replaying run/events.jsonl (the
 # canonical log). Committed evidence is the log, not the binary database.
 run/*.db
-# Derived sidecars (KPI values, findings) — same philosophy: replay the
-# canonical log and they come back. Gate evidence is the transcript, not
-# the live sidecar.
+# Derived sidecars (KPI values, findings, energy) — same philosophy: replay
+# the canonical log and they come back. Gate evidence is the transcript, not
+# the live sidecar. The energy virtual meter's readings are regenerated whole
+# from the frozen log (run/dev.sh self-heals a missing sidecar).
 run/kpi.jsonl
 run/findings.jsonl
+run/energy.jsonl
 # Viewer recordings: rebuildable from the canonical log via the viewer's
 # --save (m3 convention).
 *.rrd

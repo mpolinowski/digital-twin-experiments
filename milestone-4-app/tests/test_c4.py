@@ -34,6 +34,10 @@ ACTIONS = [
     "read:health", "read:hierarchy", "read:entity", "read:lineage",
     "read:state", "read:events", "read:kpis", "read:alarms",
     "read:findings", "read:telemetry",
+    # O1 scope change (Mike-approved): the perception health doc's own
+    # action — deliberately NOT read:health, so the contractor's narrow
+    # "raw log + liveness only" grant does not widen to derived state.
+    "read:perception",
 ]
 
 
@@ -512,3 +516,98 @@ def test_a_rotten_append_keeps_the_last_good_snapshot(tmp_path, capsys):
     assert status == 200
     assert payload["events"] == 1        # the last good snapshot, on duty
     assert "refused" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# /v1/perception-health — the O1 scope change (Mike-approved): the health
+# doc was a CLI artifact; the operator surface needs it over /v1/. Same
+# pure fold (health.health_doc), one derivation, two surfaces.
+# ---------------------------------------------------------------------------
+M3_INGEST = APP_DIR.parent / "milestone-3-app" / "run" / "ingest.jsonl"
+
+
+@pytest.fixture(scope="module")
+def app_ingest():
+    return edge.TwinAPI(M1_LOG, POLICIES,
+                        findings_path=APP_DIR / "run" / "findings.jsonl",
+                        ingest_path=M3_INGEST)
+
+
+def _last_ingest_epoch() -> float:
+    """The newest 'at' in the committed ingest stream — the trichotomy's
+    reference instant, derived, not hardcoded."""
+    from datetime import datetime, timezone
+
+    newest = None
+    for line in M3_INGEST.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)
+        dt = datetime.fromisoformat(rec["at"])
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        newest = dt if newest is None or dt > newest else newest
+    assert newest is not None
+    return newest.timestamp()
+
+
+def test_perception_route_serves_the_health_doc(app_ingest):
+    last = _last_ingest_epoch()
+    # GIVEN the committed m3 ingest stream, evaluated 10s after its last
+    # event (inside the silence threshold):
+    status, doc = app_ingest.dispatch(
+        "GET", "/v1/perception-health", "ops", query={"t": [str(last + 10)]})
+    # THEN the doc is m4-health's doc: states, gaps, the pure fold's fields.
+    assert status == 200
+    assert doc["log"].endswith("ingest.jsonl")
+    cam = doc["sources"]["CAM-224"]
+    assert cam["state"] == "online"
+    assert cam["silent_for_s"] == 10.0
+    # AND the schema stamp names the era instead of guessing: the committed
+    # stream predates the versioning seam — every record untagged, stale
+    # visible, never hidden.
+    assert doc["schema"]["stale"] is True
+    assert doc["schema"]["untagged"] > 0
+
+
+def test_perception_route_is_scrub_safe(app_ingest):
+    last = _last_ingest_epoch()
+    # Same log, same doc function, two fixed instants: one hour past the
+    # last event the silence-derived camera_offline appears — the state is
+    # a function of (log, t), never of when you asked.
+    _, stale = app_ingest.dispatch(
+        "GET", "/v1/perception-health", "ops",
+        query={"t": [str(last + 3600)]})
+    assert stale["sources"]["CAM-224"]["state"] == "camera_offline"
+    assert (stale["sources"]["CAM-224"]["reason"]
+            == "silence_threshold")
+    assert stale["sources"]["CAM-224"]["silent_for_s"] == 3600.0
+
+
+def test_perception_route_503s_without_an_ingest_log(app):
+    # The `app` fixture has no --ingest-log: unknown is not healthy.
+    status, payload = app.dispatch("GET", "/v1/perception-health", "ops")
+    assert status == 503
+    assert "--ingest-log" in payload["detail"]
+
+
+def test_perception_route_denies_contractor_with_the_policy_cited(app_ingest):
+    # The narrow grant must NOT widen: contractor keeps raw log + liveness,
+    # and derived perception state falls through to default-deny.
+    status, payload = app_ingest.dispatch(
+        "GET", "/v1/perception-health", "contractor")
+    assert status == 403
+    assert "read:perception" in payload["action"]
+    assert "policies.json" in payload["detail"]
+
+
+def test_perception_route_refuses_bad_query_params(app_ingest):
+    status, payload = app_ingest.dispatch(
+        "GET", "/v1/perception-health", "ops", query={"t": ["banana"]})
+    assert status == 400
+    assert "epoch seconds" in payload["detail"]
+
+    status, _ = app_ingest.dispatch(
+        "GET", "/v1/perception-health", "ops", query={"silence": ["-5"]})
+    assert status == 400
