@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+web/node_modules/
+web/dist/
+
+# Input documents: kept on disk, not committed. MISSION.md is the build
+# source of truth; DRAFT.md (repo-wide convention, see root .gitignore) and
+# DESIGN.md stay local as the inputs they were.
+DRAFT.md
+DESIGN.md

@@ -1,0 +1,17 @@
+[project]
+name = "milestone-7-app"
+version = "0.1.0"
+description = "The Operator Surface: an operator-facing web app over the read-only /v1/ twin stack — no backend capability added"
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+milestone-7-app = "milestone_7_app:main"
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"

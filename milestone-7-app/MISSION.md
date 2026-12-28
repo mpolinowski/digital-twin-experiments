@@ -1,0 +1,422 @@
+# MISSION — milestone-7-app · "The Operator Surface"
+
+> **Source of truth for the build.** Consolidates `DRAFT.md` (the roll-up of
+> all six prior milestones) and `DESIGN.md` (the UI concept catalog from the
+> Nexus Edge survey) into phases, gates, and exit. Closes ROADMAP gap #7 —
+> *"No operator workflow. Alarms and findings exist, but who sees them, in
+> what UI, with what escalation path?"*
+>
+> Every gate is verified against explicit criteria with tool output or Mike's
+> sign-off before it closes. **Never self-certify.** Open decisions (Q1–Q8)
+> are flagged at the bottom for Mike to annotate or accept as PROPOSED
+> defaults before O1 starts.
+
+---
+
+## Mission
+
+Make the twin **the thing operators actually watch.** Six milestones built
+the backend, the log, the API, the sim lane, and the hardening. This one
+builds the *surface*: an operator-facing web app over the existing read-only
+`/v1/` stack, using the plant-dashboard UI paradigm — not an engineering
+tool. A non-technical employee, scoped to their role, reads plant state,
+sees alarms, and resolves a finding **without an engineer in the room.**
+
+**Naming guard:** the plant is never named — only *"Food Processing Plant."*
+
+**Stance:** the UI is just another consumer of `/v1/`. If a surface needs a
+new backend capability, that's a scope change to flag — not a build step.
+DESIGN §12 already passed this test: every cataloged UI concept maps to an
+artifact the backend computes today.
+
+---
+
+## Relation to prior milestones (inherit, don't rebuild)
+
+| From | What this app inherits |
+| :-- | :-- |
+| **m1** (M1–M4) | The 12-step order-to-cash core, lineage, quality gates, watchdog findings — the data behind orders/traceability/findings surfaces |
+| **m2** (N1–N4) | The Babylon.js 2D floor, layout-as-data, motion contracts, jitter SHA parity, panels-as-pure-functions-of-(events,t), scrub/LIVE — the floor package is a *lift*, not a rewrite |
+| **m3** (L1–L5) | Health doc (gap trichotomy), perception provenance, camera-as-sensor — the health/observability surface |
+| **m4** (C1–C5) | `/v1/` API (RBAC at edge), `policies.json`, machine states, KPI folds, alarms, `hierarchy.json` — the entire data path |
+| **m5** (S1–S4) | Sim lane (`source:"sim"`, `SIM-` ids), plan-vs-actual deviation, ADVISORY recs, sacred-log sha gate — the lanes surface + the O4 write gate |
+| **m6** (R1–R5) | Gateway authn/authz, observability, snapshot/retention, schema versioning — where the web build is served and where denial logs land |
+| **hello-worlds** | `babylonjs-hello-world` web shape (Vite+TS, zero-dep `node --test`); `erp-hello-world` grounded-ask citation rule |
+
+---
+
+## Grounding already recorded (don't re-litigate)
+
+- **The canonical log is sacred.** sha256-gated. The UI's *only* writes
+  (ack/resolve) are recorded in the audit lane; the log is byte-identical
+  after (O4 gate, m5 precedent).
+- **RBAC is enforced at the edge.** `policies.json` decides what `/v1/`
+  returns. The UI renders *only* what arrives — absent, not hidden (O3).
+- **Motion-honest.** Values come only from state; nothing is fabricated,
+  nothing is decorative that isn't derived (inherited from m2/README).
+- **ADVISORY only.** Recommendations, findings, and AI answers suggest; a
+  human approves; nothing executes against the plant (m5 + erp P4).
+- **Read-only projection.** The twin never writes back to the ERP. Always.
+
+---
+
+## Non-negotiables (inherited + new for this leg)
+
+Inherited: sacred log · edge-enforced RBAC · motion-honest · ADVISORY-only ·
+read-only to ERP · plant never named.
+
+New for milestone-7 (from DRAFT §3–4 + DESIGN §1):
+
+1. **One data path.** UI → gateway → `/v1/`. The web app imports no backend
+   module, holds no data of its own, and never bypasses the edge.
+2. **The shell knows no domains.** Nav, cards, panels, and popups are
+   *registered* by packages; the shell renders the registry and nothing else
+   (O1 import-graph test enforces this).
+3. **Progressive disclosure is the anti-clutter rule.** The dashboard stays
+   calm (KPI strip · floor · status cards · one table). Every deep dive —
+   lists, timeseries, config, sims — lives in a **pop-up** or a **side-nav
+   sub-menu**. One list + one timeseries + KPI readouts per pop-up, never
+   more (DESIGN §4).
+4. **One clock.** Scene, panels, and charts share one timeline; scrub bar +
+   LIVE toggle; every chart carries a now-marker (DESIGN §5).
+5. **Lane honesty.** The physical/sim lane is *named* at all times — SIM
+   badge on the switcher and the simulator page. A sim view that looks
+   physical is a lie (O6).
+6. **i18n from day one.** Per-package `locales/`, shell strings externalized,
+   missing-key test fails the build (O1). Cheap now, painful later.
+7. **The only UI writes are human-approved.** Alarm/finding ack + resolve,
+   recorded in the audit lane. Everything else is read or advisory (§8).
+
+---
+
+## Entity map (fixed — never improvise mid-project)
+
+```
+milestone-7-app/
+├── MISSION.md                      # this document — build source of truth
+├── DRAFT.md                        # roll-up of prior apps (input, kept)
+├── DESIGN.md                       # UI concept catalog (input, kept)
+├── README.md                       # what this app is + how to run it
+├── pyproject.toml                  # uv; backend glue only
+├── src/milestone_7_app/
+│   ├── __init__.py
+│   └── serve.py                    # dev static server for web/dist — proxies NOTHING
+├── web/                            # Vite + TypeScript (babylonjs-hello-world shape)
+│   ├── package.json
+│   ├── vite.config.ts
+│   ├── index.html
+│   └── src/
+│       ├── main.ts                 # mounts shell; registers packages
+│       ├── api/
+│       │   ├── client.ts           # the ONLY data path: /v1/ via gateway (lane param, role subject)
+│       │   └── types.ts            # /v1/ response shapes (frozen)
+│       ├── shell/
+│       │   ├── nav.ts              # registry-driven sidebar (sections from packages)
+│       │   ├── header.ts           # lane badge · role switcher · language · theme
+│       │   ├── kpi-strip.ts        # headline figures from /v1/ (O1)
+│       │   ├── bell.ts             # alert badge (placeholder O1, live O4)
+│       │   ├── breadcrumb.ts
+│       │   └── popup.ts            # shared pop-up anatomy primitive (header + tabs + body)
+│       ├── registry/
+│       │   ├── registry.ts         # dashboardRegistry-style: cards/panels/nav/popups
+│       │   └── roles.ts            # role → visible surfaces (from /v1/ policies)
+│       ├── charts/
+│       │   └── grammar.ts          # DESIGN §5: actual/plan/limits/now-marker/state-charts
+│       ├── packages/
+│       │   ├── floor/              # O2 — plan view (m2 lift), motion, callouts, zone gauges
+│       │   ├── orders/             # O2 — cards, batches table, lineage, P8 traceability
+│       │   ├── perception/         # O1 — health trichotomy panel (camera video = later seam)
+│       │   ├── alarms/             # O4 — WEM list, levels, ack flow, P9/P5/P7 doorways
+│       │   ├── quality/            # O5 — gates, pass rates, findings (citations)
+│       │   ├── insights/           # O5 — ask-the-factory, per-object AI panel, ADVISORY recs
+│       │   └── lanes/              # O6 — lane switcher, simulator page, what-if reports
+│       ├── i18n/
+│       │   ├── index.ts            # t() + missing-key guard (O1)
+│       │   └── locales/en.json     # per-package locales land with their package
+│       └── styles/theme.css        # dark-first control-room palette
+├── tests/                          # pytest — backend glue only
+│   └── test_serve.py
+├── web/tests/                      # zero-dep node --test (web unit tests; per-package tests land with package)
+├── assets/                         # Mike's walkthrough screenshots + series media (Exit gate)
+└── run/                            # one-command dev: serve + vite
+```
+
+**Backend glue is deliberately tiny.** `serve.py` mounts the built web app
+for dev; production static serving is the m6 gateway's job (a seam). The app
+adds no backend capability — it consumes `/v1/`.
+
+---
+
+## Phase gates
+
+One idea at a time. Each gate closes only against explicit criteria — tool
+output or Mike's sign-off, never self-certification. The `Lands` line ties
+each phase to the DESIGN.md catalog so nothing gets built twice or lost.
+
+### O1 — The shell knows no domains
+
+**One idea:** chrome + data path, zero domain logic.
+
+*Lands:* DESIGN §2 (shell), §6.1 health panel (perception), dashboard
+skeleton with tab-row doorways (registered empty), i18n.
+
+- [ ] Shell renders sidebar nav, KPI strip, and hierarchy navigation from
+      `/v1/` + `hierarchy.json` — **no hardcoded plant data** anywhere.
+- [ ] **Shell imports zero domain packages** — an import-graph test asserts
+      it; a violation fails the build.
+- [ ] i18n scaffold live; a missing-key test fails the build.
+- [ ] Health trichotomy panel renders the m3/m6 health doc: gaps named with
+      duration, stale schema visible (version badge), never guessed.
+- [ ] Alert bell, lane badge, and role switcher render as **placeholders**
+      (wired in O3/O4/O6) — present but inert, so the shell is complete.
+- [ ] Pop-up primitive (`shell/popup.ts`) exists with the standard anatomy
+      (header icon + title + close · optional tab row · body), unpopulated.
+
+*Evidence:* import-graph test green · `curl` of the `/v1/` shapes the shell
+consumes · missing-key test fails on purpose, passes with the key · screenshot.
+
+### O2 — The floor and its detail (the factory-shadow surface)
+
+**One idea:** the calm dashboard — floor, cards, table — and the pop-ups its
+clicks open. This is the screen Mike likes in the webm, rebuilt on our data.
+
+*Lands:* DESIGN §3 (KPI strip already O1; floor, status cards, batches
+table), §4 P1/P2 (+ P3/P4 as registry instances of the same pattern), §5
+chart grammar, orders package, tab-row doorways Orders + Traceability.
+
+- [ ] Floor renders from layout-as-data; units move from events; **jitter
+      contract byte-identical to m2** (parity oracle green against m2 output).
+- [ ] Panels are pure functions of (events, t): **same t → same frame
+      twice** (scrub-safe, diff of two renders at one t is empty).
+- [ ] Charts use the §5 grammar: solid actual · dashed plan · horizontal
+      dashed limit lines (alarm thresholds) · zero line · vertical now-marker
+      · always-visible legend · 00–24 h shift axis.
+- [ ] Status cards + batches-in-work table render from `/v1/` — plain-language
+      rows, entity ids on hover/click, never on labels.
+- [ ] **P1** unit pop-up (Status/Model/Map tabs; KPI readouts + timeseries
+      with limit lines) and **P2** line pop-up (floor + callout pills with
+      ▲ alarm triangles + station legend + KPI grid + bath table) open from
+      floor/card clicks. P3/P4 are registry instances of P2's pattern.
+- [ ] **P8** traceability pop-up (lot cards + Step/In/Out/Details trace)
+      opens from an order click; Orders + Traceability tab doorways live.
+- [ ] Remaining tab doorways (Efficiency, Utilisation, Maintenance,
+      Consumption, Event log) registered but empty until O4/O5/O6.
+
+*Evidence:* parity-oracle output vs m2 · double-render diff at one t empty ·
+screenshots of P1, P2, P8 · a click-through recording of floor → pop-up.
+
+### O3 — Roles are enforced at the edge, absent not hidden
+
+**One idea:** the same shell, different truths per role.
+
+*Lands:* DESIGN §2 (role switcher), §6.9 (rights-ladder vocabulary),
+`registry/roles.ts`.
+
+- [ ] Role switcher (header) changes visible cards/panels per
+      `policies.json` — without a page reload lying about it.
+- [ ] Unauthorized surfaces are **absent from the API response**: a test
+      asserts the Viewer-role response lacks Engineer-only fields, and the
+      UI renders only what arrived.
+- [ ] Denied calls are logged at the gateway (m6 authn path) — not silently
+      dropped.
+- [ ] Rights ladder Full > Configure > Control > View > Service maps to our
+      shipped roles (Q1 PROPOSED: Viewer / Operator / Engineer).
+
+*Evidence:* role-switch demo (screenshots or short recording: Viewer vs
+Operator vs Engineer, same clock) · gateway denial-log entry · edge-
+enforcement test green.
+
+### O4 — Alarms are the only writes, and the log stays sacred
+
+**One idea:** the bell, the list, the ack — and the sha256 proof nothing
+else happened.
+
+*Lands:* DESIGN §4 P9 (notifications modal), P5 (maintenance doorway), P7
+(event-log doorway), §11 (alert language), §8 (write surface).
+
+- [ ] `alert.raised` → bell badge counts (green/amber/red) + alarm list with
+      severity tabs (Active / New / All), source filter, search.
+- [ ] **Ack/resolve is human-approved**, recorded in the audit lane (Logs
+      surface: actor avatar, "As" column, auto-vs-human).
+- [ ] **Canonical log sha256-identical after ack** — the m5 sacred-log gate
+      holds through the UI's only write. This is the phase's hard proof.
+- [ ] P5 maintenance doorway (Now red / Soon amber / Planned grey task
+      groups) and P7 event-log doorway (canonical projection, plain-language
+      rows) live from the same alarm/state data.
+- [ ] Mute/snooze deferred (Q7 PROPOSED: ack + resolve only for m7).
+
+*Evidence:* sha256 of canonical log before/after an ack — **identical**,
+pasted in the verification log · audit-lane row visible in the Logs surface ·
+ack-flow screenshot (bell → modal → ack → badge decrements).
+
+### O5 — Insights cite, or they don't render
+
+**One idea:** the "why" layer — findings, gates, and ask-the-factory, every
+claim traceable.
+
+*Lands:* DESIGN §10 (per-object AI panel), §12 (erp P4 grounded ask),
+quality package, findings panel.
+
+- [ ] Ask-the-factory answers **cite events that resolve** — clicking a
+      citation lands on the log line (erp P4 rule, enforced).
+- [ ] Findings panel cites evidence lines; **an uncited claim is blocked**
+      (test: a claim without a citation fails to render).
+- [ ] Per-object AI panel opens scoped to the clicked object with a
+      pre-seeded prompt ("Analyse the state of X now: what works, what is
+      off and why") + "Open in AI Assistant" seam (the full page is later).
+- [ ] Recommendations stay **ADVISORY**; approval lands in the audit lane;
+      nothing executes.
+- [ ] Quality package: gates + pass rates fold from m1 M2 results
+      (spec bands as chart limit lines).
+
+*Evidence:* citation-resolves test · blocked-uncited-claim test · AI-panel
+screenshot · an advisory approval visible in the audit lane.
+
+### O6 — The lane is named, always
+
+**One idea:** physical and simulated side by side, and the UI never lies
+about which is which.
+
+*Lands:* DESIGN §2 (lane badge), §6.4 (simulator page), §5 (plan curve from
+m5 deviation).
+
+- [ ] Lane switcher toggles physical/sim on the **same `/v1/` endpoints**
+      (query param) — one clock, one surface, two lanes.
+- [ ] Sim view **names itself**: SIM badge on the switcher and on the
+      simulator page; sim events carry `source:"sim"` / `SIM-` ids end to
+      end (m5 discipline, visible in the UI).
+- [ ] Simulator page: per-source ON toggles, group/status filters, Live
+      badge — the m5 data-factory scenarios' control surface.
+- [ ] What-if report (bottleneck · machine-down · demand spike ·
+      plan-vs-actual deviation · named faults) opens in the UI as a pop-up.
+- [ ] P1's dashed plan curve gets **real** plan-vs-actual data from m5
+      deviation folds (not a placeholder).
+
+*Evidence:* physical-vs-sim screenshots (badge visible in both) · sim event
+tagging spot-check · what-if report open in UI · deviation curve screenshot.
+
+---
+
+## Exit test (whole app) — the non-technical walkthrough
+
+**One idea:** prove it works for the person it's built for.
+
+- [ ] A **shop-floor supervisor persona** (Q8) runs one full shift: reads
+      plant state, sees the alarms, resolves **one finding** — *without an
+      engineer helping.* If they need one, the gate fails and we fix the UI.
+- [ ] Orders · quality · perception · alarms · insights · lanes all wired
+      and visible per role (the Exit is where every package proves it
+      landed).
+- [ ] The walkthrough is **motion-honest**: every value on screen comes from
+      state; nothing fabricated, nothing decorative-but-fake.
+- [ ] Mike's walkthrough screenshots land in `assets/` (series media), named
+      `milestone-7-app_*`.
+
+*Evidence:* walkthrough recording or screenshot sequence in `assets/` ·
+Mike's sign-off line in the verification log.
+
+---
+
+## Success criteria (whole app)
+
+The twin is **the thing operators actually watch**: a non-technical employee
+completes a shift review unaided; the sacred log survives the UI's only
+write byte-identical; every surface is role-scoped at the edge and lane-honest
+in its naming; and the app stands on all six prior milestones — lifted, not
+rebuilt — adding no backend capability it didn't already have.
+
+---
+
+## Out of scope (later seams — named so they don't leak in)
+
+From DRAFT §7 + DESIGN §13. These are *seams*, not oversights:
+
+- **Dashboard builder UI** — registry-driven dashboard only (Q3); the visual
+  folder/card editor (DESIGN §6.7) is later.
+- **Full AI Assistant page** — conversation history, quick-start grid,
+  scheduled runs. The per-object AI panel (O5) is in; the page is later.
+- **Camera video feed serving** — perception's health trichotomy panel (O1)
+  is in; a video/snapshot pipeline through the gateway is a seam.
+- **Admin sub-menus** — Nodes, Devices, Communication (Buses/Frames/
+  Interfaces), Processes, Library, Service settings, Users/Roles CRUD
+  (DESIGN §6). Engineer surfaces; the Exceptions that ship early: the
+  simulator page (O6) and the Logs/audit surface (O4).
+- **Threshold/setpoint editing UI** — DESIGN §9 patterns inform how limits
+  are *displayed* (limit lines, severity colors); editing is twin-self
+  governance, later.
+- **MCP token management** + external agent access (DESIGN §6.7).
+- **Guest conversation-retention settings**; **weather integration**.
+- **i18n beyond EN** (Q5) — the scaffold ships in O1, the translations later.
+- **Virtual-to-physical, real ERP writes** — read-only projection, always.
+- **Mute/snooze on alarms** (Q7) — ack + resolve only for m7.
+
+---
+
+## Open decisions (flagged for Mike — annotate or accept PROPOSED before O1)
+
+Carried from DESIGN §14, with recommendations so the build isn't blocked:
+
+- **Q1 — Roles.** PROPOSED: ship *Viewer / Operator / Engineer* over the
+  Nexus rights ladder (Full > Configure > Control > View > Service). Viewer =
+  guest shell; Operator = dashboard + alarm ack; Engineer = config + sim lane.
+- **Q2 — KPI strip contents.** PROPOSED: OEE · cycle time · WIP age · gate
+  pass rate · energy today — the five m4 already folds, no new math.
+- **Q3 — Dashboard builder.** PROPOSED: registry-driven dashboard **without**
+  the visual builder for m7.
+- **Q4 — Sim-lane visibility.** PROPOSED: operators see the lane switcher +
+  SIM badge; the simulator *page* is Engineer-only.
+- **Q5 — Languages.** PROPOSED: i18n scaffold live with EN only for m7;
+  DE/UK/ES later (Nexus ships 4; we ship the seam).
+- **Q6 — Default mode.** PROPOSED: LIVE on load with now-marker (m2 precedent);
+  scrub always available.
+- **Q7 — Alarm ack semantics.** PROPOSED: ack + resolve for m7; mute/snooze
+  later. Dismiss-vs-mute split is a Nexus refinement we can adopt with O4+.
+- **Q8 — Exit persona.** PROPOSED: shop-floor supervisor, one full shift —
+  reads state, sees alarms, resolves one finding, unaided. (If Mike prefers
+  a different non-technical persona for the walkthrough, now's the time.)
+
+---
+
+## Conventions (inherited)
+
+- One idea at a time; every gate verified against explicit criteria with
+  tool output or Mike's sign-off — **never self-certify**.
+- The canonical log is never mutated; ack/resolve lives only in the audit lane.
+- Motion-honest: values come only from state; nothing fabricated.
+- The plant is never named — only "Food Processing Plant."
+- Web tests: zero-dep `node --test` (babylonjs-hello-world strategy);
+  backend glue: pytest; python via uv.
+- Screenshots/media → `assets/`, named `milestone-7-app_*`.
+- **No new backend capability.** Every surface consumes `/v1/`. If a surface
+  needs a new endpoint, stop and flag it — that's a scope change, not a step.
+- Nexus Edge lineage: patterns and design language borrowed (Apache-2.0),
+  no code copied; CoreUI shell lineage is MIT. Attribution noted in README.
+- When a gate closes, add the milestone-7 row to the root README milestone
+  table (the graph gains its last row).
+
+---
+
+## Verification log
+
+*Filled as gates close — tool output or Mike's sign-off, with dates.*
+
+| Gate | Closed | Evidence |
+| :-- | :-- | :-- |
+| O1 — shell knows no domains | — | — |
+| O2 — floor + detail | — | — |
+| O3 — roles at the edge | — | — |
+| O4 — alarms, sacred log | — | — |
+| O5 — cited insights | — | — |
+| O6 — named lanes | — | — |
+| Exit — non-technical walkthrough | — | — |
+
+---
+
+## Next
+
+Mike annotates (or accepts) Q1–Q8 → **build O1** (shell + data path + i18n,
+the first thing that's visibly *something*). Then O2 — the factory-shadow
+surface Mike already likes, on our data.
+
+*Sources: `DRAFT.md` (roll-up) · `DESIGN.md` (UI catalog, 33/41 Nexus
+screenshots + 6 webm frames) · ROADMAP gap #7 · root README milestone graph.*
