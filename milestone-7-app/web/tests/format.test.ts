@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { fmtPct, fmtMinutes, fmtOee, fmtClock } from "../src/format.ts";
+import { fmtPct, fmtMinutes, fmtOee, fmtKwh, fmtEur, fmtClock } from "../src/format.ts";
 
 test("fmtPct rounds to whole percent", () => {
   assert.equal(fmtPct(1), "100%");
@@ -29,6 +29,18 @@ test("fmtMinutes switches to hours at 60 and drops a zero minute part", () => {
 test("fmtOee keeps one decimal — OEE is quoted to the tenth", () => {
   assert.equal(fmtOee(0.856), "85.6%");
   assert.equal(fmtOee(1), "100.0%");
+});
+
+test("fmtKwh keeps one decimal — a virtual meter earns no false precision", () => {
+  assert.equal(fmtKwh(97.57), "97.6 kWh");
+  assert.equal(fmtKwh(22), "22.0 kWh");
+  assert.equal(fmtKwh(0), "0.0 kWh");
+});
+
+test("fmtEur keeps cents — billing, not telemetry", () => {
+  assert.equal(fmtEur(23.42), "23.42 €");
+  assert.equal(fmtEur(5.28), "5.28 €");
+  assert.equal(fmtEur(0), "0.00 €");
 });
 
 test("fmtClock shows the log's own wall clock, never re-based to the browser", () => {

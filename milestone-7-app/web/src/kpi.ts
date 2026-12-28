@@ -5,11 +5,12 @@
 // fold itself raises on multi-order logs), so each tile shows exactly one
 // field the API returned. Nulls render as honest empty states — the shell
 // never substitutes a zero for a fold that declined to compute.
-// Energy has no tile value because the twin has no energy data; the shell
-// renders the no-data state instead (motion-honest, inherited from m2).
+// Energy rides the same discipline: the fold's union says either
+// available-with-numbers or unavailable-with-reason, and the tile shows
+// exactly the arm that arrived (motion-honest, inherited from m2).
 
 import type { KpisResponse } from "./api/client.ts";
-import { fmtMinutes, fmtOee, fmtPct } from "./format.ts";
+import { fmtEur, fmtKwh, fmtMinutes, fmtOee, fmtPct } from "./format.ts";
 
 export interface TileValue {
   /** Formatted main value, or null when the twin has nothing to say. */
@@ -61,4 +62,21 @@ export function gatePassTile(k: KpisResponse): TileValue {
     return { value: null, note: null };
   }
   return { value: fmtPct(g.rate), note: `${g.passed}/${g.total} gates` };
+}
+
+export function energyTile(k: KpisResponse): TileValue {
+  const e = k.energy;
+  if (!e.available) {
+    // The fold names the missing piece (no sidecar, no readings, too
+    // early for an as_of). Show that verbatim — same discipline as the
+    // OEE tile: never a zero standing in for a stream that never ran.
+    return { value: null, note: e.reason };
+  }
+  // "modeled" is not decoration: the numbers are rated power × observed
+  // state (a virtual meter), and the tile says so where the eye lands.
+  // The fold's full basis string rides in the payload for later pages.
+  return {
+    value: fmtKwh(e.kwh),
+    note: `${fmtEur(e.cost_eur)} · peak ${e.peak_kw.toFixed(1)} kW · modeled`,
+  };
 }

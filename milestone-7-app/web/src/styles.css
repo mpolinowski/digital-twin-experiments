@@ -272,8 +272,55 @@ body {
 
 .panel-note {
   margin: 0;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
+.panel-warning {
+  margin: 0.25rem 0 0;
   color: var(--warn);
   font-size: 0.85rem;
+}
+
+.panel-detail {
+  margin: 0.25rem 0 0;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+/* Perception source rows — neutral by design: status colors arrive with
+   O2's floor, and this panel must not pre-empt that decision. */
+.src-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--panel-border);
+  font-size: 0.85rem;
+}
+
+.src-id {
+  font-weight: 600;
+}
+
+.src-state {
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--panel-border);
+  border-radius: 3px;
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+}
+
+.src-facts {
+  color: var(--text-dim);
+}
+
+.src-reason {
+  color: var(--text-dim);
+  font-style: italic;
 }
 
 .panel-empty {

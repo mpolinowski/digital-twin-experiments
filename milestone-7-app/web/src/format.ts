@@ -21,6 +21,17 @@ export function fmtOee(oee: number): string {
   return (oee * 100).toFixed(1) + "%";
 }
 
+/** 97.57 -> "97.6 kWh". One decimal: a virtual meter's estimate earns no
+ * more precision than that. */
+export function fmtKwh(kwh: number): string {
+  return `${kwh.toFixed(1)} kWh`;
+}
+
+/** 23.42 -> "23.42 €". Currency keeps cents — it is billing, not telemetry. */
+export function fmtEur(eur: number): string {
+  return `${eur.toFixed(2)} €`;
+}
+
 /** "2026-12-28T09:14:00" -> "09:14" in the string's own local frame.
  * Deliberately NOT toLocaleTimeString: the log's timestamps are the
  * plant's wall clock, and re-basing them to the browser's timezone would

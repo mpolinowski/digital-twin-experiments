@@ -402,7 +402,7 @@ Carried from DESIGN §14, with recommendations so the build isn't blocked:
 
 | Gate | Closed | Evidence |
 | :-- | :-- | :-- |
-| O1 — shell knows no domains | — | — |
+| O1 — shell knows no domains | 2026-12-28 — built; sign-off pending (not self-certified) | import-graph test green (shell imports zero domain packages) · i18n missing-key test red→green · **43** web tests + **109** m4 + **87** m6 pytest green · `tsc --noEmit` + `vite build` clean · `curl` shapes verified: `/v1/kpis` (oee 1.0, cycle 174/158 min, gates 80/80, energy 97.57 kWh), `/v1/perception-health` (CAM-224 `camera_offline`, stale schema `ingest/1` ×11), `/v1/hierarchy` · screenshot `assets/milestone-7-app_o1_energy_health.png`.<br>**Scope changes (Mike-approved):** (1) `/v1/perception-health` route — action `read:perception` (contractor grant not widened), honest `503` without `--ingest-log`; (2) energy telemetry — virtual meter, deterministic from the frozen log, sidecar regenerated whole, `basis` always "modeled".<br>**Q2 correction:** m4 folds **four** KPIs (OEE · cycle · WIP age · gate pass); energy is the **fifth**, *added* by the approved scope change (new math), not pre-existing — "no new math" held for four, not five. |
 | O2 — floor + detail | — | — |
 | O3 — roles at the edge | — | — |
 | O4 — alarms, sacred log | — | — |

@@ -10,13 +10,21 @@
 
 import { t } from "../i18n/index.ts";
 import { buildNav, type NavModel } from "../nav.ts";
-import { cycleTile, gatePassTile, oeeTile, wipAgeTile, type TileValue } from "../kpi.ts";
-import type { HealthResponse, HierarchyResponse, KpisResponse } from "../api/client.ts";
+import { cycleTile, energyTile, gatePassTile, oeeTile, wipAgeTile, type TileValue } from "../kpi.ts";
+import { perceptionRows, schemaLine, summaryLine } from "../perception.ts";
+import { fmtClock } from "../format.ts";
+import type {
+  HealthResponse,
+  HierarchyResponse,
+  KpisResponse,
+  PerceptionLoad,
+} from "../api/client.ts";
 
 export interface ShellData {
   kpis: KpisResponse;
   hierarchy: HierarchyResponse;
   health: HealthResponse;
+  perception: PerceptionLoad;
 }
 
 export interface ShellCallbacks {
@@ -44,6 +52,9 @@ function tile(label: string, tv: TileValue, emptyLabel: string): HTMLElement {
     if (tv.note !== null) card.appendChild(el("div", "kpi-note", tv.note));
   } else {
     card.appendChild(el("div", "kpi-value kpi-no-data", emptyLabel));
+    // The fold's reason still renders — "why nothing" is data too, and
+    // dropping it here made oeeTile's verbatim-reason promise a lie.
+    if (tv.note !== null) card.appendChild(el("div", "kpi-note", tv.note));
   }
   return card;
 }
@@ -54,11 +65,10 @@ function kpiStrip(k: KpisResponse): HTMLElement {
   strip.appendChild(tile(t("kpi.cycle"), cycleTile(k), t("kpi.unavailable")));
   strip.appendChild(tile(t("kpi.wipAge"), wipAgeTile(k), t("kpi.unavailable")));
   strip.appendChild(tile(t("kpi.gatePass"), gatePassTile(k), t("kpi.unavailable")));
-  // Energy: the twin has no energy data (verified across m1–m6). Honest
-  // no-data tile — never a fabricated zero.
-  strip.appendChild(
-    tile(t("kpi.energy"), { value: null, note: null }, t("kpi.energyNoData")),
-  );
+  // Energy: the virtual meter's stream (O1 scope change). The fold's
+  // union decides — numbers with the modeled label, or the reason it
+  // cannot answer. The tile renders whichever arm arrived.
+  strip.appendChild(tile(t("kpi.energy"), energyTile(k), t("kpi.energyNoData")));
   return strip;
 }
 
@@ -148,13 +158,71 @@ function dashboard(data: ShellData): HTMLElement {
 
   const panels = el("div", "panels");
 
-  // Perception health slot — the trichotomy panel's DATA PATH is an open
-  // O1 flag (the health doc has no /v1/ route yet). The slot renders the
-  // gap honestly instead of hiding it or faking a doc.
-  const health = el("section", "panel panel-health");
-  health.appendChild(el("h2", "panel-title", t("health.title")));
-  health.appendChild(el("p", "panel-note", t("health.blockedNote")));
-  panels.appendChild(health);
+  // Perception health — the trichotomy panel (O1 scope change: the doc
+  // now has a /v1/ route). The panel renders the doc's states verbatim;
+  // when the twin cannot say (no ingest log wired), it says THAT instead
+  // of hiding the gap or faking a doc.
+  const healthPanel = el("section", "panel panel-health");
+  healthPanel.appendChild(el("h2", "panel-title", t("health.title")));
+  if (!data.perception.ok) {
+    healthPanel.appendChild(
+      el("p", "panel-warning", t("health.unavailableNote")),
+    );
+    healthPanel.appendChild(
+      el("p", "panel-detail", data.perception.detail),
+    );
+  } else {
+    const doc = data.perception.doc;
+    if (doc.torn_tail) {
+      healthPanel.appendChild(
+        el("p", "panel-warning", t("health.tornTail")),
+      );
+    }
+    if (doc.corrupt_lines.length > 0) {
+      healthPanel.appendChild(
+        el("p", "panel-warning",
+           `${t("health.corruptLines")}: ${doc.corrupt_lines.join(", ")}`),
+      );
+    }
+    const summary = summaryLine(doc);
+    healthPanel.appendChild(
+      el("p", "panel-note", summary ?? t("health.noSources")),
+    );
+    for (const row of perceptionRows(doc)) {
+      const line = el("div", "src-row");
+      line.dataset.state = row.state;
+      line.appendChild(el("span", "src-id", row.id));
+      line.appendChild(el("span", "src-state", row.state));
+      const facts: string[] = [];
+      if (row.lastSeenAt !== null) {
+        facts.push(`${t("health.lastSeenLabel")} ${fmtClock(row.lastSeenAt)}`);
+      }
+      if (row.silentForS !== null) {
+        facts.push(`${t("health.silentForLabel")} ${Math.round(row.silentForS)}s`);
+      }
+      if (row.lastSeq !== null) facts.push(`seq ${row.lastSeq}`);
+      if (row.openGaps > 0) {
+        facts.push(`${t("health.openGapsLabel")} ${row.openGaps}`);
+      }
+      if (facts.length > 0) {
+        line.appendChild(el("span", "src-facts", facts.join(" · ")));
+      }
+      if (row.reason !== null) {
+        line.appendChild(el("span", "src-reason", row.reason));
+      }
+      healthPanel.appendChild(line);
+    }
+    // Provenance, visible: which stream, which schema era.
+    healthPanel.appendChild(
+      el("p", "panel-detail", `${schemaLine(doc.schema)} · ${doc.log}`),
+    );
+    if (doc.schema.stale) {
+      healthPanel.appendChild(
+        el("p", "panel-warning", t("health.schemaStale")),
+      );
+    }
+  }
+  panels.appendChild(healthPanel);
 
   const empty = el("section", "panel");
   empty.appendChild(el("p", "panel-empty", t("state.empty")));

@@ -27,7 +27,14 @@
   },
   "health": {
     "title": "Perception health",
-    "blockedNote": "Health doc has no /v1/ path yet — endpoint decision pending (O1 flag)."
+    "unavailableNote": "The twin cannot say — no ingest stream is wired to it. Unknown is not healthy.",
+    "tornTail": "The log's tail is torn — the decisive record may be inside the torn region.",
+    "corruptLines": "Corrupt lines in the ingest stream",
+    "noSources": "No sources in the ingest stream yet",
+    "lastSeenLabel": "last seen",
+    "silentForLabel": "silent for",
+    "openGapsLabel": "open gaps",
+    "schemaStale": "Schema stamp is stale — part of the stream predates schema tagging. Health is still derived; the legacy era is named, never hidden."
   },
   "state": {
     "loading": "Loading…",

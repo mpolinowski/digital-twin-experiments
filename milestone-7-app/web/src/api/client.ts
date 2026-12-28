@@ -53,6 +53,25 @@ export interface OeeFold {
   per_center_availability?: unknown;
 }
 
+/** The fifth fold — the energy virtual meter (O1 scope change). A union,
+ * not optional fields: the UI can never read a kWh off a fold that was
+ * never configured. ``basis`` rides the available arm — the numbers are
+ * MODELED (rated power × observed state), never a submeter's reading. */
+export type EnergyFold =
+  | {
+      available: true;
+      kwh: number;
+      power_kw_now: number;
+      peak_kw: number;
+      cost_eur: number;
+      tariff_eur_per_kwh: number;
+      readings: number;
+      first_at: string;
+      last_at: string;
+      basis: string;
+    }
+  | { available: false; reason: string };
+
 export interface KpisResponse {
   as_of: string;
   cycle: { per_step: unknown; order: CycleOrderSummary };
@@ -67,6 +86,7 @@ export interface KpisResponse {
     overall: { passed: number; total: number; rate: number };
   };
   oee: OeeFold;
+  energy: EnergyFold;
   events: number;
 }
 
@@ -76,6 +96,55 @@ export interface HierarchyNode {
   name?: string;
   parent?: string | null;
 }
+
+/** The perception health doc (O1 scope change: /v1/perception-health).
+ * Shapes mirror the twin's health.health_doc + the API's schema stamp —
+ * verified against the live route, not invented here. */
+export interface SchemaStamp {
+  tag_field: string;
+  tags: Record<string, number>;
+  untagged: number;
+  /** True when some records predate the versioning seam — visible,
+   * never hidden. */
+  stale: boolean;
+}
+
+export interface PerceptionSource {
+  /** The doc's own vocabulary, verbatim: online, camera_offline,
+   * broker_down, torn, unknown. The shell renders it as-is — health's
+   * taxonomy is the twin's to define. */
+  state: string;
+  reason: string | null;
+  last_seen_at: string | null;
+  silent_for_s: number | null;
+  last_seq: number | null;
+  wire_events: number;
+  lifecycle_events: number;
+  births: number;
+  gaps: unknown[];
+  open_gaps: number;
+  log_torn: boolean;
+}
+
+export interface PerceptionHealthResponse {
+  t: number;
+  silence_threshold_s: number;
+  torn_tail: boolean;
+  sources: Record<string, PerceptionSource>;
+  summary: Record<string, number>;
+  log: string;
+  /** Line numbers the reader could not parse — the doc names its dirt
+   * instead of dying on it (1-based, as read). */
+  corrupt_lines: number[];
+  schema: SchemaStamp;
+}
+
+/** The panel's load result: the doc, or the honest gap. The route's 503
+ * ("unknown is not healthy") is a STATE to render, not a dead shell — so
+ * this load never rejects; the panel shows what the twin declined to say. */
+export type PerceptionLoad =
+  | { ok: true; doc: PerceptionHealthResponse }
+  | { ok: false; status: number | null; detail: string };
 
 export interface HierarchyResponse {
   levels: string[] | null;

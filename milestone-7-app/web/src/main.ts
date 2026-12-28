@@ -5,7 +5,13 @@
 
 import "./styles.css";
 import { getJson, ApiError } from "./api/client.ts";
-import type { HealthResponse, HierarchyResponse, KpisResponse } from "./api/client.ts";
+import type {
+  HealthResponse,
+  HierarchyResponse,
+  KpisResponse,
+  PerceptionHealthResponse,
+  PerceptionLoad,
+} from "./api/client.ts";
 import { renderShell, type ShellData } from "./shell/shell.ts";
 import { t } from "./i18n/index.ts";
 
@@ -33,6 +39,23 @@ function showError(root: HTMLElement, err: unknown, onRetry: () => void): void {
   root.appendChild(box);
 }
 
+/** The perception-health load: the doc, or the honest gap. This one
+ * never rejects — the route's 503 ("unknown is not healthy") is a state
+ * the panel renders, not a failure that should take the whole shell down
+ * with it. Everything else still lives in the Promise.all below. */
+async function loadPerception(): Promise<PerceptionLoad> {
+  try {
+    const doc = await getJson<PerceptionHealthResponse>(
+      "/v1/perception-health",
+    );
+    return { ok: true, doc };
+  } catch (err) {
+    const status = err instanceof ApiError ? err.status : null;
+    const detail = err instanceof ApiError ? err.message : String(err);
+    return { ok: false, status, detail };
+  }
+}
+
 async function load(root: HTMLElement): Promise<void> {
   const loading = document.createElement("div");
   loading.className = "loading-state";
@@ -40,12 +63,13 @@ async function load(root: HTMLElement): Promise<void> {
   root.replaceChildren(loading);
 
   try {
-    const [kpis, hierarchy, health] = await Promise.all([
+    const [kpis, hierarchy, health, perception] = await Promise.all([
       getJson<KpisResponse>("/v1/kpis"),
       getJson<HierarchyResponse>("/v1/hierarchy"),
       getJson<HealthResponse>("/v1/health"),
+      loadPerception(),
     ]);
-    const data: ShellData = { kpis, hierarchy, health };
+    const data: ShellData = { kpis, hierarchy, health, perception };
     renderShell(root, data, { onRefresh: () => void load(root) });
   } catch (err) {
     showError(root, err, () => void load(root));

@@ -85,9 +85,12 @@ test("every relative import resolves inside src (no escaping the boundary)", () 
 });
 
 test("the shell modules import only from the approved infrastructure set", () => {
-  // Approved set today: api client, i18n, format, nav, kpi readers, popup,
-  // styles. Domain packages (orders, floor, …) join this list ONLY via an
-  // explicit, reviewed edit — never silently.
+  // Approved set today: api client, i18n, format, nav, kpi readers,
+  // perception readers, popup, styles. Domain packages (orders, floor,
+  // …) join this list ONLY via an explicit, reviewed edit — never
+  // silently. perception.ts joined via that review on the O1 health-route
+  // scope change: it is a /v1/ response reader (kpi.ts's category), not
+  // domain logic.
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -100,6 +103,8 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "../nav.ts",
     "./kpi.ts",
     "../kpi.ts",
+    "./perception.ts",
+    "../perception.ts",
     "./popup.ts",
     "./shell.ts",
     "./styles.css",

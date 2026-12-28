@@ -5,7 +5,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { oeeTile, cycleTile, wipAgeTile, gatePassTile } from "../src/kpi.ts";
+import {
+  energyTile,
+  oeeTile,
+  cycleTile,
+  wipAgeTile,
+  gatePassTile,
+} from "../src/kpi.ts";
 import type { KpisResponse } from "../src/api/client.ts";
 
 function kpis(overrides: Partial<KpisResponse> = {}): KpisResponse {
@@ -24,6 +30,7 @@ function kpis(overrides: Partial<KpisResponse> = {}): KpisResponse {
     wip: { as_of: "2026-12-25T09:00:00", count: 0, oldest: null, entities: [] },
     gates: { per_step: {}, overall: { passed: 0, total: 0, rate: 0 } },
     oee: { availability: 1, performance: 1, quality: 1, oee: 1 },
+    energy: { available: false, reason: "no energy sidecar configured" },
     events: 263,
     ...overrides,
   };
@@ -109,4 +116,44 @@ test("gate tile shows rate and the passed/total evidence", () => {
 test("zero gates render no value (nothing passed yet is not 0%)", () => {
   const tile = gatePassTile(kpis());
   assert.equal(tile.value, null);
+});
+
+// --- energy: the virtual meter's fold (O1 scope change) -------------------
+
+const METERED = {
+  available: true as const,
+  kwh: 97.57,
+  power_kw_now: 22.0,
+  peak_kw: 28.0,
+  cost_eur: 23.42,
+  tariff_eur_per_kwh: 0.24,
+  readings: 17,
+  first_at: "2026-12-25T06:15:00",
+  last_at: "2026-12-25T10:06:00",
+  basis: "modeled — rated power × observed machine state; virtual meter, not measured",
+};
+
+test("energy tile shows the meter's kWh with cost, peak, and the modeled label", () => {
+  const tile = energyTile(kpis({ energy: METERED }));
+  assert.equal(tile.value, "97.6 kWh");
+  assert.match(tile.note ?? "", /23\.42 €/);
+  assert.match(tile.note ?? "", /peak 28\.0 kW/);
+  // The numbers are a virtual meter's estimate — the tile must say so:
+  assert.match(tile.note ?? "", /modeled/);
+});
+
+test("energy tile without a configured stream shows the fold's reason, not a zero", () => {
+  const tile = energyTile(
+    kpis({ energy: { available: false, reason: "no energy sidecar configured — start the twin with --energy-log" } }),
+  );
+  assert.equal(tile.value, null);
+  assert.match(tile.note ?? "", /no energy sidecar/);
+});
+
+test("energy tile with an early as_of says the readings had not started", () => {
+  const tile = energyTile(
+    kpis({ energy: { available: false, reason: "no energy readings at or before 2026-12-25T06:05:00" } }),
+  );
+  assert.equal(tile.value, null);
+  assert.match(tile.note ?? "", /at or before/);
 });
