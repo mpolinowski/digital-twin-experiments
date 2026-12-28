@@ -348,6 +348,50 @@ def test_end_to_end_through_the_real_edge(policies, tokens, twin):
             s.shutdown()
             s.server_close()
 
+
+def test_denials_are_logged_as_one_json_line(policies, tokens, twin, capsys):
+    # O3: a denied call is logged at the gateway — not silently dropped.
+    # Every request leaves exactly one JSON line; the denial names the
+    # policy row that caused it, so the audit trail can answer "who asked
+    # for what, and why was it refused" without re-running the decision.
+    twin_server = server.serve(twin, host="127.0.0.1", port=0)
+    twin_port = twin_server.server_address[1]
+    gw_server = gateway.serve(policies, tokens,
+                              f"http://127.0.0.1:{twin_port}",
+                              host="127.0.0.1", port=0)
+    gw_port = gw_server.server_address[1]
+    threads = [threading.Thread(target=s.serve_forever, daemon=True)
+               for s in (twin_server, gw_server)]
+    for t in threads:
+        t.start()
+    base = f"http://127.0.0.1:{gw_port}"
+    try:
+        # GIVEN one allowed request and one denied request through the edge:
+        assert _get(f"{base}/v1/health", "tok-ops")[0] == 200
+        assert _get(f"{base}/v1/kpis", "tok-con")[0] == 403
+
+        # WHEN the gateway's log is read back:
+        lines = [json.loads(ln) for ln in capsys.readouterr().out.splitlines()
+                 if ln.startswith("{")]
+
+        # THEN each request left exactly one line — allowed and denied alike
+        # (compared as a set: two handler threads, order is not the point):
+        decisions = [(ln["decision"], ln["subject"], ln["path"]) for ln in lines]
+        assert sorted(decisions) == sorted([
+            ("allow", "ops", "/v1/health"),
+            ("forbidden", "contractor", "/v1/kpis"),
+        ])
+
+        # AND the denial names the action and the policy row that refused it:
+        denial = next(ln for ln in lines if ln["decision"] == "forbidden")
+        assert denial["action"] == "read:kpis"
+        assert denial["status"] == 403
+        assert "policies.json" in denial["why"]
+    finally:
+        for s in (gw_server, twin_server):
+            s.shutdown()
+            s.server_close()
+
 # ---------------------------------------------------------------------------
 # record contract + log liveness — the review's two traps, pinned
 # (mirrors milestone-4's test_c4 section; same contract, gateway edge)
