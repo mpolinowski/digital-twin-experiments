@@ -1,0 +1,18 @@
+{
+  "name": "milestone-7-app-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The Operator Surface — operator-facing shell over the read-only /v1/ twin stack. O1: shell + data path + i18n, zero domain logic. Zero runtime dependencies by design: the app renders what the edge returns, and nothing of its own.",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm test && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  }
+}

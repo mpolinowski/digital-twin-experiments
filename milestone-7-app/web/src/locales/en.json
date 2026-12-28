@@ -1,0 +1,43 @@
+{
+  "app": {
+    "title": "Food Processing Plant",
+    "subtitle": "Operator Surface"
+  },
+  "shell": {
+    "lane": "LIVE",
+    "roleViewer": "Viewer",
+    "roleOperator": "Operator",
+    "roleEngineer": "Engineer",
+    "roleSwitcherHint": "Role scope placeholder — wired in O3",
+    "alerts": "Alerts",
+    "alertsPlaceholder": "No alerts yet — wired in O3",
+    "nav": "Navigation",
+    "levels": "Levels",
+    "asOf": "As of"
+  },
+  "kpi": {
+    "oee": "OEE",
+    "cycle": "Cycle time",
+    "cycleUnit": "min/order",
+    "wipAge": "Oldest WIP",
+    "gatePass": "Gate pass rate",
+    "energy": "Energy today",
+    "energyNoData": "No energy data in the twin yet",
+    "unavailable": "—"
+  },
+  "health": {
+    "title": "Perception health",
+    "blockedNote": "Health doc has no /v1/ path yet — endpoint decision pending (O1 flag)."
+  },
+  "state": {
+    "loading": "Loading…",
+    "error": "Could not reach the twin",
+    "errorHint": "Check that the API is running (run/dev.sh starts it).",
+    "retry": "Retry",
+    "empty": "Nothing to show yet"
+  },
+  "nav": {
+    "overview": "Overview",
+    "floor": "Floor"
+  }
+}
