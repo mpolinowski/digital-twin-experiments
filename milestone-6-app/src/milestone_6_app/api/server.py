@@ -28,12 +28,13 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .. import alarms, hierarchy, kpi, statemachine
+from .. import alarms, health, hierarchy, kpi, statemachine
 from ..statemachine import StateError
 from ..store import iter_jsonl
 
@@ -128,6 +129,72 @@ def read_health(records: list, log_path: str) -> dict:
         "first_at": records[0][1]["at"] if records else None,
         "last_at": records[-1][1]["at"] if records else None,
     })
+
+
+# Schema stamp for the perception doc — mirrors the m6 versioning
+# vocabulary (tag field "schema"; untagged = the legacy era) as a MIRROR,
+# not an import: the standalone twin stays standalone, the same
+# discipline the gateway's stdlib-only rule enforces from the other side.
+# A tag a record claims but this vocabulary does not know is reported
+# verbatim — named, never guessed, never normalized away.
+_SCHEMA_TAG_FIELD = "schema"
+_UNTAGGED_TAG = "ingest/1"  # m6's name for the pre-versioning era
+
+
+def _schema_stamp(records: list[dict]) -> dict:
+    tags: dict[str, int] = {}
+    for rec in records:
+        tag = rec.get(_SCHEMA_TAG_FIELD)
+        key = str(tag) if tag is not None else _UNTAGGED_TAG
+        tags[key] = tags.get(key, 0) + 1
+    untagged = tags.get(_UNTAGGED_TAG, 0)
+    return {
+        "tag_field": _SCHEMA_TAG_FIELD,
+        "tags": dict(sorted(tags.items())),
+        "untagged": untagged,
+        # stale = some records predate the versioning seam. Visible in
+        # every reader that renders the doc; never hidden, never guessed.
+        "stale": untagged > 0,
+    }
+
+
+def read_perception_health(ingest_path: str, args: dict) -> dict:
+    """The perception health doc over HTTP — the CLI doc, served.
+
+    Reads the ingest log FRESH on every request (health observes the log's
+    present; a snapshot would report yesterday's silence as today's) and
+    derives through health.health_doc — the same pure fold the CLI uses,
+    one derivation, two surfaces. Scrub-safe: ?t=<epoch> evaluates the doc
+    at a fixed instant, exactly like the CLI's --t.
+    """
+    t_raw = args.get("t")
+    if t_raw is None:
+        t = time.time()
+    else:
+        try:
+            t = float(t_raw)
+        except (TypeError, ValueError):
+            raise ApiError("'t' must be epoch seconds (a fixed instant for "
+                           "scrubbing); got " + repr(t_raw)) from None
+
+    silence_raw = args.get("silence")
+    if silence_raw is None:
+        silence = health.DEFAULT_SILENCE_THRESHOLD_S
+    else:
+        try:
+            silence = float(silence_raw)
+        except (TypeError, ValueError):
+            raise ApiError("'silence' must be a number of seconds; got "
+                           + repr(silence_raw)) from None
+        if silence < 0:
+            raise ApiError("'silence' must not be negative")
+
+    events, torn_tail, corrupt_lines = health.read_ingest_log(ingest_path)
+    doc = health.health_doc(events, t, silence, torn_tail)
+    doc["log"] = ingest_path
+    doc["corrupt_lines"] = corrupt_lines
+    doc["schema"] = _schema_stamp(events)
+    return doc
 
 
 def read_hierarchy(tree: dict) -> dict:
@@ -268,9 +335,19 @@ def read_events(records: list, args: dict) -> dict:
     return {"events": rows, "truncated": truncated, "limit": limit}
 
 
-def read_kpis(records: list, tree: dict, args: dict) -> dict:
+def read_kpis(records: list, tree: dict, args: dict,
+              energy_path: str | Path | None = None) -> dict:
     prefix = _prefix(records, args.get("as_of"))
-    return kpi.compute(prefix, tree, t=args.get("as_of"))
+    # The energy stream is read fresh per request (like findings): the
+    # sidecar can be rewritten by the energy CLI at any time, and a stale
+    # snapshot would report yesterday's meter as today's.
+    energy_records: list[dict] | None = None
+    if energy_path is not None:
+        energy_path = Path(energy_path)
+        energy_records = ([rec for _, rec in iter_jsonl(energy_path)]
+                          if energy_path.exists() else [])
+    return kpi.compute(prefix, tree, t=args.get("as_of"),
+                       energy_records=energy_records)
 
 
 def read_alarms(records: list, tree: dict, args: dict) -> dict:
@@ -346,6 +423,10 @@ ROUTES: dict[str, tuple[str, str]] = {
     "/v1/alarms":    ("read:alarms", "alarms"),
     "/v1/findings":  ("read:findings", "findings"),
     "/v1/telemetry": ("read:telemetry", "telemetry"),
+    # O1 scope change (Mike-approved): perception health doc over /v1/.
+    # Mirrors the m4 twin — same action, same pure fold. The gateway's
+    # ACTION_MAP must list this too (drift test enforces it).
+    "/v1/perception-health": ("read:perception", "perception_health"),
 }
 
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
@@ -364,13 +445,23 @@ class TwinAPI:
     """
 
     def __init__(self, events_path: str | Path,
-                 findings_path: str | Path | None = None):
+                 findings_path: str | Path | None = None,
+                 ingest_path: str | Path | None = None,
+                 energy_path: str | Path | None = None):
         self.events_path = str(events_path)
         self._log_stamp = self._stat_log()
         self.records = self._read_log()
         self.tree = hierarchy.load_hierarchy()
         self.findings_path = Path(findings_path) if findings_path else \
             Path("run") / "findings.jsonl"
+        # The perception health doc reads the INGEST log (m3's run
+        # artifact), not the canonical log — a different stream, a
+        # different dirt profile. None = the route answers 503, honestly.
+        self.ingest_path = str(ingest_path) if ingest_path else None
+        # The energy virtual meter's sidecar (m6-energy's output). None =
+        # the KPI fold's energy section degrades to unavailable — a
+        # missing stream is not a zero-energy plant.
+        self.energy_path = str(energy_path) if energy_path else None
 
     # -- the log is alive: contract validation + staleness ----------------
     def _stat_log(self) -> tuple[int, int] | None:
@@ -474,6 +565,17 @@ class TwinAPI:
             return 404, {"error": "not found",
                          "detail": f"no /{API_VERSION} route for {path}"}
 
+        # Perception health without an ingest log is an AVAILABILITY fact:
+        # unknown is not healthy, and an empty doc would say "all sources
+        # fine" about a log nobody ever pointed at. 503, named.
+        if route is not None and route[1] == "perception_health":
+            if self.ingest_path is None or not Path(self.ingest_path).exists():
+                return 503, {"error": "unavailable",
+                             "detail": "no ingest log configured — start "
+                                       "the twin with --ingest-log; "
+                                       "perception health is unknown, not "
+                                       "healthy"}
+
         try:
             if route is None:
                 payload = with_evidence(self.records, self.events_path,
@@ -500,7 +602,8 @@ class TwinAPI:
             elif route[1] == "kpis":
                 payload = with_evidence(self.records, self.events_path,
                                         read_kpis(self.records, self.tree,
-                                                  args))
+                                                  args,
+                                                  energy_path=self.energy_path))
             elif route[1] == "alarms":
                 payload = with_evidence(self.records, self.events_path,
                                         read_alarms(self.records, self.tree,
@@ -509,6 +612,11 @@ class TwinAPI:
                 payload = with_evidence(self.records, self.events_path,
                                         read_findings(self.findings_path,
                                                       args))
+            elif route[1] == "perception_health":
+                # Not with_evidence-wrapped: the doc's evidence is its own
+                # (ingest log, per-source seqs, corrupt lines) — stamping
+                # canonical-log evidence on it would mix two streams.
+                payload = read_perception_health(self.ingest_path, args)
             else:  # telemetry
                 payload = with_evidence(self.records, self.events_path,
                                         read_telemetry(self.records, args))
@@ -595,10 +703,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=8799)
     p.add_argument("--findings", default=None,
                    help="findings sidecar to read (default: run/findings.jsonl)")
+    p.add_argument("--ingest-log", default=None,
+                   help="ingestion log (m3 run artifact) for "
+                        "/v1/perception-health; without it that route "
+                        "answers 503 — unknown is not healthy")
+    p.add_argument("--energy-log", default=None,
+                   help="energy sidecar (m6-energy's output) for the "
+                        "KPI energy section; without it that section "
+                        "degrades to unavailable — no stream, no number")
     args = parser.parse_args(argv)
 
     try:
-        app = TwinAPI(args.events, findings_path=args.findings)
+        app = TwinAPI(args.events, findings_path=args.findings,
+                      ingest_path=args.ingest_log,
+                      energy_path=args.energy_log)
     except (ApiError, kpi.KpiError, StateError,
             hierarchy.HierarchyError) as exc:
         print(f"refused to serve: {exc}", file=sys.stderr)
@@ -626,5 +744,5 @@ __all__ = [
     "DEFAULT_LIMIT", "MAX_LIMIT", "main",
     "read_health", "read_hierarchy", "read_entities", "read_entity",
     "read_lineage", "read_state", "read_events", "read_kpis", "read_alarms",
-    "read_findings", "read_telemetry",
+    "read_findings", "read_telemetry", "read_perception_health",
 ]

@@ -71,7 +71,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import hierarchy, statemachine
+from . import energy, hierarchy, statemachine
 from .statemachine import StateError
 from .store import iter_jsonl
 
@@ -417,12 +417,62 @@ def _busy_minutes(history: list[dict]) -> float:
 # ---------------------------------------------------------------------------
 # the pure entry point
 # ---------------------------------------------------------------------------
+TARIFF_EUR_PER_KWH = 0.24  # named billing assumption — a constant, not a knob
+
+
+def energy_summary(energy_records: list[dict] | None, *,
+                   as_of: str | None = None) -> dict:
+    """The fifth fold: what the virtual meter says about the plant day.
+
+    Sums the sidecar's readings at or before ``as_of`` (ISO stamps sort
+    lexicographically — the log's own clock, same discipline as the rest
+    of this module). No sidecar or no readings = an honest unavailable,
+    never a zero: a missing stream is not a zero-energy plant.
+
+    The numbers are MODELED (see energy.py's BASIS) — the summary carries
+    the label so no consumer can render a virtual meter's estimate as if
+    a submeter produced it.
+    """
+    if energy_records is None:
+        return {"available": False,
+                "reason": "no energy sidecar configured — start the twin "
+                          "with --energy-log (write one with m6-energy)"}
+    if not energy_records:
+        return {"available": False,
+                "reason": "energy sidecar carries no readings — run "
+                          "m6-energy to write the virtual meter's stream"}
+
+    counted = sorted((r for r in energy_records
+                      if as_of is None or r.get("at", "") <= as_of),
+                     key=lambda r: r.get("at", ""))
+    if not counted:
+        return {"available": False,
+                "reason": f"no energy readings at or before {as_of}"}
+
+    kwh = sum(r["energy_kwh"] for r in counted)
+    return {
+        "available": True,
+        "kwh": round(kwh, 2),
+        "power_kw_now": counted[-1]["total_power_kw"],
+        "peak_kw": max(r["total_power_kw"] for r in counted),
+        "cost_eur": round(kwh * TARIFF_EUR_PER_KWH, 2),
+        "tariff_eur_per_kwh": TARIFF_EUR_PER_KWH,
+        "readings": len(counted),
+        "first_at": counted[0]["at"],
+        "last_at": counted[-1]["at"],
+        "basis": energy.BASIS,
+    }
+
+
 def compute(records: list[tuple[int, dict]], tree: dict, *,
-            t: str | None = None) -> dict:
+            t: str | None = None,
+            energy_records: list[dict] | None = None) -> dict:
     """The whole KPI picture at time t. Pure: (log, tree, t) in, values out.
 
     t defaults to the log's last timestamp — the honest 'as of the end of
-    the record' reading. No clock is ever read.
+    the record' reading. No clock is ever read. ``energy_records`` (the
+    virtual meter's stream, read separately by the caller) folds into the
+    fifth KPI; None degrades to an honest unavailable section.
     """
     if not records:
         raise KpiError("empty log — no records to measure")
@@ -437,6 +487,7 @@ def compute(records: list[tuple[int, dict]], tree: dict, *,
         "wip": wip_at(records, tree, t),
         "gates": gates,
         "oee": oee(records, tree, cycles, gates),
+        "energy": energy_summary(energy_records, as_of=t),
         "events": len(records),
     }
 
@@ -532,5 +583,5 @@ if __name__ == "__main__":
 
 __all__ = [
     "KpiError", "compute", "cycle_times", "wip_at", "gate_pass_rates",
-    "oee", "write_sidecar", "main",
+    "oee", "energy_summary", "TARIFF_EUR_PER_KWH", "write_sidecar", "main",
 ]

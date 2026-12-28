@@ -63,6 +63,9 @@ ACTION_MAP: dict[str, str] = {
     "/v1/alarms":    "read:alarms",
     "/v1/findings":  "read:findings",
     "/v1/telemetry": "read:telemetry",
+    # O1 scope change (Mike-approved): perception health doc over /v1/.
+    # Mirrored here so the route is never an unguarded production endpoint.
+    "/v1/perception-health": "read:perception",
 }
 ENTITY_PREFIX = "/v1/entities/"
 
