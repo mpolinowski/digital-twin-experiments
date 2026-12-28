@@ -12,10 +12,16 @@ import type {
   PerceptionHealthResponse,
   PerceptionLoad,
 } from "./api/client.ts";
-import { renderShell, type ShellData } from "./shell/shell.ts";
+import { renderShell, destroyShell, type ShellData } from "./shell/shell.ts";
+import { register } from "./registry/registry.ts";
+import { floorPackage } from "./packages/floor/index.ts";
+import { ordersPackage } from "./packages/orders/index.ts";
 import { t } from "./i18n/index.ts";
 
 function showError(root: HTMLElement, err: unknown, onRetry: () => void): void {
+  // A failed refresh after a good render must not leave orphaned panels
+  // polling detached DOM — tear the previous shell down first.
+  destroyShell();
   root.replaceChildren();
   const box = document.createElement("div");
   box.className = "error-state";
@@ -81,6 +87,10 @@ function boot(): void {
   if (root === null) {
     throw new Error("index.html is missing #app");
   }
+  // Registration order matters: the floor package is the replay store's
+  // writer (boot + poll), orders reads through it. Floor first, always.
+  register(floorPackage());
+  register(ordersPackage());
   void load(root);
 }
 

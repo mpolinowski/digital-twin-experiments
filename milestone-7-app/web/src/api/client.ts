@@ -15,12 +15,14 @@ export async function getJson<T>(path: string): Promise<T> {
 }
 
 export class ApiError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly path: string,
-  ) {
+  readonly status: number;
+  readonly path: string;
+
+  constructor(status: number, path: string) {
     super(`GET ${path} failed: HTTP ${status}`);
     this.name = "ApiError";
+    this.status = status;
+    this.path = path;
   }
 }
 
@@ -145,6 +147,36 @@ export interface PerceptionHealthResponse {
 export type PerceptionLoad =
   | { ok: true; doc: PerceptionHealthResponse }
   | { ok: false; status: number | null; detail: string };
+
+/** The lineage route (m1 genealogy): one tree per lot ROOT (box_in /
+ * box_out), children = pineapples -> cans. Verified against the live
+ * route — every node carries order_id, so a tree can be filtered by
+ * order without a second fetch. */
+export interface LineageNode {
+  entity_id: string;
+  kind: string;
+  order_id: string;
+  step: string;
+  created_line: number;
+  ended: boolean;
+  children: LineageNode[];
+}
+
+export interface LineageResponse {
+  evidence: { as_of: string; events: number; log: string };
+  roots: string[];
+  trees: LineageNode[];
+}
+
+/** The alarms route: currently-empty violations list on a clean shift.
+ * The shape is loose ON PURPOSE — the twin declares violations, and the
+ * surface renders the fields that arrive rather than inventing a schema
+ * the backend never promised. */
+export interface AlarmsResponse {
+  as_of: string;
+  evidence: { as_of: string; events: number; log: string };
+  violations: Array<Record<string, unknown>>;
+}
 
 export interface HierarchyResponse {
   levels: string[] | null;

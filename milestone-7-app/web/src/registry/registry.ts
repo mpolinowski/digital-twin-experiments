@@ -1,0 +1,117 @@
+// The registry — the shell's ONLY knowledge of packages (MISSION
+// non-negotiable #2: the shell renders the registry and knows no
+// domains). A package contributes doorways-badges, pop-ups and panels;
+// the shell wires them, never the other way round.
+//
+// Doorway DEFINITIONS live in ../doorways.ts (tab-row chrome: labels +
+// popup ids, one reviewed list in reference order). A package supplies
+// the BADGES for its doorways and the OPENERS for its pop-ups; a
+// doorway whose popupId has no opener renders inert until the gate that
+// fills it lands (O2: Orders + Traceability live, the rest
+// registered-but-empty).
+//
+// No DOM beyond the handles the shell passes in, no fetching, no plant
+// knowledge — this module is wiring only.
+
+import type { PopupHandle } from "../shell/popup.ts";
+
+/** The locale helper, narrowed — the registry never touches the i18n module. */
+export type TFn = (key: string) => string;
+
+export interface PopupSpec {
+  id: string;
+  titleKey: string;
+  icon?: string; // single glyph; decorative chrome, never data
+  tabs?: string[]; // locale keys; the shell resolves them through t()
+}
+
+/** What a pop-up opener gets: the locale helper, its own already-opened
+ * handle (header/tabs exist; the body is theirs to fill), the shell's
+ * popup path, and the shell's refresh path. */
+export interface PopupCtx {
+  t: TFn;
+  handle: PopupHandle;
+  /** Open another registered pop-up — an order card's click opens its P8
+   * trace. The shell replaces the current pop-up (one at a time, by
+   * design). Unknown ids throw at the shell — a typo'd popup id is a
+   * build-time mistake, not a silent no-op. */
+  openPopup(popupId: string, args?: Record<string, unknown>): void;
+  refresh(): void;
+}
+
+export type PopupOpener = (
+  args: Record<string, unknown>,
+  ctx: PopupCtx,
+) => void;
+
+export interface PanelCtx {
+  /** Open a registered pop-up (P1 from an entity click, P2 from a zone
+   * click, P8 from an order row...). Unknown ids throw at the shell —
+   * a typo'd popup id is a build-time mistake, not a silent no-op. */
+  openPopup(popupId: string, args?: Record<string, unknown>): void;
+  refresh(): void;
+}
+
+export interface PanelHandle {
+  /** Re-render after shell refresh. Self-polling panels (the floor)
+   * no-op here — their own loop owns their DOM. */
+  update(): void;
+  destroy(): void;
+}
+
+export interface PanelMount {
+  id: string;
+  mount(host: HTMLElement, ctx: PanelCtx): PanelHandle;
+}
+
+export interface Package {
+  id: string;
+  popups?: PopupSpec[];
+  openers?: Record<string, PopupOpener>;
+  panels?: PanelMount[];
+  /** Doorway badges keyed by doorway id ("orders": "1"). Called on every
+   * shell render; a package with no data yet returns nothing. */
+  badges?(): Record<string, string>;
+  /** Optional live-invalidation: the shell calls watch(recompute) once
+   * per render and keeps the returned unsubscribe for its own teardown.
+   * A package whose data changes outside a shell render (the replay
+   * store's poll loop) calls recompute() so doorway badges stay honest.
+   * Wiring only — the shell never learns what triggered the recompute. */
+  watch?(recompute: () => void): () => void;
+}
+
+export interface PopupFound {
+  pkg: Package;
+  spec: PopupSpec;
+  /** null = registered-but-empty: the doorway renders inert. */
+  opener: PopupOpener | null;
+}
+
+const registry: Package[] = [];
+
+export function register(pkg: Package): void {
+  if (registry.some((p) => p.id === pkg.id)) {
+    throw new Error(`registry: package "${pkg.id}" registered twice`);
+  }
+  registry.push(pkg);
+}
+
+export function packages(): readonly Package[] {
+  return registry;
+}
+
+export function findPopup(popupId: string): PopupFound | null {
+  for (const pkg of registry) {
+    const spec = pkg.popups?.find((s) => s.id === popupId);
+    if (spec !== undefined) {
+      return { pkg, spec, opener: pkg.openers?.[popupId] ?? null };
+    }
+  }
+  return null;
+}
+
+/** Test-only: drop every registration so suites don't leak into each
+ * other. Production code never calls this. */
+export function clearPackages(): void {
+  registry.length = 0;
+}

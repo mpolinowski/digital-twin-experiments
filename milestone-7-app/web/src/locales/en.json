@@ -13,7 +13,8 @@
     "alertsPlaceholder": "No alerts yet — wired in O3",
     "nav": "Navigation",
     "levels": "Levels",
-    "asOf": "As of"
+    "asOf": "As of",
+    "refresh": "Refresh"
   },
   "kpi": {
     "oee": "OEE",
@@ -46,5 +47,124 @@
   "nav": {
     "overview": "Overview",
     "floor": "Floor"
+  },
+  "doorway": {
+    "orders": "Orders",
+    "efficiency": "Efficiency",
+    "utilisation": "Utilisation",
+    "maintenance": "Maintenance",
+    "consumption": "Consumption",
+    "eventlog": "Event log",
+    "traceability": "Traceability",
+    "inert": "Registered but empty — arrives with a later gate"
+  },
+  "floor": {
+    "title": "Shop floor",
+    "wipTitle": "Work in process",
+    "tpTitle": "Throughput",
+    "gatesTitle": "Quality gates",
+    "escTitle": "Escalations",
+    "ordersTitle": "Orders",
+    "findingsTitle": "Findings",
+    "coldTitle": "Cold store",
+    "coldSeries": "Cold store temperature",
+    "coldNote": "Latest temp_c reading against the 2.0–6.0 °C band — the last dot turns red when out of band.",
+    "allGatesPassed": "All gates passed",
+    "noEscalations": "No escalations",
+    "noFindings": "No findings",
+    "noOrders": "No orders yet",
+    "findingsUnavailable": "The findings route could not be reached — the sidecar is unavailable.",
+    "onFloor": "On floor",
+    "orderTraceHint": "Open the traceability view for this order",
+    "stepLabel": "step",
+    "scoreLabel": "score",
+    "reasonsLabel": "reasons",
+    "resolvedBy": "resolved by",
+    "truncatedWarn": "The event log is longer than the twin's limit — the tail was truncated. This replay may be missing recent events.",
+    "bootFailed": "Could not start the floor replay — the twin's event log could not be read.",
+    "badge": {
+      "booting": "Starting up…",
+      "waiting": "Waiting for events…",
+      "live": "Replay (live)",
+      "scrub": "Scrub",
+      "stale": "Replay stale — log unreadable",
+      "error": "Replay error"
+    }
+  },
+  "popup": {
+    "noSelection": "Nothing selected — click an entity or a zone on the floor.",
+    "p1": {
+      "title": "Unit detail",
+      "tabStatus": "Status",
+      "tabModel": "Model",
+      "tabMap": "Map",
+      "kind": "Kind",
+      "order": "Order",
+      "zone": "Zone",
+      "born": "Born",
+      "age": "Age",
+      "stops": "Stops",
+      "stepsPassed": "Steps passed",
+      "lastInspection": "Last inspection",
+      "schedule": "Schedule",
+      "timeseries": "Time series",
+      "noSeries": "No time series for this unit in the twin.",
+      "noPath": "No motion path for this unit yet.",
+      "travel": "Travel per stop",
+      "jitter": "Jitter extent"
+    },
+    "p2": {
+      "title": "Zone detail",
+      "plan": "Zone plan",
+      "kpis": "Key figures",
+      "wipHere": "WIP here",
+      "stepsHosted": "Steps hosted",
+      "throughput": "Throughput",
+      "coldTemp": "Cold store temperature",
+      "bandLabel": "Alarm band 2.0–6.0 °C",
+      "noTelemetry": "No telemetry for this zone in the twin.",
+      "timeseries": "Time series",
+      "violations": "Alarm violations",
+      "noViolations": "No violations at this cursor.",
+      "alarmsFailed": "The alarms route could not be reached — violations are unknown."
+    },
+    "p3": {
+      "title": "Zone detail (P3)"
+    },
+    "p4": {
+      "title": "Zone detail (P4)"
+    }
+  },
+  "orders": {
+    "title": "Orders",
+    "notReady": "The replay is still loading — orders appear once the event log has been read.",
+    "noOrders": "No orders in the log yet.",
+    "cardsTitle": "Orders",
+    "batchesTitle": "Batches in work",
+    "unitCans": "cans",
+    "unitBoxes": "boxes",
+    "placed": "placed",
+    "shipped": "shipped",
+    "closed": "closed",
+    "oldestWip": "Oldest WIP",
+    "cardTraceHint": "Open the traceability view for this order",
+    "thBatch": "Batch",
+    "thPart": "Part",
+    "thQty": "Qty",
+    "thWhere": "Where",
+    "thDone": "Done",
+    "thReady": "Ready at",
+    "p8": {
+      "title": "Traceability",
+      "noLots": "No lots in the log yet.",
+      "noLotsForOrder": "No lots for this order in the log yet.",
+      "lotCards": "Lots",
+      "traceTitle": "Trace",
+      "units": "units",
+      "thStep": "Step",
+      "thIn": "In",
+      "thOut": "Out",
+      "thDetails": "Details"
+    }
   }
 }

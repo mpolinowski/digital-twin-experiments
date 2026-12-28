@@ -16,9 +16,38 @@ import { fileURLToPath } from "node:url";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
-// Explicit, reviewed exceptions. Empty today. Anything added here should
-// be infrastructure, never domain logic.
-const ALLOWED_EXTERNAL: string[] = [];
+// Explicit, reviewed exceptions. Anything added here should be
+// infrastructure, never domain logic.
+//
+// O2 review (DESIGN §3.3: "We keep Babylon (2D plan view proven; Blender
+// mesh.npz is the 3D seam) — the floor package is a lift, not a rewrite"):
+// @babylonjs/core@9.40.0 is the renderer's infrastructure — the exact
+// version and deep specifiers m2's proven renderer uses. Deep .js paths,
+// not the root import: the root pulls the whole engine into the entry
+// chunk. These specifiers appear in exactly ONE file,
+// src/packages/floor/renderer.ts — rendering infrastructure only, no
+// domain logic behind it (positions arrive from position.ts, clicks
+// arrive as {kind, id}).
+//
+// O2 pick fix (12th specifier, flagged for review): Culling/ray.js is a
+// side-effect registration import — the pure Scene's scene.pick() is a
+// dummy that always returns "no hit" until Ray is registered. Verified
+// empirically: clicks landed (63 pickable meshes, correct pointer
+// tracking, active camera) yet every pick missed until this import.
+const ALLOWED_EXTERNAL: string[] = [
+  "@babylonjs/core/Engines/engine.js",
+  "@babylonjs/core/scene.js",
+  "@babylonjs/core/Cameras/arcRotateCamera.js",
+  "@babylonjs/core/Lights/hemisphericLight.js",
+  "@babylonjs/core/Maths/math.vector.js",
+  "@babylonjs/core/Maths/math.color.js",
+  "@babylonjs/core/Materials/standardMaterial.js",
+  "@babylonjs/core/Materials/Textures/dynamicTexture.js",
+  "@babylonjs/core/Meshes/Builders/boxBuilder.js",
+  "@babylonjs/core/Meshes/Builders/groundBuilder.js",
+  "@babylonjs/core/Meshes/mesh.js",
+  "@babylonjs/core/Culling/ray.js",
+];
 
 function tsFilesUnder(dir: string): string[] {
   const out: string[] = [];
@@ -91,6 +120,14 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // silently. perception.ts joined via that review on the O1 health-route
   // scope change: it is a /v1/ response reader (kpi.ts's category), not
   // domain logic.
+  //
+  // O2 review: ../doorways.ts and ../registry/registry.ts join the set —
+  // both are SHELL INFRASTRUCTURE, not domains. doorways.ts is the
+  // reviewed tab-row chrome list (labels + popup ids, nothing else);
+  // registry.ts is the wiring surface the shell renders packages through
+  // (MISSION non-negotiable #2: the shell knows no domains — it knows the
+  // registry, and packages arrive through it). Neither imports a package:
+  // registration happens in main.ts, outside the shell boundary.
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -109,6 +146,8 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "./shell.ts",
     "./styles.css",
     "../styles.css",
+    "../doorways.ts",
+    "../registry/registry.ts",
   ]);
   const violations: string[] = [];
   for (const file of tsFilesUnder(join(SRC, "shell"))) {

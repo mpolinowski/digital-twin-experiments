@@ -1,6 +1,20 @@
-// The shell (DESIGN §2): header, sidebar nav, KPI strip, dashboard
-// skeleton. This module owns NO domain knowledge — every plant-shaped
-// thing it renders arrives from /v1/ or from locales/en.json.
+// The shell (DESIGN §2): header, sidebar nav, KPI strip, doorway tab row,
+// registry-mounted panels, and the pop-up path. This module owns NO domain
+// knowledge — every plant-shaped thing it renders arrives from /v1/, from
+// the registry, or from locales/en.json.
+//
+// The tab row is DOORWAYS chrome (src/doorways.ts): a label key and a
+// pop-up id per doorway, rendered in the reviewed order. A doorway whose
+// pop-up has no registered opener renders INERT (present, titled, does
+// nothing) — "registered but empty" until the gate that fills it lands.
+// The shell never learns what a package contains; it only knows
+// register() -> packages() -> mount/badges/watch.
+//
+// Re-render lifecycle: every renderShell call tears the previous render
+// down first (panel destroy(), watcher unsubs, pop-up close), then
+// rebuilds. The floor panel survives this cheaply — it resumes from the
+// replay store instead of refetching (resumeFromStore), so the ↻ button
+// refreshes the KPI strip and health panel without restarting the floor.
 //
 // Placeholders that are inert ON PURPOSE (wired in later gates):
 //   - alert bell        → O3 (alarms/findings)
@@ -13,6 +27,15 @@ import { buildNav, type NavModel } from "../nav.ts";
 import { cycleTile, energyTile, gatePassTile, oeeTile, wipAgeTile, type TileValue } from "../kpi.ts";
 import { perceptionRows, schemaLine, summaryLine } from "../perception.ts";
 import { fmtClock } from "../format.ts";
+import { DOORWAYS } from "../doorways.ts";
+import {
+  findPopup,
+  packages,
+  type PanelCtx,
+  type PanelHandle,
+  type PopupCtx,
+} from "../registry/registry.ts";
+import { openPopup as openPopupPrimitive, type PopupHandle } from "./popup.ts";
 import type {
   HealthResponse,
   HierarchyResponse,
@@ -33,6 +56,31 @@ export interface ShellCallbacks {
 
 const ROLES = ["roleViewer", "roleOperator", "roleEngineer"] as const;
 
+// --- per-render registry state (the app has exactly one shell) --------------------------
+//
+// Held here, not on main.ts: the teardown of a render is the shell's job,
+// and a second shell would be a second lifetime to babysit. There is not
+// and will not be one.
+
+let panelHandles: PanelHandle[] = [];
+let badgeUnsubscribers: (() => void)[] = [];
+let badgeSpans = new Map<string, HTMLElement>(); // doorway id -> badge span
+let activePopup: PopupHandle | null = null;
+let popupHost: HTMLElement | null = null;
+
+/** Tear the previous render down: panels, watchers, pop-ups. Safe to call
+ * when nothing is mounted (boot failure path). */
+export function destroyShell(): void {
+  for (const handle of panelHandles) handle.destroy();
+  panelHandles = [];
+  for (const unsub of badgeUnsubscribers) unsub();
+  badgeUnsubscribers = [];
+  badgeSpans = new Map();
+  activePopup?.close();
+  activePopup = null;
+  popupHost = null;
+}
+
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -42,6 +90,160 @@ function el<K extends keyof HTMLElementTagNameMap>(
   if (className !== undefined) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+// --- pop-up path ------------------------------------------------------------------------
+
+/** Open a registered pop-up. One at a time: the primitive's contract, and
+ * an operator surface that stacks dialogs is how alarms get missed. */
+function openRegisteredPopup(popupId: string, args: Record<string, unknown> = {}): void {
+  const found = findPopup(popupId);
+  if (found === null) {
+    // A typo'd popup id is a build-time mistake, not a silent no-op.
+    throw new Error(`shell: pop-up "${popupId}" is not registered`);
+  }
+  if (found.opener === null) {
+    throw new Error(`shell: pop-up "${popupId}" is registered but has no opener`);
+  }
+  if (popupHost === null) {
+    throw new Error("shell: pop-up requested before the shell rendered");
+  }
+
+  activePopup?.close();
+  const handle = openPopupPrimitive(
+    {
+      title: t(found.spec.titleKey),
+      ...(found.spec.icon !== undefined ? { icon: found.spec.icon } : {}),
+      ...(found.spec.tabs !== undefined ? { tabs: found.spec.tabs.map(t) } : {}),
+    },
+    popupHost,
+  );
+  activePopup = handle;
+
+  const ctx: PopupCtx = {
+    t,
+    handle,
+    openPopup: (id, popupArgs) => openRegisteredPopup(id, popupArgs),
+    // The cheap refresh path: doorway badges follow the store. A full data
+    // refetch is the ↻ button's job, never a panel's.
+    refresh: recomputeBadges,
+  };
+  found.opener(args, ctx);
+}
+
+/** Doorway badges: each package's badges() keyed by doorway id. Data only
+ * (counts as strings); a package with nothing to say says nothing. */
+function recomputeBadges(): void {
+  for (const [doorwayId, span] of badgeSpans) {
+    let text = "";
+    for (const pkg of packages()) {
+      const badges = pkg.badges?.() ?? {};
+      const value = badges[doorwayId];
+      if (value !== undefined && value !== "") {
+        text = value;
+        break;
+      }
+    }
+    span.textContent = text;
+    span.hidden = text === "";
+  }
+}
+
+// --- dashboard -------------------------------------------------------------------------
+
+function tabRow(): HTMLElement {
+  const row = el("div", "tab-row");
+  // The overview is the dashboard itself — always the active tab.
+  row.appendChild(el("span", "tab active", t("nav.overview")));
+  for (const doorway of DOORWAYS) {
+    const found = doorway.popupId !== null ? findPopup(doorway.popupId) : null;
+    const live = found !== null && found.opener !== null;
+    const tab = live ? el("button", "tab") : el("span", "tab");
+    tab.appendChild(document.createTextNode(t(doorway.labelKey)));
+    const badge = el("span", "tab-badge");
+    badge.hidden = true;
+    tab.appendChild(badge);
+    badgeSpans.set(doorway.id, badge);
+    if (tab instanceof HTMLButtonElement) {
+      const popupId = doorway.popupId!;
+      tab.type = "button";
+      tab.addEventListener("click", () => openRegisteredPopup(popupId));
+    } else {
+      // Registered-but-empty: present, labeled, inert — and honest about it.
+      tab.classList.add("inert");
+      tab.title = t("doorway.inert");
+    }
+    row.appendChild(tab);
+  }
+  return row;
+}
+
+function healthPanel(perception: PerceptionLoad): HTMLElement {
+  // Perception health — the trichotomy panel (O1 scope change: the doc
+  // now has a /v1/ route). The panel renders the doc's states verbatim;
+  // when the twin cannot say (no ingest log wired), it says THAT instead
+  // of hiding the gap or faking a doc.
+  const panel = el("section", "panel panel-health");
+  panel.appendChild(el("h2", "panel-title", t("health.title")));
+  if (!perception.ok) {
+    panel.appendChild(
+      el("p", "panel-warning", t("health.unavailableNote")),
+    );
+    panel.appendChild(
+      el("p", "panel-detail", perception.detail),
+    );
+    return panel;
+  }
+  const doc = perception.doc;
+  if (doc.torn_tail) {
+    panel.appendChild(
+      el("p", "panel-warning", t("health.tornTail")),
+    );
+  }
+  if (doc.corrupt_lines.length > 0) {
+    panel.appendChild(
+      el("p", "panel-warning",
+         `${t("health.corruptLines")}: ${doc.corrupt_lines.join(", ")}`),
+    );
+  }
+  const summary = summaryLine(doc);
+  panel.appendChild(
+    el("p", "panel-note", summary ?? t("health.noSources")),
+  );
+  for (const row of perceptionRows(doc)) {
+    const line = el("div", "src-row");
+    line.dataset.state = row.state;
+    line.appendChild(el("span", "src-id", row.id));
+    line.appendChild(el("span", "src-state", row.state));
+    const facts: string[] = [];
+    if (row.lastSeenAt !== null) {
+      facts.push(`${t("health.lastSeenLabel")} ${fmtClock(row.lastSeenAt)}`);
+    }
+    if (row.silentForS !== null) {
+      facts.push(`${t("health.silentForLabel")} ${Math.round(row.silentForS)}s`);
+    }
+    if (row.lastSeq !== null) facts.push(`seq ${row.lastSeq}`);
+    if (row.openGaps > 0) {
+      facts.push(`${t("health.openGapsLabel")} ${row.openGaps}`);
+    }
+    if (facts.length > 0) {
+      line.appendChild(el("span", "src-facts", facts.join(" · ")));
+    }
+    if (row.reason !== null) {
+      line.appendChild(el("span", "src-reason", row.reason));
+    }
+    panel.appendChild(line);
+  }
+  // Provenance, visible: which stream, which schema era.
+  panel.appendChild(
+    el("p", "panel-detail", `${schemaLine(doc.schema)} · ${doc.log}`),
+  );
+  if (doc.schema.stale) {
+    panel.appendChild(
+      el("p", "panel-warning", t("health.schemaStale")),
+    );
+  }
+  return panel;
 }
 
 function tile(label: string, tv: TileValue, emptyLabel: string): HTMLElement {
@@ -113,7 +315,7 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
   center.appendChild(el("span", "as-of", `${t("shell.asOf")} ${data.kpis.as_of}`));
   const refresh = el("button", "refresh", "↻");
   refresh.type = "button";
-  refresh.title = "Refresh";
+  refresh.title = t("shell.refresh");
   refresh.addEventListener("click", cb.onRefresh);
   center.appendChild(refresh);
   head.appendChild(center);
@@ -146,93 +348,8 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
   return head;
 }
 
-function dashboard(data: ShellData): HTMLElement {
-  const main = el("main", "dashboard");
-
-  // Dashboard skeleton with the tab-row doorway: the registry exists, it
-  // is EMPTY at O1. O2 registers Orders + Traceability through this same
-  // door — no new chrome.
-  const tabRow = el("div", "tab-row");
-  tabRow.appendChild(el("span", "tab active", t("nav.overview")));
-  main.appendChild(tabRow);
-
-  const panels = el("div", "panels");
-
-  // Perception health — the trichotomy panel (O1 scope change: the doc
-  // now has a /v1/ route). The panel renders the doc's states verbatim;
-  // when the twin cannot say (no ingest log wired), it says THAT instead
-  // of hiding the gap or faking a doc.
-  const healthPanel = el("section", "panel panel-health");
-  healthPanel.appendChild(el("h2", "panel-title", t("health.title")));
-  if (!data.perception.ok) {
-    healthPanel.appendChild(
-      el("p", "panel-warning", t("health.unavailableNote")),
-    );
-    healthPanel.appendChild(
-      el("p", "panel-detail", data.perception.detail),
-    );
-  } else {
-    const doc = data.perception.doc;
-    if (doc.torn_tail) {
-      healthPanel.appendChild(
-        el("p", "panel-warning", t("health.tornTail")),
-      );
-    }
-    if (doc.corrupt_lines.length > 0) {
-      healthPanel.appendChild(
-        el("p", "panel-warning",
-           `${t("health.corruptLines")}: ${doc.corrupt_lines.join(", ")}`),
-      );
-    }
-    const summary = summaryLine(doc);
-    healthPanel.appendChild(
-      el("p", "panel-note", summary ?? t("health.noSources")),
-    );
-    for (const row of perceptionRows(doc)) {
-      const line = el("div", "src-row");
-      line.dataset.state = row.state;
-      line.appendChild(el("span", "src-id", row.id));
-      line.appendChild(el("span", "src-state", row.state));
-      const facts: string[] = [];
-      if (row.lastSeenAt !== null) {
-        facts.push(`${t("health.lastSeenLabel")} ${fmtClock(row.lastSeenAt)}`);
-      }
-      if (row.silentForS !== null) {
-        facts.push(`${t("health.silentForLabel")} ${Math.round(row.silentForS)}s`);
-      }
-      if (row.lastSeq !== null) facts.push(`seq ${row.lastSeq}`);
-      if (row.openGaps > 0) {
-        facts.push(`${t("health.openGapsLabel")} ${row.openGaps}`);
-      }
-      if (facts.length > 0) {
-        line.appendChild(el("span", "src-facts", facts.join(" · ")));
-      }
-      if (row.reason !== null) {
-        line.appendChild(el("span", "src-reason", row.reason));
-      }
-      healthPanel.appendChild(line);
-    }
-    // Provenance, visible: which stream, which schema era.
-    healthPanel.appendChild(
-      el("p", "panel-detail", `${schemaLine(doc.schema)} · ${doc.log}`),
-    );
-    if (doc.schema.stale) {
-      healthPanel.appendChild(
-        el("p", "panel-warning", t("health.schemaStale")),
-      );
-    }
-  }
-  panels.appendChild(healthPanel);
-
-  const empty = el("section", "panel");
-  empty.appendChild(el("p", "panel-empty", t("state.empty")));
-  panels.appendChild(empty);
-
-  main.appendChild(panels);
-  return main;
-}
-
 export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbacks): void {
+  destroyShell();
   const nav = buildNav(data.hierarchy);
 
   root.replaceChildren();
@@ -242,7 +359,41 @@ export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbac
   body.appendChild(sidebar(nav, data.hierarchy));
   const content = el("div", "content");
   content.appendChild(kpiStrip(data.kpis));
-  content.appendChild(dashboard(data));
+
+  // Dashboard skeleton: doorway tab row + registry panels. The shell knows
+  // the chrome and the mount points; what fills the panels is the
+  // packages' business, through the registry alone.
+  const main = el("main", "dashboard");
+  main.appendChild(tabRow());
+  const panels = el("div", "panels");
+  main.appendChild(panels);
+  content.appendChild(main);
   body.appendChild(content);
   root.appendChild(body);
+
+  // Pop-up mount point — the primitive appends here, one at a time.
+  popupHost = el("div", "popup-mount");
+  root.appendChild(popupHost);
+
+  // Registry wiring: panels first (the floor mounts its scene), then the
+  // shell's own health panel, then the badge watchers.
+  const panelCtx: PanelCtx = {
+    openPopup: (popupId, args) => openRegisteredPopup(popupId, args),
+    refresh: recomputeBadges,
+  };
+  for (const pkg of packages()) {
+    for (const mount of pkg.panels ?? []) {
+      const host = el("div", "panel-host");
+      panels.appendChild(host);
+      panelHandles.push(mount.mount(host, panelCtx));
+    }
+  }
+  panels.appendChild(healthPanel(data.perception));
+
+  for (const pkg of packages()) {
+    if (pkg.watch !== undefined) {
+      badgeUnsubscribers.push(pkg.watch(recomputeBadges));
+    }
+  }
+  recomputeBadges();
 }

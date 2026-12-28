@@ -32,6 +32,14 @@ export function fmtEur(eur: number): string {
   return `${eur.toFixed(2)} €`;
 }
 
+/** ms -> "HH:MM" of the plant clock. The log's times are naive-UTC
+ * (parseAtMs), so this reads the UTC frame directly — never the browser's
+ * timezone (same rule as fmtClock, for the ms-valued fold timestamps). */
+export function fmtHhmm(ms: number | null): string {
+  if (ms === null) return "—";
+  return new Date(ms).toISOString().slice(11, 16);
+}
+
 /** "2026-12-28T09:14:00" -> "09:14" in the string's own local frame.
  * Deliberately NOT toLocaleTimeString: the log's timestamps are the
  * plant's wall clock, and re-basing them to the browser's timezone would

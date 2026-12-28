@@ -1,0 +1,1009 @@
+// The floor package — O2's landing: the plan view lifted from m2, the
+// N4 panels, the shared clock, the replay-store writer, and the P1/P2
+// pop-ups the floor's clicks open.
+//
+// WHAT THIS PACKAGE OWNS (and nothing else in the app does):
+//   - the ONLY writer of the replay store (boot + poll — state.ts's
+//     mutate); every other surface reads through the singleton,
+//   - the ONLY place Babylon mounts (via renderer.ts),
+//   - the poll hygiene m2 earned the hard way: in-flight guard,
+//     whole-log comparison, STALE_AFTER=3 -> stale badge, never a
+//     silently frozen board,
+//   - the P1 unit pop-up and P2 line pop-up (P3/P4 register as
+//     instances of the same opener pattern — DESIGN §4).
+//
+// MOTION HONESTY: every readout is a pure fold over (events, t) or a
+// layout fact. A chart slot with no backing series renders an honest
+// empty state — the §5 grammar is a vocabulary, not an obligation, and
+// nothing here invents a line to fill space.
+
+import { getJson } from "../../api/client.ts";
+import type { AlarmsResponse } from "../../api/client.ts";
+import { t } from "../../i18n/index.ts";
+import { fmtClock, fmtHhmm, fmtMinutes } from "../../format.ts";
+import type { Package, PanelCtx, PanelHandle, PanelMount, PopupCtx, PopupOpener } from "../../registry/registry.ts";
+import { buildChart, shiftHour, shiftStart, type Series } from "../../charts/grammar.ts";
+
+import { fetchLayout, type Layout } from "./layout.ts";
+import { fetchEvents, fetchFindings, type EventRecord, type EventsEnvelope } from "./log.ts";
+import { buildPaths, zoneAt, wipAt, TRAVEL_MIN, type Sim } from "./position.ts";
+import {
+  escalationsAt,
+  findingsAt,
+  gatesAt,
+  ordersAt,
+  telemetryAt,
+  throughputAt,
+  type SidecarFinding,
+} from "./panels.ts";
+import { mountClock, type ClockHandle } from "./clock.ts";
+import { mountFloor, type FloorPick, type MountedFloor } from "./renderer.ts";
+import { replay, type BadgeState } from "./state.ts";
+
+// --- badge vocabulary ------------------------------------------------------------
+// The store carries CODES; the panel resolves the sentence. m2's badge
+// vocabulary, minus the "N4" era prefix (m7 has no N-numbering).
+
+const BADGE_KEY: Record<BadgeState, string> = {
+  booting: "floor.badge.booting",
+  waiting: "floor.badge.waiting",
+  live: "floor.badge.live",
+  scrub: "floor.badge.scrub",
+  stale: "floor.badge.stale",
+  error: "floor.badge.error",
+};
+
+/** The cold-chain band — m2's sparkline contract, lifted. The values are
+ * quality.py's COLD_CHAIN_MIN_C / COLD_CHAIN_MAX_C carried as display
+ * constants (the twin enforces them server-side; the chart only draws
+ * what the backend's quality fold already means). */
+const COLD_BAND_MIN = 2.0;
+const COLD_BAND_MAX = 6.0;
+
+const POLL_MS = 2000;
+const STALE_AFTER = 3; // consecutive failed polls before "stale" (m2)
+
+// --- the package ------------------------------------------------------------------
+
+export function floorPackage(): Package {
+  return {
+    id: "floor",
+    popups: [
+      {
+        id: "P1",
+        titleKey: "popup.p1.title",
+        icon: "▣",
+        tabs: ["popup.p1.tabStatus", "popup.p1.tabModel", "popup.p1.tabMap"],
+      },
+      { id: "P2", titleKey: "popup.p2.title", icon: "⌂" },
+      // P3/P4: registry INSTANCES of P2's pattern (O2 gate) — same
+      // opener, their own titles. No doorway points at them yet; they
+      // exist so the catalog's pattern is proven twice, not once.
+      { id: "P3", titleKey: "popup.p3.title", icon: "⌂" },
+      { id: "P4", titleKey: "popup.p4.title", icon: "⌂" },
+    ],
+    openers: {
+      P1: unitOpener,
+      P2: zoneOpener,
+      P3: zoneOpener,
+      P4: zoneOpener,
+    },
+    panels: [floorPanel()],
+  };
+}
+
+function floorPanel(): PanelMount {
+  return {
+    id: "floor",
+    mount: (host, ctx) => mountFloorPanel(host, ctx),
+  };
+}
+
+// --- DOM helpers (m2 lifts) --------------------------------------------------------
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className !== undefined) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function hhmm(ms: number | null): string {
+  return fmtHhmm(ms);
+}
+
+type WipRow = { zone: string; fill: HTMLElement; count: HTMLElement };
+type TpRow = { step: string; fill: HTMLElement; count: HTMLElement };
+
+/** Which zones get WIP bars: every zone the step->zone map can route an
+ * entity to, plus "ship" (order_shipped's parking anchor — motion.py's
+ * convention). cold_store is ambient: no entity event references it, so
+ * it gets no bar (its telemetry lives in the cold panel). m2 lift. */
+function wipZoneOrder(layout: Layout): string[] {
+  const wipZones = new Set([...Object.values(layout.stepZone), "ship"]);
+  return layout.zones.map((z) => z.id).filter((id) => wipZones.has(id));
+}
+
+function makeRow(title: string, badge: string | null, sub: string, detail: string | null): HTMLElement {
+  const row = el("div", "panel-row");
+  const head = el("div", "row-title");
+  head.appendChild(el("span", "row-id", title));
+  if (badge !== null) {
+    head.appendChild(el("span", `status-badge ${badge.toLowerCase()}`, badge));
+  }
+  row.appendChild(head);
+  if (sub !== "") row.appendChild(el("div", "row-sub", sub));
+  if (detail !== null) row.appendChild(el("div", "row-detail", detail));
+  return row;
+}
+
+/** Signature-gated list rebuild (m2): the derivation runs every 0.1 min,
+ * the DOM is only touched when the derived rows actually changed. */
+const listSigs = new WeakMap<HTMLElement, string>();
+
+function rebuildList(host: HTMLElement, note: string | null, build: () => HTMLElement[]): void {
+  const built = build();
+  const sig = JSON.stringify(built.map((n) => n.outerHTML));
+  if (listSigs.get(host) === sig) return;
+  listSigs.set(host, sig);
+  host.replaceChildren();
+  if (built.length === 0 && note !== null) {
+    host.appendChild(el("p", "panel-note", note));
+  }
+  for (const node of built) host.appendChild(node);
+}
+
+/** Cold-store sparkline — m2's pure canvas, lifted byte-faithful: the
+ * band wash, the limit strokes, the series, the red/green last dot. */
+function drawSparkline(canvas: HTMLCanvasElement, series: { at: number; value: number }[]): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const W = canvas.width;
+  const H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  const lo = Math.min(COLD_BAND_MIN, ...series.map((p) => p.value)) - 0.5;
+  const hi = Math.max(COLD_BAND_MAX, ...series.map((p) => p.value)) + 0.5;
+  const y = (v: number) => H - ((v - lo) / (hi - lo)) * H;
+  ctx.fillStyle = "rgba(127, 191, 127, 0.12)";
+  ctx.fillRect(0, y(COLD_BAND_MAX), W, y(COLD_BAND_MIN) - y(COLD_BAND_MAX));
+  ctx.strokeStyle = "#3a4150";
+  ctx.beginPath();
+  ctx.moveTo(0, y(COLD_BAND_MIN));
+  ctx.lineTo(W, y(COLD_BAND_MIN));
+  ctx.moveTo(0, y(COLD_BAND_MAX));
+  ctx.lineTo(W, y(COLD_BAND_MAX));
+  ctx.stroke();
+  if (series.length === 0) return;
+  const t0 = series[0].at;
+  const span = Math.max(1, series.at(-1)!.at - t0);
+  const x = (at: number) => ((at - t0) / span) * (W - 8) + 4;
+  ctx.strokeStyle = "#8fb0d9";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  series.forEach((p, i) => {
+    const px = x(p.at);
+    const py = y(p.value);
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  ctx.stroke();
+  const last = series.at(-1)!;
+  ctx.fillStyle =
+    last.value < COLD_BAND_MIN || last.value > COLD_BAND_MAX ? "#d97f7f" : "#7fbf7f";
+  ctx.beginPath();
+  ctx.arc(x(last.at), y(last.value), 2.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// --- the panel --------------------------------------------------------------------
+
+function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
+  // --- skeleton ------------------------------------------------------------------
+  const section = el("section", "panel panel-floor");
+  const head = el("div", "floor-head");
+  head.appendChild(el("h2", "panel-title", t("floor.title")));
+  const badgeEl = el("span", "status-badge", t("floor.badge.booting"));
+  head.appendChild(badgeEl);
+  section.appendChild(head);
+
+  const warnings = el("div", "floor-warnings");
+  section.appendChild(warnings);
+
+  const layoutGrid = el("div", "floor-layout");
+  const mainCol = el("div", "floor-main");
+  const stage = el("div", "floor-stage");
+  const controls = el("div", "floor-controls");
+  mainCol.append(stage, controls);
+  layoutGrid.appendChild(mainCol);
+
+  const side = el("aside", "floor-side");
+  const sections: Record<string, HTMLElement> = {};
+  function sideSection(key: string, titleKey: string): HTMLElement {
+    const box = el("div", "floor-section");
+    box.appendChild(el("h3", undefined, t(titleKey)));
+    sections[key] = box;
+    side.appendChild(box);
+    return box;
+  }
+
+  // WIP by zone.
+  const wipBox = sideSection("wip", "floor.wipTitle");
+  const wipRowsHost = el("div");
+  const wipTotal = el("div", "floor-total");
+  wipBox.append(wipRowsHost, wipTotal);
+  const wipRows: WipRow[] = [];
+
+  // Throughput (cumulative per step).
+  const tpBox = sideSection("tp", "floor.tpTitle");
+  const tpRowsHost = el("div");
+  tpBox.appendChild(tpRowsHost);
+  const tpRows: TpRow[] = [];
+
+  // Quality gates.
+  const gateBox = sideSection("gates", "floor.gatesTitle");
+  const chipHost = el("div", "gate-chips");
+  const gateNonPassHost = el("div");
+  gateBox.append(chipHost, gateNonPassHost);
+  const gateChips: Record<string, HTMLElement> = {};
+
+  // Cold store.
+  const coldBox = sideSection("cold", "floor.coldTitle");
+  const coldTemp = el("div", "cold-temp", "--");
+  const coldSpark = document.createElement("canvas");
+  coldSpark.className = "floor-spark";
+  coldSpark.width = 240;
+  coldSpark.height = 48;
+  coldBox.append(
+    coldTemp,
+    coldSpark,
+    el("p", "panel-note", t("floor.coldNote")),
+  );
+
+  // Orders / escalations / findings — the N4 lists (m2's sections).
+  const orderHost = el("div");
+  sideSection("orders", "floor.ordersTitle").appendChild(orderHost);
+  const escHost = el("div");
+  sideSection("esc", "floor.escTitle").appendChild(escHost);
+  const findHost = el("div");
+  sideSection("find", "floor.findingsTitle").appendChild(findHost);
+
+  layoutGrid.appendChild(side);
+  section.appendChild(layoutGrid);
+  host.appendChild(section);
+
+  // --- lifecycle state -------------------------------------------------------------
+  let disposed = false;
+  let pollTimer: number | null = null;
+  let pollInFlight = false;
+  let pollFailures = 0;
+  let clock: ClockHandle | null = null;
+  let mounted: MountedFloor | null = null;
+  let lastPanelMin = Number.NaN;
+  let lastColdSig = "";
+
+  const syncBadge = (): void => {
+    badgeEl.textContent = t(BADGE_KEY[replay.get().badge]);
+  };
+  const syncWarnings = (): void => {
+    const st = replay.get();
+    warnings.replaceChildren();
+    if (st.badge === "error") {
+      warnings.appendChild(el("p", "panel-warning", t("floor.bootFailed")));
+      return;
+    }
+    if (st.eventsTruncated) {
+      // The /v1/events cap keeps the HEAD — a >limit log truncates the
+      // TAIL. The flag renders as a warning instead of pretending a
+      // complete replay (flagged to Mike at O2).
+      warnings.appendChild(el("p", "panel-warning", t("floor.truncatedWarn")));
+    }
+    if (st.findingsNote !== null) {
+      warnings.appendChild(el("p", "panel-note", st.findingsNote));
+    }
+  };
+  const unsubBadge = replay.onChange(() => {
+    if (disposed) return;
+    syncBadge();
+    syncWarnings();
+  });
+
+  // --- side-panel builders (post-layout) ------------------------------------------
+
+  function buildWipRows(layout: Layout): void {
+    const zoneColor = new Map(layout.zones.map((z) => [z.id, z.color]));
+    for (const zone of wipZoneOrder(layout)) {
+      const row = el("div", "wip-row");
+      row.appendChild(el("span", "wip-name", zone.toUpperCase()));
+      const track = el("div", "wip-track");
+      const fill = el("div", "wip-fill");
+      fill.style.background = zoneColor.get(zone) ?? "#888";
+      track.appendChild(fill);
+      const count = el("span", "wip-n", "0");
+      row.append(track, count);
+      wipRowsHost.appendChild(row);
+      wipRows.push({ zone, fill, count });
+    }
+  }
+
+  function addTpRow(step: string): TpRow | null {
+    const existing = tpRows.find((r) => r.step === step);
+    if (existing) return existing;
+    const row = el("div", "wip-row");
+    row.appendChild(el("span", "wip-name", step.toUpperCase()));
+    const track = el("div", "wip-track");
+    const fill = el("div", "wip-fill");
+    fill.style.background = "#6f8fbf";
+    track.appendChild(fill);
+    const count = el("span", "wip-n", "0");
+    row.append(track, count);
+    tpRowsHost.appendChild(row);
+    const tpRow: TpRow = { step, fill, count };
+    tpRows.push(tpRow);
+    return tpRow;
+  }
+
+  function buildGateChips(): void {
+    for (const gate of ["pass", "conditional", "fail"]) {
+      const chip = el("span", `gate-chip ${gate}`);
+      const b = document.createElement("b");
+      b.textContent = "0";
+      chip.append(document.createTextNode(`${gate} `), b);
+      chipHost.appendChild(chip);
+      gateChips[gate] = b;
+    }
+  }
+
+  // --- per-minute updates ------------------------------------------------------------
+
+  function updateWip(tMs: number): void {
+    const st = replay.get();
+    const sim = st.sim;
+    if (!sim) return;
+    const w = wipAt(sim.paths, tMs, sim.ctx);
+    let max = 4; // scale floor: short bars for small counts, never /0 (m2)
+    let total = 0;
+    for (const n of Object.values(w)) {
+      total += n;
+      if (n > max) max = n;
+    }
+    for (const row of wipRows) {
+      const n = w[row.zone] ?? 0;
+      row.fill.style.width = `${(n / max) * 100}%`;
+      row.count.textContent = String(n);
+    }
+    wipTotal.textContent = `${t("floor.onFloor")}: ${total}`;
+  }
+
+  function updatePanels(tMs: number): void {
+    const st = replay.get();
+    const events = st.events;
+
+    // Throughput — cumulative per step, bars scale to the largest count.
+    const tp = throughputAt(events, tMs);
+    let tpMax = 4;
+    for (const n of Object.values(tp)) if (n > tpMax) tpMax = n;
+    for (const row of tpRows) {
+      const n = tp[row.step] ?? 0;
+      row.fill.style.width = `${(n / tpMax) * 100}%`;
+      row.count.textContent = String(n);
+    }
+    for (const step of Object.keys(tp)) {
+      if (!tpRows.some((r) => r.step === step)) addTpRow(step);
+    }
+
+    // Quality gates — counts + the non-pass list.
+    const g = gatesAt(events, tMs);
+    for (const gate of Object.keys(gateChips)) {
+      gateChips[gate]!.textContent = String(g.counts[gate as keyof typeof g.counts]);
+    }
+    rebuildList(gateNonPassHost, t("floor.allGatesPassed"), () =>
+      g.non_pass.map((np) =>
+        makeRow(
+          np.entity_id,
+          np.gate.toUpperCase(),
+          `${t("floor.stepLabel")} ${np.step} · ${t("floor.scoreLabel")} ${String(np.score_total)}`,
+          np.reasons.length > 0
+            ? `${t("floor.reasonsLabel")}: ${np.reasons.join(", ")}`
+            : null,
+        ),
+      ),
+    );
+
+    // Cold store — latest °C + band check + sparkline (signature-gated).
+    const cold = telemetryAt(events, tMs, "cold_store", "temp_c");
+    const coldSig = JSON.stringify(cold);
+    if (coldSig !== lastColdSig) {
+      lastColdSig = coldSig;
+      const latest = cold[0]?.latest ?? null;
+      coldTemp.textContent = latest === null ? "--" : `${latest.toFixed(1)} °C`;
+      coldTemp.classList.toggle(
+        "out-of-band",
+        latest !== null && (latest < COLD_BAND_MIN || latest > COLD_BAND_MAX),
+      );
+      drawSparkline(coldSpark, cold[0]?.points ?? []);
+    }
+
+    // Orders — lifecycle rows; a click opens the P8 trace (same doorway
+    // the Orders tab uses — one pattern, learned once).
+    rebuildList(orderHost, t("floor.noOrders"), () =>
+      ordersAt(events, tMs).map((o) => {
+        const row = makeRow(
+          o.order_id,
+          o.status,
+          `${o.customer} · ${o.product} · ${o.qty_cans} ${t("orders.unitCans")} / ${o.qty_boxes} ${t("orders.unitBoxes")}`,
+          `${t("orders.placed")} ${hhmm(o.placed_at)} · ${t("orders.shipped")} ${hhmm(o.shipped_at)} · ${t("orders.closed")} ${hhmm(o.closed_at)}`,
+        );
+        row.style.cursor = "pointer";
+        row.title = t("floor.orderTraceHint");
+        row.addEventListener("click", () => ctx.openPopup("P8", { orderId: o.order_id }));
+        return row;
+      }),
+    );
+
+    // Escalations — opened/resolved rows.
+    rebuildList(escHost, t("floor.noEscalations"), () =>
+      escalationsAt(events, tMs).map((e) =>
+        makeRow(
+          e.escalation_id,
+          e.resolved_at !== null ? "RESOLVED" : "OPEN",
+          `${e.severity} · ${e.entity_id ?? "-"} · ${e.step ?? "-"}`,
+          e.resolution ?? e.detail,
+        ),
+      ),
+    );
+
+    // Findings — the log outranks the sidecar, at every cursor.
+    rebuildList(findHost, t("floor.noFindings"), () =>
+      findingsAt(events, st.sidecar, tMs).map((f) =>
+        makeRow(
+          f.finding_id,
+          f.status.toUpperCase(),
+          `${f.source} · ${f.check}`,
+          f.status === "resolved"
+            ? `${t("floor.resolvedBy")} ${f.resolved_by ?? "?"}: ${f.resolution ?? "-"}`
+            : f.sentence,
+        ),
+      ),
+    );
+  }
+
+  function renderMinute(tMin: number): void {
+    const st = replay.get();
+    const sim = st.sim;
+    if (!sim || mounted === null) return;
+    const tMs = sim.t0Ms + tMin * 60_000;
+    mounted.renderer.renderPositions(sim, tMs);
+    // WIP + panels refresh at 0.1-min granularity — same clock, not
+    // every frame (m2's gate). Doorway badges ride the same gate: they
+    // count as of the CURSOR, and the cursor moves without touching the
+    // store, so store-mutation watchers alone would leave them frozen
+    // wherever boot last left them.
+    if (Number.isNaN(lastPanelMin) || Math.abs(tMin - lastPanelMin) >= 0.1) {
+      lastPanelMin = tMin;
+      updateWip(tMs);
+      updatePanels(tMs);
+      ctx.refresh();
+    }
+  }
+
+  // --- poll loop (m2 hygiene, lifted) ------------------------------------------------
+
+  async function poll(): Promise<void> {
+    if (pollInFlight || disposed) return; // a slow server must not stack polls
+    pollInFlight = true;
+    try {
+      const [env, findingsEnv] = await Promise.all([fetchEvents(), fetchFindings()]);
+      if (disposed) return;
+      const st = replay.get();
+      const sidecarChanged =
+        JSON.stringify(findingsEnv.findings) !== JSON.stringify(st.sidecar);
+      const eventsChanged = JSON.stringify(env.events) !== JSON.stringify(st.events);
+
+      if (eventsChanged && st.layout !== null) {
+        const sim =
+          env.events.length === 0 ? null : await buildPaths(env.events, st.layout);
+        replay.mutate((s) => {
+          s.events = env.events;
+          s.sim = sim;
+          s.sidecar = findingsEnv.findings;
+          s.findingsNote = findingsEnv.note;
+          s.eventsTruncated = env.truncated;
+          if (s.badge === "booting" || s.badge === "stale") {
+            s.badge = env.events.length === 0 ? "waiting" : "live";
+          }
+        });
+        if (sim !== null) {
+          mounted?.renderer.syncEntities(sim);
+          clock?.setTail(sim.tailMin);
+          lastPanelMin = Number.NaN; // new facts: re-derive the panels now
+          // The shared cursor, not a second clock read (one-clock rule).
+          const tMs = replay.tMs() ?? sim.t0Ms;
+          updatePanels(tMs);
+          updateWip(tMs);
+        }
+      } else if (sidecarChanged) {
+        // The sidecar can change without a new event (the agent's
+        // report_finding write path) — the findings list follows both.
+        replay.mutate((s) => {
+          s.sidecar = findingsEnv.findings;
+          s.findingsNote = findingsEnv.note;
+        });
+        updatePanels(replay.tMs() ?? 0);
+      }
+
+      if (pollFailures > 0) {
+        // Readable again — take the stale badge down.
+        pollFailures = 0;
+        replay.mutate((s) => {
+          if (s.badge === "stale") {
+            s.badge = clock?.mode() === "scrub" ? "scrub" : "live";
+          }
+        });
+      }
+    } catch (err) {
+      console.warn("floor poll failed:", err);
+      pollFailures += 1;
+      if (pollFailures === STALE_AFTER) {
+        // The parse layer is deliberately loud; the UI must not hide the
+        // smoke alarm. After STALE_AFTER failures the data on screen is
+        // frozen, so the badge says so (m2 REVIEW.md).
+        replay.mutate((s) => {
+          if (s.badge !== "error") s.badge = "stale";
+        });
+      }
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  // --- boot ---------------------------------------------------------------------------
+
+  const onPick = (pick: FloorPick): void => {
+    if (pick.kind === "entity") ctx.openPopup("P1", { entityId: pick.id });
+    else ctx.openPopup("P2", { zoneId: pick.id });
+  };
+
+  async function boot(): Promise<void> {
+    let layout: Layout;
+    let env: EventsEnvelope;
+    try {
+      [layout, env] = await Promise.all([fetchLayout(), fetchEvents()]);
+    } catch (err) {
+      // The shell stays alive: a floor that cannot boot renders its
+      // error state, not a dead dashboard (the perception-panel rule).
+      console.warn("floor boot failed:", err);
+      replay.mutate((s) => {
+        s.badge = "error";
+      });
+      return;
+    }
+    if (disposed) return;
+
+    // Findings is a sidecar, not a lifeline: its route failing leaves
+    // the replay intact and says so honestly.
+    let findings: SidecarFinding[] = [];
+    let findingsNote: string | null = null;
+    try {
+      const fe = await fetchFindings();
+      findings = fe.findings;
+      findingsNote = fe.note;
+    } catch (err) {
+      console.warn("findings route failed:", err);
+      findingsNote = t("floor.findingsUnavailable");
+    }
+    if (disposed) return;
+
+    replay.mutate((s) => {
+      s.ready = true;
+      s.layout = layout;
+      s.events = env.events;
+      s.sidecar = findings;
+      s.findingsNote = findingsNote;
+      s.eventsTruncated = env.truncated;
+      s.badge = env.events.length === 0 ? "waiting" : "live";
+    });
+
+    mounted = mountFloor(stage, layout, onPick);
+    mounted.renderer.onFrame(() => {
+      if (!disposed && clock !== null) renderMinute(clock.minute());
+    });
+
+    const sim = env.events.length === 0 ? null : await buildPaths(env.events, layout);
+    if (disposed) {
+      mounted.renderer.dispose();
+      return;
+    }
+    replay.mutate((s) => {
+      s.sim = sim;
+    });
+    if (sim !== null) {
+      mounted.renderer.syncEntities(sim);
+    }
+
+    clock = mountClock(controls, {
+      t0Ms: () => replay.get().sim?.t0Ms ?? Date.now(),
+      getTail: () => replay.get().sim?.tailMin ?? 0,
+      onModeChange: (mode) => {
+        replay.mutate((s) => {
+          s.mode = mode;
+          if (s.badge !== "stale" && s.badge !== "error") {
+            s.badge = mode === "live" ? "live" : "scrub";
+          }
+        });
+      },
+    });
+    if (sim !== null) clock.setTail(sim.tailMin);
+    replay.setCursor(() => clock?.minute() ?? 0);
+
+    // Initial panel pass (boot data, not a poll).
+    lastPanelMin = Number.NaN;
+    updatePanels(replay.tMs() ?? 0);
+    updateWip(replay.tMs() ?? 0);
+
+    pollTimer = window.setInterval(() => void poll(), POLL_MS);
+  }
+
+  if (replay.get().layout !== null) {
+    // A shell re-render remounts the panel; the store already holds the
+    // facts — rebuild the scene from them instead of refetching.
+    void resumeFromStore();
+  } else {
+    void boot();
+  }
+
+  async function resumeFromStore(): Promise<void> {
+    const st = replay.get();
+    const layout = st.layout!;
+    buildWipRows(layout);
+    for (const step of Object.keys(layout.stepZone)) addTpRow(step);
+    buildGateChips();
+    mounted = mountFloor(stage, layout, onPick);
+    mounted.renderer.onFrame(() => {
+      if (!disposed && clock !== null) renderMinute(clock.minute());
+    });
+    if (st.sim !== null) mounted.renderer.syncEntities(st.sim);
+    clock = mountClock(controls, {
+      t0Ms: () => replay.get().sim?.t0Ms ?? Date.now(),
+      getTail: () => replay.get().sim?.tailMin ?? 0,
+      onModeChange: (mode) => {
+        replay.mutate((s) => {
+          s.mode = mode;
+          if (s.badge !== "stale" && s.badge !== "error") {
+            s.badge = mode === "live" ? "live" : "scrub";
+          }
+        });
+      },
+    });
+    if (st.sim !== null) clock.setTail(st.sim.tailMin);
+    replay.setCursor(() => clock?.minute() ?? 0);
+    lastPanelMin = Number.NaN;
+    updatePanels(replay.tMs() ?? 0);
+    updateWip(replay.tMs() ?? 0);
+    pollTimer = window.setInterval(() => void poll(), POLL_MS);
+  }
+
+  return {
+    update(): void {
+      // Self-polling: the shell's refresh is a no-op here — this panel's
+      // own loop owns its DOM (PanelHandle contract).
+    },
+    destroy(): void {
+      disposed = true;
+      unsubBadge();
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      clock?.dispose();
+      mounted?.renderer.dispose();
+      section.remove();
+    },
+  };
+}
+
+// --- P1: the unit pop-up ----------------------------------------------------------------
+
+function argString(args: Record<string, unknown>, key: string): string | null {
+  const v = args[key];
+  return typeof v === "string" && v !== "" ? v : null;
+}
+
+function kv(label: string, value: string): HTMLElement {
+  const box = el("div", "kv");
+  box.appendChild(el("div", "kv-label", label));
+  box.appendChild(el("div", "kv-value", value));
+  return box;
+}
+
+function kvGrid(entries: Array<[string, string]>): HTMLElement {
+  const grid = el("div", "kv-grid");
+  for (const [label, value] of entries) grid.appendChild(kv(label, value));
+  return grid;
+}
+
+/** The last payload of `type` mentioning `entityId` (any of the payload
+ * id keys the log uses) — the P1 fact finder. Pure over events. */
+function lastMentioned(events: EventRecord[], entityId: string, type: string): Record<string, unknown> | null {
+  let found: Record<string, unknown> | null = null;
+  for (const ev of events) {
+    if (ev.type !== type) continue;
+    const p = ev.payload;
+    const mentions =
+      p["entity_id"] === entityId ||
+      p["box_out_id"] === entityId ||
+      p["can_id"] === entityId;
+    if (mentions) found = p;
+  }
+  return found;
+}
+
+/** The mini plan — layout-as-data drawn as SVG: rooms, labels, and the
+ * highlighted zone. The P1 Map tab and P2's plan share it. No Babylon:
+ * a pop-up map is a read, not a viewport. */
+function planSvg(layout: Layout, highlightZone: string | null): SVGSVGElement {
+  const NS = "http://www.w3.org/2000/svg";
+  const rooms = layout.floor.rooms;
+  const xs = rooms.flatMap((r) => [r.x0, r.x1]);
+  const ys = rooms.flatMap((r) => [r.y0, r.y1]);
+  const minX = Math.min(...xs) - 0.5;
+  const minY = Math.min(...ys) - 0.5;
+  const w = Math.max(...xs) - Math.min(...xs) + 1;
+  const h = Math.max(...ys) - Math.min(...ys) + 1;
+
+  const svg = document.createElementNS(NS, "svg") as SVGSVGElement;
+  svg.setAttribute("viewBox", `${minX} ${minY} ${w} ${h}`);
+  svg.setAttribute("class", "plan-svg");
+  svg.setAttribute("role", "img");
+
+  const add = (tag: string, attrs: Record<string, string | number>, text?: string): SVGElement => {
+    const node = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    if (text !== undefined) node.textContent = text;
+    svg.appendChild(node);
+    return node;
+  };
+
+  for (const room of rooms) {
+    add("rect", {
+      x: room.x0, y: room.y0,
+      width: room.x1 - room.x0, height: room.y1 - room.y0,
+      fill: room.color, "fill-opacity": 0.18,
+      stroke: "#3a4150", "stroke-width": 0.06,
+    });
+    add("text", {
+      x: (room.x0 + room.x1) / 2, y: (room.y0 + room.y1) / 2,
+      "text-anchor": "middle", fill: "#aab2c0", "font-size": 0.55,
+    }, room.label);
+  }
+
+  if (highlightZone !== null) {
+    const zone = layout.zones.find((z) => z.id === highlightZone);
+    if (zone !== undefined) {
+      add("circle", { cx: zone.x, cy: zone.y, r: 0.45, fill: zone.color, stroke: "#e6e9f0", "stroke-width": 0.08 });
+      add("text", {
+        x: zone.x, y: zone.y - 0.75,
+        "text-anchor": "middle", fill: "#e6e9f0", "font-size": 0.6, "font-weight": "bold",
+      }, zone.id.toUpperCase());
+    }
+  }
+  return svg;
+}
+
+const unitOpener: PopupOpener = (args, ctx) => {
+  const entityId = argString(args, "entityId");
+  const body = ctx.handle.body();
+  body.replaceChildren();
+
+  if (entityId === null) {
+    body.appendChild(el("p", "panel-note", t("popup.noSelection")));
+    return;
+  }
+
+  const st = replay.get();
+  const tMs = replay.tMs() ?? 0;
+  const path = st.sim?.paths.get(entityId) ?? null;
+  const zone = path !== null && st.sim !== null ? zoneAt(path, tMs, st.sim.ctx) : null;
+
+  const renderStatus = (): void => {
+    body.replaceChildren();
+    const created = lastMentioned(st.events, entityId, "entity_created");
+    const passed = st.events.filter(
+      (ev) => ev.type === "entity_step_passed" && ev.payload["entity_id"] === entityId,
+    );
+    const inspection = lastMentioned(st.events, entityId, "inspection_recorded");
+    const bornAt = created !== null && typeof created["created_at"] === "string"
+      ? Date.parse(`${created["created_at"]}Z`)
+      : null;
+
+    body.appendChild(
+      kvGrid([
+        [t("popup.p1.kind"), path?.kind ?? "—"],
+        [t("popup.p1.order"), typeof created?.["order_id"] === "string" ? created["order_id"] : "—"],
+        [t("popup.p1.zone"), zone ?? "—"],
+        [t("popup.p1.born"), created !== null ? fmtClock(created["created_at"] as string) : "—"],
+        [t("popup.p1.age"), bornAt !== null && tMs >= bornAt ? fmtMinutes((tMs - bornAt) / 60_000) : "—"],
+        [t("popup.p1.stepsPassed"), String(passed.length)],
+        [
+          t("popup.p1.lastInspection"),
+          inspection !== null
+            ? `${String(inspection["gate"])} · ${String(inspection["score_total"])} · ${fmtClock(inspection["inspected_at"] as string)}`
+            : "—",
+        ],
+      ]),
+    );
+    body.appendChild(el("div", "popup-section-title", t("popup.p1.timeseries")));
+    // The honest empty state: the twin has no per-unit series (telemetry
+    // covers the cold store only). The §5 chart slot stays empty rather
+    // than inventing a line — motion-honesty over decoration.
+    body.appendChild(el("p", "panel-note", t("popup.p1.noSeries")));
+  };
+
+  const renderModel = (): void => {
+    body.replaceChildren();
+    if (path === null || st.layout === null) {
+      body.appendChild(el("p", "panel-note", t("popup.p1.noPath")));
+      return;
+    }
+    body.appendChild(
+      kvGrid([
+        [t("popup.p1.travel"), `${TRAVEL_MIN} min`],
+        [t("popup.p1.jitter"), String(st.layout.jitterExtent)],
+        [t("popup.p1.stops"), String(path.stops.length)],
+      ]),
+    );
+    body.appendChild(el("div", "popup-section-title", t("popup.p1.schedule")));
+    const table = el("table", "kv-table");
+    for (const stop of path.stops) {
+      const tr = el("tr");
+      tr.appendChild(el("td", undefined, hhmm(stop.atMs)));
+      tr.appendChild(el("td", undefined, stop.zone));
+      table.appendChild(tr);
+    }
+    body.appendChild(table);
+  };
+
+  const renderMap = (): void => {
+    body.replaceChildren();
+    if (st.layout === null) {
+      body.appendChild(el("p", "panel-note", t("popup.p1.noPath")));
+      return;
+    }
+    body.appendChild(planSvg(st.layout, zone));
+  };
+
+  // Tab wiring: the shell resolved the tab labels through t() and
+  // selectTab() only toggles classes — this opener owns the listeners
+  // and the body per tab (the registry's contract).
+  const buttons = Array.from(ctx.handle.el.querySelectorAll<HTMLButtonElement>(".popup-tab"));
+  const renderers = new Map<string, () => void>([
+    [buttons[0]?.textContent ?? "", renderStatus],
+    [buttons[1]?.textContent ?? "", renderModel],
+    [buttons[2]?.textContent ?? "", renderMap],
+  ]);
+  const select = (label: string): void => {
+    ctx.handle.selectTab(label);
+    renderers.get(label)?.();
+  };
+  for (const btn of buttons) {
+    btn.addEventListener("click", () => select(btn.textContent ?? ""));
+  }
+  select(buttons[0]?.textContent ?? "");
+};
+
+// --- P2 (and the P3/P4 instances): the line pop-up -----------------------------------------
+
+const zoneOpener: PopupOpener = (args, ctx) => {
+  const zoneId = argString(args, "zoneId");
+  const body = ctx.handle.body();
+  body.replaceChildren();
+
+  if (zoneId === null) {
+    body.appendChild(el("p", "panel-note", t("popup.noSelection")));
+    return;
+  }
+
+  const st = replay.get();
+  const tMs = replay.tMs() ?? 0;
+  const layout = st.layout;
+
+  // The title is the zone's own id, uppercased — data, never a label
+  // invented here (P3/P4 keep their registry titles when opened bare).
+  ctx.handle.el.querySelector(".popup-title")!.textContent = zoneId.toUpperCase();
+
+  if (layout !== null) {
+    body.appendChild(el("div", "popup-section-title", t("popup.p2.plan")));
+    body.appendChild(planSvg(layout, zoneId));
+  }
+
+  // KPI grid: WIP here + the steps this zone hosts + their throughput.
+  const hostedSteps =
+    layout !== null
+      ? Object.entries(layout.stepZone)
+          .filter(([, z]) => z === zoneId)
+          .map(([step]) => step)
+      : [];
+  const w = st.sim !== null ? wipAt(st.sim.paths, tMs, st.sim.ctx) : {};
+  const tp = throughputAt(st.events, tMs);
+  const tpHere = hostedSteps.reduce((sum, s) => sum + (tp[s] ?? 0), 0);
+  const cold = telemetryAt(st.events, tMs, "cold_store", "temp_c");
+
+  body.appendChild(el("div", "popup-section-title", t("popup.p2.kpis")));
+  body.appendChild(
+    kvGrid([
+      [t("popup.p2.wipHere"), String(w[zoneId] ?? 0)],
+      [t("popup.p2.stepsHosted"), hostedSteps.length > 0 ? hostedSteps.join(", ") : "—"],
+      [t("popup.p2.throughput"), String(tpHere)],
+      [
+        t("popup.p2.coldTemp"),
+        zoneId === "cold_store" && cold[0]?.latest !== undefined && cold[0]?.latest !== null
+          ? `${cold[0].latest.toFixed(1)} °C`
+          : "—",
+      ],
+    ]),
+  );
+
+  // The §5 chart — but only where a series exists. cold_store carries
+  // the temp_c telemetry: solid actual, the band as horizontal dashed
+  // limit lines, the now-marker, the shift axis. Every other zone gets
+  // the honest empty state (no series in the twin -> no line drawn).
+  body.appendChild(el("div", "popup-section-title", t("popup.p2.timeseries")));
+  if (zoneId === "cold_store" && st.sim !== null && (cold[0]?.points.length ?? 0) > 0) {
+    const shiftStartMs = shiftStart(st.sim.t0Ms);
+    const series: Series[] = [
+      {
+        name: t("floor.coldSeries"),
+        style: "solid",
+        color: "#8fb0d9",
+        points: cold[0].points.map((p) => ({
+          x: shiftHour(p.at, shiftStartMs),
+          y: p.value,
+        })),
+      },
+    ];
+    body.appendChild(
+      buildChart(
+        {
+          series,
+          limits: { values: [COLD_BAND_MIN, COLD_BAND_MAX], label: t("popup.p2.bandLabel") },
+          nowX: shiftHour(tMs, shiftStartMs),
+        },
+        { width: 480, height: 170, title: t("floor.coldSeries") },
+      ),
+    );
+  } else {
+    body.appendChild(el("p", "panel-note", t("popup.p2.noTelemetry")));
+  }
+
+  // Alarms: the ▲ language, live from /v1/alarms. The route is a side
+  // query — its failure renders a warning line, never a dead pop-up.
+  const alarmHost = el("div", "violation-host");
+  body.appendChild(el("div", "popup-section-title", t("popup.p2.violations")));
+  body.appendChild(alarmHost);
+  getJson<AlarmsResponse>("/v1/alarms")
+    .then((res) => {
+      if (disposedPopup(ctx.handle)) return;
+      alarmHost.replaceChildren();
+      if (res.violations.length === 0) {
+        alarmHost.appendChild(el("p", "panel-note", t("popup.p2.noViolations")));
+        return;
+      }
+      for (const v of res.violations) {
+        const facts = Object.entries(v)
+          .map(([k, val]) => `${k}: ${String(val)}`)
+          .join(" · ");
+        alarmHost.appendChild(el("p", "violation-chip", `▲ ${facts}`));
+      }
+    })
+    .catch((err) => {
+      console.warn("alarms route failed:", err);
+      if (disposedPopup(ctx.handle)) return;
+      alarmHost.replaceChildren(el("p", "panel-warning", t("popup.p2.alarmsFailed")));
+    });
+};
+
+/** The pop-up primitive replaces (or closes) handles; a late async
+ * callback must not paint into a detached body. One check, two callers. */
+function disposedPopup(handle: { el: HTMLElement }): boolean {
+  return !document.contains(handle.el);
+}
