@@ -17,6 +17,7 @@ import { register } from "./registry/registry.ts";
 import { onRoleChange } from "./registry/roles.ts";
 import { floorPackage } from "./packages/floor/index.ts";
 import { ordersPackage } from "./packages/orders/index.ts";
+import { alarmsPackage } from "./packages/alarms/index.ts";
 import { t } from "./i18n/index.ts";
 
 // The role is chrome, not data (O3): switching re-renders the shell from
@@ -109,9 +110,12 @@ function boot(): void {
     throw new Error("index.html is missing #app");
   }
   // Registration order matters: the floor package is the replay store's
-  // writer (boot + poll), orders reads through it. Floor first, always.
+  // writer (boot + poll), orders and alarms read through it. Floor first,
+  // always. The alarms package's call ALSO starts its live-scan poll —
+  // the registry has no boot hook, the registration IS the boot.
   register(floorPackage());
   register(ordersPackage());
+  register(alarmsPackage());
   // One subscription for the shell's whole life: role change -> re-render
   // from the last good data (O3). The unsubscribe is never needed — the
   // subscription dies with the page.

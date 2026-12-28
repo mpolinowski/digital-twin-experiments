@@ -134,6 +134,11 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // them), not domain logic: no DOM, no fetching, no plant knowledge.
   // Packages gate their OWN controls with can() from inside their own
   // modules; the shell itself never consults a capability directly.
+  //
+  // O4 review: ./bell.ts joins the set — it is the MISSION tree's own
+  // shell module (the header's alert bell), not a domain: merge/class/
+  // title are pure over BellState, mount is chrome. The shell merges
+  // packages' bell() voices and renders; it never learns WHAT alarms.
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -149,6 +154,7 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "./perception.ts",
     "../perception.ts",
     "./popup.ts",
+    "./bell.ts",
     "./shell.ts",
     "./styles.css",
     "../styles.css",

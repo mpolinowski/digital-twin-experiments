@@ -10,7 +10,6 @@
     "roleEngineer": "Engineer",
     "roleSwitcherHint": "Signed-in role scope — the edge still makes the real decisions",
     "alerts": "Alerts",
-    "alertsPlaceholder": "No alerts yet — wired in O3",
     "nav": "Navigation",
     "levels": "Levels",
     "asOf": "As of",
@@ -46,7 +45,10 @@
   },
   "nav": {
     "overview": "Overview",
-    "floor": "Floor"
+    "floor": "Floor",
+    "logs": "Logs",
+    "logsHint": "The audit lane — every decision, who made it and when",
+    "logsInert": "Logs surface not registered yet"
   },
   "doorway": {
     "orders": "Orders",
@@ -133,6 +135,39 @@
     },
     "p4": {
       "title": "Zone detail (P4)"
+    },
+    "p5": {
+      "title": "Maintenance (P5)",
+      "groupNow": "Now",
+      "groupSoon": "Soon",
+      "groupPlanned": "Planned",
+      "thTask": "Task",
+      "thRoom": "Room",
+      "thWhen": "When",
+      "thFinding": "Finding",
+      "advisoryTitle": "Advisory — watchdog findings",
+      "advisoryNote": "Advisory rows are the digital shadow's recommendations — we recommend, we don't procure.",
+      "findingsPending": "Findings not loaded yet.",
+      "noFindings": "No findings in the sidecar."
+    },
+    "p7": {
+      "title": "Event log (P7)",
+      "loading": "Loading the canonical log…",
+      "noEvents": "No events in the log yet."
+    },
+    "p9": {
+      "tabActive": "Active",
+      "tabNew": "New",
+      "tabAll": "All",
+      "chipAll": "All",
+      "chipErrors": "Errors",
+      "chipWarnings": "Warnings",
+      "chipMessages": "Messages",
+      "allProcesses": "All processes",
+      "searchPlaceholder": "Search…"
+    },
+    "logs": {
+      "title": "Logs — audit lane"
     }
   },
   "orders": {
@@ -165,6 +200,87 @@
       "thIn": "In",
       "thOut": "Out",
       "thDetails": "Details"
+    }
+  },
+  "bell": {
+    "countLabel": "unacked alerts",
+    "errorTitle": "Alert scan unreachable — count unknown"
+  },
+  "alarms": {
+    "action": {
+      "ack": "Ack",
+      "resolve": "Resolve"
+    },
+    "needRole": "Needs the Control rung — switch to Operator or Engineer",
+    "scanFailed": "Alarm scan unreachable",
+    "laneFailed": "Audit lane unreachable",
+    "laneLine": "lane line",
+    "status": {
+      "new": "New",
+      "acked": "Acked",
+      "resolved": "Resolved"
+    },
+    "empty": {
+      "allClear": "All clear — nothing is firing.",
+      "noNew": "Nothing new — every firing row has a decision.",
+      "noActive": "No active rows — everything firing is resolved.",
+      "noMatches": "No rows match the filters."
+    },
+    "th": {
+      "time": "Time",
+      "process": "Process",
+      "message": "Message",
+      "status": "Status",
+      "action": "Action",
+      "actor": "Actor",
+      "event": "Event",
+      "target": "Target",
+      "origin": "Origin"
+    },
+    "origin": {
+      "human": "human",
+      "auto": "auto"
+    },
+    "targetKind": {
+      "violation": "violation",
+      "finding": "finding"
+    },
+    "kind": {
+      "gate_failed": "Gate failed",
+      "count_mismatch": "Count mismatch",
+      "wip_age_exceeded": "WIP age exceeded",
+      "machine_down": "Machine down",
+      "fold_rejection": "Fold rejection"
+    },
+    "logs": {
+      "allActions": "All actions",
+      "searchPlaceholder": "Search the lane…",
+      "truncatedWarn": "The lane is truncated — only the oldest rows are served; newer decisions may be missing.",
+      "empty": "The audit lane is empty — no decisions yet.",
+      "emptyWithNote": "The audit lane has no rows.",
+      "noMatches": "No lane rows match the filters."
+    },
+    "p7": {
+      "type": {
+        "emergency_stock_set": "Emergency stock set",
+        "order_placed": "Order placed",
+        "invoice_issued": "Invoice issued",
+        "po_placed": "PO placed",
+        "delivery_arrived": "Delivery arrived",
+        "delivery_verified": "Delivery verified",
+        "ocr_completed": "OCR completed",
+        "three_way_match": "Three-way match",
+        "entity_created": "Entity created",
+        "telemetry_read": "Telemetry read",
+        "count_checked": "Count checked",
+        "inspection_recorded": "Inspection recorded",
+        "entity_step_passed": "Step passed",
+        "entity_packed": "Entity packed",
+        "order_shipped": "Order shipped",
+        "payment_settled": "Payment settled",
+        "cycle_closed": "Cycle closed",
+        "finding_reported": "Finding reported"
+      }
     }
   }
 }

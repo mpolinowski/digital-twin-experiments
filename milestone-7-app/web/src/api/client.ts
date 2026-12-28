@@ -14,15 +14,55 @@ export async function getJson<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** The ONE write path's transport (O4). The gateway's decision endpoint is
+ * the app's only POST; every other write is refused at the edge before it
+ * gets here. On failure the edge's envelope carries a human-readable
+ * ``detail`` — that is what renders, never swallowed, never rewritten. */
+export async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    let detail: string | null = text === "" ? null : text;
+    try {
+      const doc = JSON.parse(text) as { detail?: unknown };
+      if (typeof doc.detail === "string" && doc.detail !== "") {
+        detail = doc.detail;
+      }
+    } catch {
+      // A non-JSON body (proxy error, torn response) — the raw text is
+      // the honest detail.
+    }
+    throw new ApiError(res.status, path, "POST", detail);
+  }
+  return (text === "" ? undefined : JSON.parse(text)) as T;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly path: string;
+  readonly method: string;
+  /** The edge's own human-readable reason, when it gave one. */
+  readonly detail: string | null;
 
-  constructor(status: number, path: string) {
-    super(`GET ${path} failed: HTTP ${status}`);
+  constructor(
+    status: number,
+    path: string,
+    method = "GET",
+    detail: string | null = null,
+  ) {
+    super(
+      `${method} ${path} failed: HTTP ${status}` +
+        (detail !== null ? ` — ${detail}` : ""),
+    );
     this.name = "ApiError";
     this.status = status;
     this.path = path;
+    this.method = method;
+    this.detail = detail;
   }
 }
 
@@ -168,14 +208,54 @@ export interface LineageResponse {
   trees: LineageNode[];
 }
 
-/** The alarms route: currently-empty violations list on a clean shift.
- * The shape is loose ON PURPOSE — the twin declares violations, and the
- * surface renders the fields that arrive rather than inventing a schema
- * the backend never promised. */
+/** One violation, as the twin's scan declares it (m4 alarms.scan + the
+ * route's stable-id stamp — O4). Every field here is the backend's: the
+ * surface renders them, it never invents a schema the backend didn't
+ * promise. ``id`` is the handle the audit lane records decisions against. */
+export interface Violation {
+  /** Deterministic occurrence id, e.g. "gate_failed:PIN-001#1". */
+  id: string;
+  kind: string;
+  subject: string;
+  check: string;
+  /** The twin's own severity vocabulary: high / medium / low. */
+  severity: string;
+  fields: Record<string, unknown>;
+  evidence: Record<string, unknown>;
+}
+
+/** The alarms route: the scan's violations (empty on a clean shift — an
+ * honest zero, never a hidden gap) with the evidence stamp. */
 export interface AlarmsResponse {
-  as_of: string;
+  as_of: string | null;
   evidence: { as_of: string; events: number; log: string };
-  violations: Array<Record<string, unknown>>;
+  violations: Violation[];
+}
+
+/** One audit-lane decision row (O4). Written ONLY by the gateway's narrow
+ * write path — the twin never writes this lane, so ``origin`` is "ui"
+ * (human) for every row today; the column exists because DESIGN §8's
+ * auto-vs-human distinction is a first-class citizen of the lane. */
+export interface AuditEntry {
+  /** 1-based line in the sidecar — the lane's own address. */
+  line: number;
+  at: string;
+  /** The token subject that decided (e.g. "ops"). */
+  actor: string;
+  action: string;
+  target: { kind: string; id: string };
+  origin: string;
+}
+
+/** The audit lane: decisions newest-last (the route sorts ASCENDING by
+ * (at, target.id) and stamps ``line`` — surfaces invert for newest-first).
+ * ``note`` is the route's honest reason when the lane file is absent. */
+export interface AuditResponse {
+  entries: AuditEntry[];
+  truncated: boolean;
+  limit: number;
+  note?: string;
+  evidence?: { as_of: string; events: number; log: string };
 }
 
 export interface HierarchyResponse {

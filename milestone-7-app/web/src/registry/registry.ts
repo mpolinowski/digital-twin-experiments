@@ -64,6 +64,27 @@ export interface PanelMount {
   mount(host: HTMLElement, ctx: PanelCtx): PanelHandle;
 }
 
+/** What a package says about the header's alert bell (O4). The severity
+ * vocabulary ("high"/"medium"/"low") is the twin's own — m4 alarms' levels
+ * — carried here as data, never interpreted by the shell. ``error`` is the
+ * fail-closed signal: the bell must NOT render a confident 0 when the scan
+ * is unreachable ("unknown is not healthy", the perception rule). */
+export interface BellState {
+  count: number;
+  worst: "high" | "medium" | "low" | null;
+  error: boolean;
+}
+
+/** The severity vocabulary's own order — declared once, next to the type
+ * that carries it, so the bell's merge (shell) and the alarms' worst-of
+ * computation (package) cannot drift apart. Unknown severity words rank
+ * below every known one: a novel word is data, never a false alarm. */
+export const SEVERITY_RANK: Record<"high" | "medium" | "low", number> = {
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
 export interface Package {
   id: string;
   popups?: PopupSpec[];
@@ -72,6 +93,11 @@ export interface Package {
   /** Doorway badges keyed by doorway id ("orders": "1"). Called on every
    * shell render; a package with no data yet returns nothing. */
   badges?(): Record<string, string>;
+  /** The bell's voice (O4): null = nothing to say, the bell stays quiet
+   * for this package. Called on every badge recompute; the shell merges
+   * every package's state (counts sum, worst severity wins, any error
+   * fails the bell closed). */
+  bell?(): BellState | null;
   /** Optional live-invalidation: the shell calls watch(recompute) once
    * per render and keeps the returned unsubscribe for its own teardown.
    * A package whose data changes outside a shell render (the replay

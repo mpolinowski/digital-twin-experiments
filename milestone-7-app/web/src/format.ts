@@ -40,6 +40,14 @@ export function fmtHhmm(ms: number | null): string {
   return new Date(ms).toISOString().slice(11, 16);
 }
 
+/** ms -> "HH:MM:SS" of the plant clock. P7's Time column states seconds —
+ * the canonical log's rows are events, and an event deserves its second.
+ * Same UTC frame rule as fmtHhmm (never the browser's timezone). */
+export function fmtHhmmss(ms: number | null): string {
+  if (ms === null) return "—";
+  return new Date(ms).toISOString().slice(11, 19);
+}
+
 /** "2026-12-28T09:14:00" -> "09:14" in the string's own local frame.
  * Deliberately NOT toLocaleTimeString: the log's timestamps are the
  * plant's wall clock, and re-basing them to the browser's timezone would

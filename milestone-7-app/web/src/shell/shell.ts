@@ -17,9 +17,15 @@
 // refreshes the KPI strip and health panel without restarting the floor.
 //
 // Placeholders that are inert ON PURPOSE (wired in later gates):
-//   - alert bell        → O4 (alarms/findings)
-//   - lane badge        → O4/O6 (lane naming, SIM badge)
+//   - lane badge        → O6 (lane naming, SIM badge)
 // They render, they are labeled, they do nothing. Present, not fake.
+//
+// The alert bell is LIVE (O4): it renders the registry's bell() hook —
+// packages say what they know (a count, a severity word, an error flag);
+// the shell merges and renders, never learns WHAT is alarming. The bell
+// opens the notifications pop-up (P9), owned by the alarms package.
+// The sidebar's Logs item opens the audit-lane surface ("logs" popup),
+// same inert-until-registered discipline as the doorways.
 //
 // The role switcher is LIVE (O3): it re-renders the shell from the
 // current role — no page reload, no refetch. The role is UI state; the
@@ -47,6 +53,7 @@ import {
   type Role,
 } from "../registry/roles.ts";
 import { openPopup as openPopupPrimitive, type PopupHandle } from "./popup.ts";
+import { mergeBell, mountBell, type BellHandle } from "./bell.ts";
 import type {
   HealthResponse,
   HierarchyResponse,
@@ -83,6 +90,7 @@ let badgeUnsubscribers: (() => void)[] = [];
 let badgeSpans = new Map<string, HTMLElement>(); // doorway id -> badge span
 let activePopup: PopupHandle | null = null;
 let popupHost: HTMLElement | null = null;
+let bellHandle: BellHandle | null = null;
 
 /** Tear the previous render down: panels, watchers, pop-ups. Safe to call
  * when nothing is mounted (boot failure path). */
@@ -95,6 +103,7 @@ export function destroyShell(): void {
   activePopup?.close();
   activePopup = null;
   popupHost = null;
+  bellHandle = null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -148,7 +157,10 @@ function openRegisteredPopup(popupId: string, args: Record<string, unknown> = {}
 }
 
 /** Doorway badges: each package's badges() keyed by doorway id. Data only
- * (counts as strings); a package with nothing to say says nothing. */
+ * (counts as strings); a package with nothing to say says nothing.
+ * The bell rides the same recompute: every render and every live
+ * invalidation re-merges the packages' bell() voices into one state —
+ * the bell and the badges are the same pulse, never two. */
 function recomputeBadges(): void {
   for (const [doorwayId, span] of badgeSpans) {
     let text = "";
@@ -162,6 +174,9 @@ function recomputeBadges(): void {
     }
     span.textContent = text;
     span.hidden = text === "";
+  }
+  if (bellHandle !== null) {
+    bellHandle.update(mergeBell(packages().map((p) => p.bell?.() ?? null)));
   }
 }
 
@@ -304,6 +319,22 @@ function sidebar(nav: NavModel, hierarchy: HierarchyResponse): HTMLElement {
     item.title = `${node.id} · ${node.level}`;
     list.appendChild(item);
   }
+
+  // Logs (O4): opens the audit-lane pop-up. Same inert-until-registered
+  // discipline as the doorways — the shell knows the item; the alarms
+  // package owns the surface. Unregistered = present, labeled, inert.
+  const logsFound = findPopup("logs");
+  const logsLive = logsFound !== null && logsFound.opener !== null;
+  const logsItem = logsLive ? el("li", "nav-item nav-logs") : el("li", "nav-item nav-logs inert");
+  logsItem.appendChild(document.createTextNode(t("nav.logs")));
+  if (logsLive) {
+    logsItem.title = t("nav.logsHint");
+    logsItem.addEventListener("click", () => openRegisteredPopup("logs"));
+  } else {
+    logsItem.title = t("nav.logsInert");
+  }
+  list.appendChild(logsItem);
+
   aside.appendChild(list);
 
   // Version badges — data, named not guessed (m6 R5 discipline). The
@@ -342,12 +373,14 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
   // O4/O6 name the lane formally and grow the SIM badge.
   right.appendChild(el("span", "lane-badge", t("shell.lane")));
 
-  // Alert bell — placeholder. Inert until O4 wires alarms/findings.
-  const bell = el("button", "bell", "🔔");
-  bell.type = "button";
-  bell.title = t("shell.alertsPlaceholder");
-  bell.setAttribute("aria-label", t("shell.alerts"));
-  right.appendChild(bell);
+  // Alert bell — LIVE (O4). Chrome, not domain: the shell merges every
+  // package's bell() voice in recomputeBadges() and renders what comes
+  // back — it never learns WHAT is alarming. The click opens the
+  // notifications pop-up (P9), owned by the alarms package. Until the
+  // first recompute lands the bell is quiet: no voice yet, not a
+  // confident 0 (the fail-closed rule starts at boot, not at O4).
+  bellHandle = mountBell(() => openRegisteredPopup("P9"));
+  right.appendChild(bellHandle.el);
 
   // Role switcher (O3) — live. Clicking re-renders the shell under the
   // new role (main.ts subscribes to onRoleChange); no reload, no refetch.

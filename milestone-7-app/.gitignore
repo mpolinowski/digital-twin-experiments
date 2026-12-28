@@ -9,3 +9,8 @@ web/dist/
 # DESIGN.md stay local as the inputs they were.
 DRAFT.md
 DESIGN.md
+
+# Runtime artifacts — the audit lane is written by the gateway at run
+# time, never committed (O4). The canonical log's sanctity is proven by
+# sha256, not by git.
+run/audit.jsonl
