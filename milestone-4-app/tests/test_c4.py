@@ -177,6 +177,28 @@ def test_policy_denials_are_403_with_the_policy_cited(app):
     assert "default deny" in payload["detail"]
 
 
+def test_denied_responses_carry_no_domain_fields(app):
+    # O3 edge enforcement — "absent, not hidden" (DESIGN principle #4):
+    # a denied subject gets the refusal envelope and NOTHING else. No
+    # kpis, no events, no violations can ride along on a 403, whatever
+    # the route would have answered for a granted subject. The UI renders
+    # only what arrived; the edge guarantees the "what" for denials.
+    denied = [
+        ("/v1/kpis", "contractor"),        # narrow allow: no derived state
+        ("/v1/layout", "contractor"),      # narrow allow: no floor geometry
+        ("/v1/entities", "contractor"),    # narrow allow: no entities
+        ("/v1/findings", "analytics"),     # deny wins: verdicts withheld
+        ("/v1/kpis", "auditor"),           # deny wins: OEE is management's
+    ]
+    for path, subject in denied:
+        status, payload = app.dispatch("GET", path, subject)
+        assert status == 403, (path, subject)
+        assert set(payload) == {"error", "detail", "subject", "action"}, \
+            (path, subject, sorted(payload))
+        assert payload["subject"] == subject
+        assert payload["action"]  # the policy row that caused the refusal
+
+
 def test_dynamic_entity_route_enforces_the_same_policy(app):
     status, _ = app.dispatch("GET", "/v1/entities/CAN-001", "contractor")
     assert status == 403          # the dynamic route is not a policy bypass
