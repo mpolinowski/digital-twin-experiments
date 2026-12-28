@@ -515,6 +515,20 @@ def read_alarms(records: list, tree: dict, args: dict) -> dict:
     record; the surface only reads what they decided."""
     prefix = _prefix(records, args.get("as_of"))
     violations = alarms.scan(prefix, tree, t=args.get("as_of"))
+    # O4: every violation carries a STABLE, deterministic id — the handle
+    # the audit lane records decisions against. (kind, subject) alone can
+    # repeat (two failed inspections on one entity are two violations), so
+    # occurrences are numbered: "kind:subject#1", "#2", ... Derived purely
+    # from the fold's own output: same log, same ids, every time, and
+    # appending events cannot renumber existing violations (the scan walks
+    # the log in order; the only re-sort — machines — is sorted() by name,
+    # which keeps existing entries' relative order). scan() is untouched:
+    # the CLI and the findings sidecar never see this field.
+    seen: dict[str, int] = {}
+    for v in violations:
+        base = f"{v['kind']}:{v.get('subject', '?')}"
+        seen[base] = seen.get(base, 0) + 1
+        v["id"] = f"{base}#{seen[base]}"
     return {"violations": violations,
             "as_of": args.get("as_of") or (
                 records[-1][1]["at"] if records else None)}
@@ -533,6 +547,29 @@ def read_findings(findings_path: Path, args: dict) -> dict:
     limit = _limit(args)
     rows, truncated = _cap(rows, limit)
     return {"findings": rows, "truncated": truncated, "limit": limit}
+
+
+def read_audit(audit_path: Path, args: dict) -> dict:
+    """The audit lane (O4): human ack/resolve decisions, sidecar discipline.
+
+    Append-only, written by the GATEWAY's one narrow write path — never by
+    the twin, never by anything here. The canonical log is untouched by
+    any of it: decisions land in their own stream, so the sacred log's
+    sha256 is identical before and after every ack in the history of the
+    stack. Missing file = empty lane with a note, same as findings.
+    """
+    if not audit_path.exists():
+        return {"entries": [], "truncated": False,
+                "note": "no audit lane yet — nothing has been acked or "
+                        "resolved; the canonical log is untouched either way"}
+    rows = []
+    for line, rec in iter_jsonl(audit_path):
+        rows.append({"line": line, **rec})
+    rows.sort(key=lambda r: (r.get("at") or "",
+                             str((r.get("target") or {}).get("id", ""))))
+    limit = _limit(args)
+    rows, truncated = _cap(rows, limit)
+    return {"entries": rows, "truncated": truncated, "limit": limit}
 
 
 def read_telemetry(records: list, args: dict) -> dict:
@@ -581,6 +618,14 @@ ROUTES: dict[str, tuple[str, str]] = {
     "/v1/kpis":      ("read:kpis", "kpis"),
     "/v1/alarms":    ("read:alarms", "alarms"),
     "/v1/findings":  ("read:findings", "findings"),
+    # O4 scope change (Mike-approved): the audit lane — human ack/resolve
+    # decisions, appended by the GATEWAY's one narrow write path and read
+    # here. The twin stays a pure reader: a decision never touches the
+    # canonical log, it lands in its own sidecar (audit.jsonl). Its own
+    # action — read:audit — covered by the ops/auditor "read" prefix;
+    # analytics denies it (same spirit as findings: folds, not verdicts),
+    # contractor's narrow grant does not reach it.
+    "/v1/audit": ("read:audit", "audit"),
     "/v1/telemetry": ("read:telemetry", "telemetry"),
     # O1 scope change (Mike-approved): the perception health doc was a CLI
     # artifact (m4-health); the operator surface needs it over /v1/. Its own
@@ -612,7 +657,8 @@ class TwinAPI:
     def __init__(self, events_path: str | Path, policies: dict,
                  findings_path: str | Path | None = None,
                  ingest_path: str | Path | None = None,
-                 energy_path: str | Path | None = None):
+                 energy_path: str | Path | None = None,
+                 audit_path: str | Path | None = None):
         self.events_path = str(events_path)
         self._log_stamp = self._stat_log()
         self.records = self._read_log()
@@ -628,6 +674,12 @@ class TwinAPI:
         # the KPI fold's energy section degrades to unavailable — a
         # missing stream is not a zero-energy plant.
         self.energy_path = str(energy_path) if energy_path else None
+        # The audit lane (O4): human ack/resolve decisions, appended by the
+        # gateway's one narrow write path. The twin READS it exactly like
+        # findings — append-only, never rewritten here. Appended at the end
+        # of the signature: every existing positional caller stays valid.
+        self.audit_path = Path(audit_path) if audit_path else \
+            Path("run") / "audit.jsonl"
 
     # -- the log is alive: contract validation + staleness ----------------
     def _stat_log(self) -> tuple[int, int] | None:
@@ -783,6 +835,12 @@ class TwinAPI:
                 payload = with_evidence(self.records, self.events_path,
                                         read_findings(self.findings_path,
                                                       args))
+            elif route[1] == "audit":
+                # Sidecar like findings — the evidence stamp cites the
+                # canonical log the snapshot came from, same as every
+                # other folded read.
+                payload = with_evidence(self.records, self.events_path,
+                                        read_audit(self.audit_path, args))
             elif route[1] == "perception_health":
                 # Not with_evidence-wrapped: the doc's evidence is its own
                 # (ingest log, per-source seqs, corrupt lines) — stamping
@@ -908,6 +966,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="energy sidecar (m4-energy's output) for the "
                         "KPI energy section; without it that section "
                         "degrades to unavailable — no stream, no number")
+    p.add_argument("--audit-log", default=None,
+                   help="audit lane sidecar to read (default: "
+                        "run/audit.jsonl) — the gateway's ack/resolve "
+                        "decisions land there; the twin only reads")
     args = parser.parse_args(argv)
 
     try:
@@ -915,7 +977,8 @@ def main(argv: list[str] | None = None) -> int:
         policies = load_policies(args.policies)
         app = TwinAPI(args.events, policies, findings_path=args.findings,
                       ingest_path=args.ingest_log,
-                      energy_path=args.energy_log)
+                      energy_path=args.energy_log,
+                      audit_path=args.audit_log)
     except (PolicyError, ApiError, kpi.KpiError, StateError,
             hierarchy.HierarchyError) as exc:
         print(f"refused to serve: {exc}", file=sys.stderr)
@@ -944,6 +1007,6 @@ __all__ = [
     "DEFAULT_LIMIT", "MAX_LIMIT", "main",
     "read_health", "read_hierarchy", "read_entities", "read_entity",
     "read_lineage", "read_state", "read_events", "read_kpis", "read_alarms",
-    "read_findings", "read_telemetry", "read_perception_health",
+    "read_findings", "read_audit", "read_telemetry", "read_perception_health",
     "read_layout",
 ]

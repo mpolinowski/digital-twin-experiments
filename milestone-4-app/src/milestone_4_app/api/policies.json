@@ -4,14 +4,14 @@
   "default": "deny",
   "subjects": {
     "ops": {
-      "allow": ["read"],
+      "allow": ["read", "write:alarms"],
       "deny": [],
-      "note": "full read surface — the shift's own console"
+      "note": "full read surface + the ONE narrow write (alarm ack/resolve) — the shift's own console"
     },
     "analytics": {
       "allow": ["read"],
-      "deny": ["read:findings"],
-      "note": "deny wins: findings carry human decisions, analytics gets the folds but not the verdicts"
+      "deny": ["read:findings", "read:audit"],
+      "note": "deny wins: findings AND the audit lane carry human decisions, analytics gets the folds but not the verdicts"
     },
     "contractor": {
       "allow": ["read:events", "read:health", "read:telemetry"],
@@ -24,5 +24,5 @@
       "note": "deny wins: OEE is management's number, the audit reads the record instead"
     }
   },
-  "write_note": "No subject holds any write permission — and none can: the HTTP surface rejects non-GET with 405 and the MCP surface has no write tool at all. Read-only is structural (no write path exists), not just policy (nobody is granted one)."
+  "write_note": "The twin's HTTP surface stays read-only by construction (non-GET is 405; the MCP surface has no write tool). The ONE write in the stack terminates at the m6 gateway — POST /v1/alarms/decisions (ack/resolve), action write:alarms, held by ops alone, denied by default-deny for everyone else. A decision appends one JSON line to the audit sidecar (run/audit.jsonl, read back via /v1/audit); the canonical log is NEVER written — its sha256 is identical before and after every decision ever recorded. O4 scope change, Mike-approved."
 }

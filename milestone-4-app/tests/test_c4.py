@@ -42,6 +42,11 @@ ACTIONS = [
     # the ops/analytics/auditor "read" prefix; the contractor's narrow grant
     # does not reach it (floor geometry is derived plant knowledge).
     "read:layout",
+    # O4 scope change (Mike-approved): the audit lane — human ack/resolve
+    # decisions the gateway's ONE narrow write appends, the twin reads back.
+    # Same spirit as findings: analytics gets the folds, not the verdicts;
+    # the contractor's narrow grant does not reach it.
+    "read:audit",
 ]
 
 
@@ -71,7 +76,8 @@ def test_policy_matrix_every_subject_every_action():
     # analytics: deny wins over its broad allow.
     for action in ACTIONS:
         allowed, _ = edge.authorize(POLICIES, "analytics", action)
-        assert allowed == (action != "read:findings"), action
+        assert allowed == (action not in ("read:findings", "read:audit")), \
+            action
 
     # auditor: deny wins over its broad allow.
     for action in ACTIONS:
@@ -86,13 +92,24 @@ def test_unknown_subject_is_default_deny():
         assert "default deny" in why
 
 
-def test_no_write_grant_exists_anywhere():
-    # Read-only is not just ungranted — it is ungrantedABLE: no subject
-    # holds any pattern that could match a write action, and the file
-    # says so in its own note.
-    for name, subj in POLICIES["subjects"].items():
-        for grant in subj.get("allow", []) + subj.get("deny", []):
-            assert not grant.startswith("write"), f"{name} grants {grant}"
+def test_twin_surface_has_no_write_and_the_edge_holds_exactly_one():
+    # O4 scope change (Mike-approved) replaced the old "no write grant
+    # exists anywhere" pin. The honest invariant now, in two parts:
+    #
+    # 1. The TWIN's surface is still read-only STRUCTURALLY — every route
+    #    it serves is a read action; there is no write route to grant to
+    #    anybody, and the HTTP handler still refuses non-GET with 405.
+    # 2. The stack's ONE write terminates at the edge: exactly one write
+    #    action exists in the whole policy file (write:alarms — the alarm
+    #    ack/resolve), and exactly ONE subject holds it (ops). Nobody can
+    #    widen it by prefix: no other grant pattern matches a write.
+    for path, (action, _) in edge.ROUTES.items():
+        assert action.startswith("read:"), f"{path} is not a read route"
+    write_grants = {name: [g for g in subj.get("allow", [])
+                           if g.startswith("write")]
+                    for name, subj in POLICIES["subjects"].items()}
+    write_grants = {n: gs for n, gs in write_grants.items() if gs}
+    assert write_grants == {"ops": ["write:alarms"]}
     assert "write_note" in POLICIES
 
 
@@ -188,6 +205,7 @@ def test_denied_responses_carry_no_domain_fields(app):
         ("/v1/layout", "contractor"),      # narrow allow: no floor geometry
         ("/v1/entities", "contractor"),    # narrow allow: no entities
         ("/v1/findings", "analytics"),     # deny wins: verdicts withheld
+        ("/v1/audit", "analytics"),        # deny wins: verdicts withheld (O4)
         ("/v1/kpis", "auditor"),           # deny wins: OEE is management's
     ]
     for path, subject in denied:
@@ -205,6 +223,97 @@ def test_dynamic_entity_route_enforces_the_same_policy(app):
     status, payload = app.dispatch("GET", "/v1/entities/CAN-001", "ops")
     assert status == 200
     assert payload["entity"]["entity_id"] == "CAN-001"
+
+
+# ---------------------------------------------------------------------------
+# O4 — the audit lane (read side) + stable violation ids
+# ---------------------------------------------------------------------------
+def test_audit_route_reads_the_sidecar(tmp_path):
+    # GIVEN an audit lane with two decisions, written out of order:
+    lane = tmp_path / "audit.jsonl"
+    rows = [
+        {"at": "2026-05-01T09:30:00+00:00", "actor": "ops",
+         "action": "resolve", "origin": "ui",
+         "target": {"kind": "violation", "id": "gate_failed:CAN-003#1"}},
+        {"at": "2026-05-01T09:00:00+00:00", "actor": "ops",
+         "action": "ack", "origin": "ui",
+         "target": {"kind": "finding", "id": "F-0001"}},
+    ]
+    lane.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    app = edge.TwinAPI(M1_LOG, POLICIES, audit_path=lane)
+
+    # WHEN ops reads the lane:
+    status, payload = app.dispatch("GET", "/v1/audit", "ops")
+    # THEN the decisions come back sorted by clock, line-numbered, and
+    # stamped with the canonical log's evidence like every other read:
+    assert status == 200
+    assert [e["action"] for e in payload["entries"]] == ["ack", "resolve"]
+    assert payload["entries"][0]["line"] == 2   # later decision, earlier line
+    assert payload["truncated"] is False
+    assert payload["evidence"]
+
+
+def test_audit_route_with_no_lane_yet_is_an_honest_empty():
+    # No sidecar on disk = the lane has never been written — an empty
+    # list WITH a note, never a fabricated history and never a 404:
+    # the route exists, the lane just has no entries yet.
+    app = edge.TwinAPI(M1_LOG, POLICIES,
+                       audit_path="run/definitely-not-here.jsonl")
+    status, payload = app.dispatch("GET", "/v1/audit", "ops")
+    assert status == 200
+    assert payload["entries"] == []
+    assert payload["note"]
+
+
+def test_audit_route_denials(app):
+    # contractor's narrow grant does not reach it (default-deny)...
+    status, payload = app.dispatch("GET", "/v1/audit", "contractor")
+    assert status == 403 and "default deny" in payload["detail"]
+    # ...and analytics is denied by name — human verdicts, same spirit as
+    # findings (the deny test above pins the envelope; here the policy row):
+    status, payload = app.dispatch("GET", "/v1/audit", "analytics")
+    assert status == 403 and payload["action"] == "read:audit"
+    # auditor reads it: "read" prefix covers read:audit.
+    status, _ = app.dispatch("GET", "/v1/audit", "auditor")
+    assert status == 200
+
+
+def test_violation_ids_are_deterministic_and_append_stable(app):
+    # O4: the audit lane records decisions against violation ids, so the
+    # ids must be stable — same log, same ids; appending events may only
+    # ADD numbered occurrences, never renumber existing ones. (kind,
+    # subject) alone repeats: two failed inspections on one entity are
+    # two violations. GIVEN one created entity and two failed
+    # inspections of it (the fold validates entity refs against the
+    # log's own entity index — a unit must exist before it can fail):
+    created = (1, {"type": "entity_created", "event_id": "ent-1",
+                   "at": "2026-05-01T07:55:00+00:00", "payload": {
+                       "entity_id": "PIN-001", "kind": "pineapple",
+                       "step": "quality", "order_id": "ORD-TEST"}})
+
+    def rec(line, eid, at):
+        return (line, {"type": "inspection_recorded", "event_id": eid,
+                       "at": at, "payload": {
+                           "gate": "fail", "entity_id": "PIN-001",
+                           "step": "quality", "inspection_id": eid}})
+    records = [created,
+               rec(2, "insp-1", "2026-05-01T08:00:00+00:00"),
+               rec(3, "insp-2", "2026-05-01T08:05:00+00:00")]
+
+    # WHEN the alarms route folds them (twice — determinism):
+    first = edge.read_alarms(records, app.tree, {})
+    again = edge.read_alarms(records, app.tree, {})
+    gate = [v for v in first["violations"] if v["kind"] == "gate_failed"]
+    # THEN both occurrences exist, numbered per (kind, subject):
+    assert [v["id"] for v in gate] == ["gate_failed:PIN-001#1",
+                                       "gate_failed:PIN-001#2"]
+    assert again["violations"] == first["violations"]
+
+    # WHEN a LATER fold sees only the first failure (the log as it was):
+    prefix = edge.read_alarms(records[:2], app.tree, {})
+    # THEN the existing violation keeps its id — occurrences append:
+    assert [v["id"] for v in prefix["violations"]
+            if v["kind"] == "gate_failed"] == ["gate_failed:PIN-001#1"]
 
 
 def test_kpis_route_answers_the_same_oracle_as_c3(app):
