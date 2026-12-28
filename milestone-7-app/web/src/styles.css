@@ -100,18 +100,20 @@ body {
   background: none;
   border: none;
   font-size: 1.05rem;
-  cursor: default; /* inert placeholder until O3 */
+  cursor: default; /* inert placeholder until O4 */
   filter: grayscale(0.6);
   opacity: 0.75;
 }
 
+/* Role switcher (O3) — live. DESIGN §6.9 rung tones: the active pill is
+ * filled with its rung's color, inactive pills keep a tone-colored
+ * label. The tone says which rung the role sits on — chrome vocabulary,
+ * never a health reading. */
 .role-switcher {
   display: flex;
   border: 1px solid var(--panel-border);
   border-radius: 6px;
   overflow: hidden;
-  cursor: default; /* inert placeholder until O3 */
-  opacity: 0.75;
 }
 
 .role-btn {
@@ -120,12 +122,26 @@ body {
   color: var(--text-dim);
   font-size: 0.78rem;
   padding: 0.3rem 0.65rem;
-  cursor: inherit;
+  cursor: pointer;
 }
 
 .role-btn + .role-btn {
   border-left: 1px solid var(--panel-border);
 }
+
+.role-btn.tone-blue { color: var(--accent); }
+.role-btn.tone-yellow { color: var(--warn); }
+.role-btn.tone-red { color: #d97f7f; }
+.role-btn.tone-white { color: var(--text); }
+
+.role-btn.active {
+  font-weight: 600;
+}
+
+.role-btn.active.tone-blue { background: rgba(77, 163, 255, 0.18); }
+.role-btn.active.tone-yellow { background: rgba(224, 163, 74, 0.18); }
+.role-btn.active.tone-red { background: rgba(217, 127, 127, 0.16); }
+.role-btn.active.tone-white { background: rgba(215, 221, 230, 0.16); }
 
 /* --- body: sidebar + content --- */
 

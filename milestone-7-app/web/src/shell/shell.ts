@@ -17,10 +17,13 @@
 // refreshes the KPI strip and health panel without restarting the floor.
 //
 // Placeholders that are inert ON PURPOSE (wired in later gates):
-//   - alert bell        → O3 (alarms/findings)
+//   - alert bell        → O4 (alarms/findings)
 //   - lane badge        → O4/O6 (lane naming, SIM badge)
-//   - role switcher     → O3 (RBAC-scoped rendering)
 // They render, they are labeled, they do nothing. Present, not fake.
+//
+// The role switcher is LIVE (O3): it re-renders the shell from the
+// current role — no page reload, no refetch. The role is UI state; the
+// edge (policies.json) still makes the real decisions.
 
 import { t } from "../i18n/index.ts";
 import { buildNav, type NavModel } from "../nav.ts";
@@ -35,6 +38,14 @@ import {
   type PanelHandle,
   type PopupCtx,
 } from "../registry/registry.ts";
+import {
+  ROLES,
+  ROLE_RUNG,
+  RUNG_TONE,
+  currentRole,
+  setRole,
+  type Role,
+} from "../registry/roles.ts";
 import { openPopup as openPopupPrimitive, type PopupHandle } from "./popup.ts";
 import type {
   HealthResponse,
@@ -54,7 +65,12 @@ export interface ShellCallbacks {
   onRefresh(): void;
 }
 
-const ROLES = ["roleViewer", "roleOperator", "roleEngineer"] as const;
+/** Locale keys for the role labels — chrome strings, never data. */
+const ROLE_LABEL_KEY: Record<Role, string> = {
+  viewer: "roleViewer",
+  operator: "roleOperator",
+  engineer: "roleEngineer",
+};
 
 // --- per-render registry state (the app has exactly one shell) --------------------------
 //
@@ -326,20 +342,31 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
   // O4/O6 name the lane formally and grow the SIM badge.
   right.appendChild(el("span", "lane-badge", t("shell.lane")));
 
-  // Alert bell — placeholder. Inert until O3 wires alarms/findings.
+  // Alert bell — placeholder. Inert until O4 wires alarms/findings.
   const bell = el("button", "bell", "🔔");
   bell.type = "button";
   bell.title = t("shell.alertsPlaceholder");
   bell.setAttribute("aria-label", t("shell.alerts"));
   right.appendChild(bell);
 
-  // Role switcher — placeholder. O3 renders per-policy; today it shows
-  // the three roles and changes nothing.
+  // Role switcher (O3) — live. Clicking re-renders the shell under the
+  // new role (main.ts subscribes to onRoleChange); no reload, no refetch.
+  // Each pill carries its rung's DESIGN §6.9 tone; the active role is
+  // pressed. Gated surfaces (alarm ack/resolve, sim lane) arrive with
+  // O4/O6 and consult can() — until then all three roles see the same
+  // read-only shell, which is the truth today, not a stub.
   const roleBox = el("div", "role-switcher");
   roleBox.title = t("shell.roleSwitcherHint");
   for (const role of ROLES) {
-    const btn = el("button", "role-btn", t(`shell.${role}`));
+    const active = role === currentRole();
+    const btn = el(
+      "button",
+      `role-btn tone-${RUNG_TONE[ROLE_RUNG[role]]}${active ? " active" : ""}`,
+      t(`shell.${ROLE_LABEL_KEY[role]}`),
+    );
     btn.type = "button";
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+    btn.addEventListener("click", () => setRole(role));
     roleBox.appendChild(btn);
   }
   right.appendChild(roleBox);

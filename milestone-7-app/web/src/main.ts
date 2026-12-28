@@ -14,9 +14,17 @@ import type {
 } from "./api/client.ts";
 import { renderShell, destroyShell, type ShellData } from "./shell/shell.ts";
 import { register } from "./registry/registry.ts";
+import { onRoleChange } from "./registry/roles.ts";
 import { floorPackage } from "./packages/floor/index.ts";
 import { ordersPackage } from "./packages/orders/index.ts";
 import { t } from "./i18n/index.ts";
+
+// The role is chrome, not data (O3): switching re-renders the shell from
+// the LAST good ShellData — no refetch, no reload. A refetch would lie
+// about why the surface changed. The edge makes the real decisions; this
+// only keeps the offered surface honest about the current role.
+let lastData: ShellData | null = null;
+let rerender: (() => void) | null = null;
 
 function showError(root: HTMLElement, err: unknown, onRetry: () => void): void {
   // A failed refresh after a good render must not leave orphaned panels
@@ -76,8 +84,21 @@ async function load(root: HTMLElement): Promise<void> {
       loadPerception(),
     ]);
     const data: ShellData = { kpis, hierarchy, health, perception };
-    renderShell(root, data, { onRefresh: () => void load(root) });
+    lastData = data;
+    const callbacks = { onRefresh: () => void load(root) };
+    rerender = () => {
+      // Role changed: re-render under the cached data. If the data went
+      // stale meanwhile, the ↻ button is one click away and tells the
+      // truth about its own age — the role switch does not pretend to
+      // refresh anything.
+      if (lastData !== null) {
+        renderShell(root, lastData, callbacks);
+      }
+    };
+    renderShell(root, data, callbacks);
   } catch (err) {
+    lastData = null;
+    rerender = null;
     showError(root, err, () => void load(root));
   }
 }
@@ -91,6 +112,10 @@ function boot(): void {
   // writer (boot + poll), orders reads through it. Floor first, always.
   register(floorPackage());
   register(ordersPackage());
+  // One subscription for the shell's whole life: role change -> re-render
+  // from the last good data (O3). The unsubscribe is never needed — the
+  // subscription dies with the page.
+  onRoleChange(() => rerender?.());
   void load(root);
 }
 

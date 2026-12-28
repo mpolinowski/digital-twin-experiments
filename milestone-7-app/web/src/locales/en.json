@@ -8,7 +8,7 @@
     "roleViewer": "Viewer",
     "roleOperator": "Operator",
     "roleEngineer": "Engineer",
-    "roleSwitcherHint": "Role scope placeholder — wired in O3",
+    "roleSwitcherHint": "Signed-in role scope — the edge still makes the real decisions",
     "alerts": "Alerts",
     "alertsPlaceholder": "No alerts yet — wired in O3",
     "nav": "Navigation",

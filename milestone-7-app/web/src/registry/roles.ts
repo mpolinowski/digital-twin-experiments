@@ -1,0 +1,103 @@
+// The rights ladder and role scope — the UI half of O3. The edge
+// (m4/m6 policies.json) makes the real decisions; this module keeps the
+// SHELL honest about what it offers: a capability the current role does
+// not carry is ABSENT from the surface, never greyed (DESIGN #4).
+//
+// The ladder (DESIGN §6.9): Full (white) > Configure (red) > Control
+// (yellow) > View (blue) > Service (grey). The shipped roles sit on it
+// (Q1 PROPOSED defaults):
+//
+//   Viewer   -> View      the read-only shell — what arrives, renders
+//   Operator -> Control   + alarm ack/resolve (O4's only writes)
+//   Engineer -> Configure + sim lane (O6) + future service surfaces
+//
+// Inclusion reading (flagged for Mike): a higher rung carries the rungs
+// below it — Engineer can do what Operator can. Full and Service are
+// reserved rungs: nobody holds them without Mike's sign-off.
+//
+// No DOM, no fetching, no plant knowledge — wiring only, like the rest
+// of the registry. The role is UI state; it never authorizes anything.
+
+export const ROLES = ["viewer", "operator", "engineer"] as const;
+export type Role = (typeof ROLES)[number];
+
+/** Inclusion chain: each rung carries the rungs to its left. */
+export const RUNGS = ["view", "control", "configure", "full"] as const;
+export type Rung = (typeof RUNGS)[number];
+
+/** DESIGN §6.9 lists a fifth rung — Service (grey). It is NOT in the
+ * inclusion chain: no shipped role sits on it, and its position relative
+ * to the others is a reference-product detail we have not adopted.
+ * Reserved, named here so the omission is a decision, not an oversight. */
+export const RESERVED_RUNGS = ["service"] as const;
+
+/** DESIGN §6.9 pill colors — chrome vocabulary, never data. */
+export const RUNG_TONE: Record<Rung, "white" | "red" | "yellow" | "blue"> = {
+  view: "blue",
+  control: "yellow",
+  configure: "red",
+  full: "white",
+};
+
+/** The shipped roles on the ladder (Q1 defaults). */
+export const ROLE_RUNG: Record<Role, Rung> = {
+  viewer: "view",
+  operator: "control",
+  engineer: "configure",
+};
+
+/** Capabilities gated on the ladder. Reads are the View rung's own
+ * business — they are the shell, not a capability. */
+export const CAPABILITY_RUNG = {
+  "alarm:ack": "control",
+  "alarm:resolve": "control",
+  "sim:run": "configure",
+} as const;
+export type Capability = keyof typeof CAPABILITY_RUNG;
+
+/** True when the role's rung carries the capability's rung. */
+export function can(role: Role, cap: Capability): boolean {
+  return (
+    RUNGS.indexOf(ROLE_RUNG[role]) >= RUNGS.indexOf(CAPABILITY_RUNG[cap])
+  );
+}
+
+// --- the current role ----------------------------------------------------
+// Module state, like the replay store: the role survives shell re-renders
+// (the switcher re-renders, it never reloads). The default is the least
+// privilege — fail-closed, same spirit as policies.json's default deny.
+
+let current: Role = "viewer";
+
+export function currentRole(): Role {
+  return current;
+}
+
+export function setRole(role: Role): void {
+  if (role === current) {
+    return;
+  }
+  current = role;
+  // Snapshot: a listener may unsubscribe while being notified.
+  for (const fn of [...listeners]) {
+    fn();
+  }
+}
+
+type Listener = () => void;
+const listeners = new Set<Listener>();
+
+/** Subscribe to role changes — the shell re-renders on this. Returns the
+ * unsubscribe. */
+export function onRoleChange(fn: Listener): () => void {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+/** Test-only: restore the fail-closed default (no notification — tests
+ * own their listeners). */
+export function resetRole(): void {
+  current = "viewer";
+}

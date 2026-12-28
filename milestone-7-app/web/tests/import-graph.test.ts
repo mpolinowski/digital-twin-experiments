@@ -128,6 +128,12 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // (MISSION non-negotiable #2: the shell knows no domains — it knows the
   // registry, and packages arrive through it). Neither imports a package:
   // registration happens in main.ts, outside the shell boundary.
+  //
+  // O3 review: ../registry/roles.ts joins the set — the rights ladder and
+  // the current-role state are shell chrome (the header switcher renders
+  // them), not domain logic: no DOM, no fetching, no plant knowledge.
+  // Packages gate their OWN controls with can() from inside their own
+  // modules; the shell itself never consults a capability directly.
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -148,6 +154,7 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "../styles.css",
     "../doorways.ts",
     "../registry/registry.ts",
+    "../registry/roles.ts",
   ]);
   const violations: string[] = [];
   for (const file of tsFilesUnder(join(SRC, "shell"))) {
