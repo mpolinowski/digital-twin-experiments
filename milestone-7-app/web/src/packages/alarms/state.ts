@@ -131,20 +131,31 @@ export async function refreshAlarms(): Promise<void> {
   await poll();
 }
 
-// --- the write path (O4's only UI writes) -------------------------------------
+// --- the write path (O4's write, O5's approval) ------------------------------------
 
-/** Ack or resolve ONE violation through the gateway's narrow decision
+/** The action vocabulary the edge accepts (gateway DECISION_ACTIONS):
+ * ack/resolve on violations (O4), approve on recommendations (O5 — the
+ * advisory approval that lands in the audit lane). */
+export type DecisionAction = "ack" | "resolve" | "approve";
+
+/** The target kinds the edge accepts (gateway DECISION_TARGET_KINDS).
+ * The UI offers violation + recommendation; "finding" exists at the
+ * edge but no surface writes it yet. */
+export type DecisionTargetKind = "violation" | "finding" | "recommendation";
+
+/** Ack, resolve or approve through the gateway's narrow decision
  * endpoint — the app's only POST. On success the store refetches both
  * routes so the bell, the scan and the lane are all fresh before the
- * caller re-renders. The edge validates action + body; a refusal (400/403)
- * throws ApiError with the edge's own detail — the opener renders it. */
+ * caller re-renders. The edge validates action + target + body; a
+ * refusal (400/403) throws ApiError with the edge's own detail — the
+ * opener renders it. */
 export async function decide(
-  action: "ack" | "resolve",
-  targetId: string,
+  action: DecisionAction,
+  target: { kind: DecisionTargetKind; id: string },
 ): Promise<void> {
   await postJson<unknown>("/v1/alarms/decisions", {
     action,
-    target: { kind: "violation", id: targetId },
+    target: { kind: target.kind, id: target.id },
   });
   await poll();
 }

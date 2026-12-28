@@ -48,7 +48,10 @@
     "floor": "Floor",
     "logs": "Logs",
     "logsHint": "The audit lane — every decision, who made it and when",
-    "logsInert": "Logs surface not registered yet"
+    "logsInert": "Logs surface not registered yet",
+    "ask": "Ask",
+    "askHint": "Ask the factory — every answer cites events that resolve",
+    "askInert": "Ask surface not registered yet"
   },
   "doorway": {
     "orders": "Orders",
@@ -153,7 +156,8 @@
     "p7": {
       "title": "Event log (P7)",
       "loading": "Loading the canonical log…",
-      "noEvents": "No events in the log yet."
+      "noEvents": "No events in the log yet.",
+      "notInLog": "The cited event is not in the served log — it was truncated or never landed."
     },
     "p9": {
       "tabActive": "Active",
@@ -209,7 +213,8 @@
   "alarms": {
     "action": {
       "ack": "Ack",
-      "resolve": "Resolve"
+      "resolve": "Resolve",
+      "approve": "Approve"
     },
     "needRole": "Needs the Control rung — switch to Operator or Engineer",
     "scanFailed": "Alarm scan unreachable",
@@ -243,7 +248,8 @@
     },
     "targetKind": {
       "violation": "violation",
-      "finding": "finding"
+      "finding": "finding",
+      "recommendation": "recommendation"
     },
     "kind": {
       "gate_failed": "Gate failed",
@@ -282,5 +288,68 @@
         "finding_reported": "Finding reported"
       }
     }
+  },
+  "quality": {
+    "title": "Quality gates",
+    "pending": "The event log is still reading — the quality fold appears once it has been.",
+    "noInspections": "No inspections in the log yet.",
+    "scoredTitle": "Scored gates (0–10)",
+    "scoredNote": "m1's graded bands — the dashed lines are the contract's own thresholds. Boolean gates are counted below, never plotted on this scale: a pass/fail on a banded axis is a data lie.",
+    "bandPass": "pass ≥ 7.0",
+    "bandConditional": "conditional ≥ 5.0",
+    "counts": "{model}: {pass} of {n} pass · {conditional} conditional · {fail} fail · {other} other",
+    "mean": "mean {mean}",
+    "booleanTitle": "Pass/fail gates",
+    "unscoredTitle": "Unbanded models",
+    "unscoredNote": "The contract does not name these — counted, never banded and never plotted.",
+    "findingsTitle": "Findings — cited or blocked",
+    "findingsPending": "Findings not loaded yet.",
+    "noFindings": "No findings in the sidecar.",
+    "citedNote": "Every finding below cites events that resolve in the log — click a citation to land on the line.",
+    "blocked": "Blocked claims: {n} — a claim without a resolving citation does not render. The count is the honest remainder.",
+    "citationHint": "Citation — open the log line"
+  },
+  "ask": {
+    "title": "Ask the factory",
+    "tabAsk": "Ask",
+    "tabRecs": "Recommendations",
+    "placeholder": "Ask about the shift — what happened, what is off, why…",
+    "send": "Ask",
+    "sending": "Grounding the question against the log, then asking the local model…",
+    "empty": "Type a question first.",
+    "tooLong": "Keep it under {n} characters — the edge refuses longer questions.",
+    "failed": "The ask could not be answered",
+    "answerTitle": "Answer",
+    "modelLabel": "model",
+    "groundedLabel": "grounded on",
+    "eventsWord": "events",
+    "findingsWord": "findings",
+    "citationsTitle": "Citations — click to land on the log line",
+    "ungroundedWarn": "UNGROUNDED — no cited event resolved against the log. Treat this as an opinion, not evidence.",
+    "unknownWarn": "Cited but unresolved: {ids} — named, never laundered.",
+    "needRole": "Needs the Control rung — switch to Operator or Engineer",
+    "recsTitle": "ADVISORY recommendations",
+    "recsPending": "The event log is still reading — recommendations appear once it has been.",
+    "recsNote": "Recommendations are advice, never orders — approval lands in the audit lane; nothing executes.",
+    "noRecs": "No recommendations — the log carries no signal that seeds one.",
+    "recApprove": "Approve",
+    "recApproved": "Approved — in the audit lane",
+    "recAdvisory": "ADVISORY",
+    "recEvidence": "Evidence",
+    "recTemplate": "Emergency stock set at {stage} — {qty} units certified {certified_at}. Review stock cover for this stage."
+  },
+  "ai": {
+    "title": "AI panel",
+    "empty": "Click an entity on the floor — the panel scopes to it.",
+    "subjectLabel": "Object",
+    "taskLabel": "Task",
+    "taskState": "Analyse state",
+    "taskDeviation": "Why is it off?",
+    "taskActivity": "Recent activity",
+    "promptState": "Analyse the state of {subject} now: what works, what is off and why",
+    "promptDeviation": "Why is {subject} off-spec or delayed? Walk its log events.",
+    "promptActivity": "Summarise {subject}'s recent activity from the event log.",
+    "openAssistant": "Open in AI Assistant",
+    "assistantInert": "The full AI Assistant page is a later gate — this panel is the ask surface today."
   }
 }

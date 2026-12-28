@@ -258,6 +258,22 @@ export interface AuditResponse {
   evidence?: { as_of: string; events: number; log: string };
 }
 
+/** The grounded ask's answer (O5). Produced by the GATEWAY's own /v1/ask
+ * surface — grounding from the twin, one local-model call, citations
+ * validated against the real log BEFORE this shape reaches the UI.
+ * ``ungrounded`` is the honest flag: no resolving citation survived
+ * validation, and the surface must render the answer as such. */
+export interface AskResponse {
+  answer: string;
+  /** Event ids that resolved against the real log, in citation order. */
+  citations: string[];
+  /** Ids the model cited that did NOT resolve — named, never laundered. */
+  unknown_citations: string[];
+  ungrounded: boolean;
+  model: string;
+  grounded_on: { events: number; findings: number };
+}
+
 export interface HierarchyResponse {
   levels: string[] | null;
   root_level: string | null;

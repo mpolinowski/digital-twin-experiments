@@ -51,6 +51,12 @@ export const ROLE_RUNG: Record<Role, Rung> = {
 export const CAPABILITY_RUNG = {
   "alarm:ack": "control",
   "alarm:resolve": "control",
+  // O5: approving an ADVISORY recommendation is a decision — the Control
+  // rung's business, same as ack/resolve. The edge decides FOR REAL
+  // (write:alarms on the narrow path); this keeps the offered surface
+  // honest (DESIGN #4: absent, never greyed — the button renders disabled
+  // with its reason, because a vanished Approve is how people miss rows).
+  "rec:approve": "control",
   "sim:run": "configure",
 } as const;
 export type Capability = keyof typeof CAPABILITY_RUNG;

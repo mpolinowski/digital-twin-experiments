@@ -41,7 +41,7 @@ function lookup(locale: string, key: string): unknown {
   return node;
 }
 
-export function t(key: string): string {
+export function t(key: string, params?: Record<string, string | number>): string {
   const value = lookup(currentLocale, key);
   if (value === undefined) {
     // Fail loudly at first use, naming the key. No fallback to the key
@@ -55,7 +55,24 @@ export function t(key: string): string {
       `i18n: key "${key}" is not a string (locale "${currentLocale}")`,
     );
   }
-  return value;
+  // O5: templates. A locale string may carry {token} holes for DATA
+  // (the pre-seeded AI prompt names the clicked object — the name is data,
+  // the sentence is chrome). Without params the raw template returns as-is
+  // (allKeys() coverage stays green); WITH params every hole must be
+  // filled — an unfilled hole is a caller bug and throws, naming the key,
+  // the same discipline as a missing key.
+  if (params === undefined) return value;
+  const filled = value.replace(/\{(\w+)\}/g, (whole, name: string) =>
+    name in params ? String(params[name]) : whole,
+  );
+  const leftover = filled.match(/\{\w+\}/);
+  if (leftover !== null) {
+    throw new Error(
+      `i18n: key "${key}" has an unfilled template hole ${leftover[0]} — ` +
+        `pass it in params (locale "${currentLocale}")`,
+    );
+  }
+  return filled;
 }
 
 /** Every key present in the EN table, flattened with dot paths. Used by the

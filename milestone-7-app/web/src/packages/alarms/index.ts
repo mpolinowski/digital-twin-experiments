@@ -185,7 +185,7 @@ const p9Opener: PopupOpener = (_args, ctx) => {
     btn.addEventListener("click", () => {
       void (async () => {
         try {
-          await decide(action, v.id);
+          await decide(action, { kind: "violation", id: v.id });
           actionError = null;
           buildChips();
           renderTable();
@@ -404,9 +404,16 @@ const p5Opener: PopupOpener = (_args, ctx) => {
 
 // --- P7: the event log pop-up (doorway: Event log) ------------------------------------
 
-const p7Opener: PopupOpener = (_args, ctx) => {
+const p7Opener: PopupOpener = (args, ctx) => {
   const body = ctx.handle.body();
   body.replaceChildren();
+
+  // The deep link (O5): a citation click hands us {eventId} — the log
+  // line it names gets the highlight, the rest of the table stays put.
+  const eventId =
+    typeof args["eventId"] === "string" && args["eventId"] !== ""
+      ? args["eventId"]
+      : null;
 
   // The SAME canonical log the floor folds — no second fetcher, no second
   // truth. Newest first (the log arrives oldest-first; the surface inverts).
@@ -427,6 +434,7 @@ const p7Opener: PopupOpener = (_args, ctx) => {
   table.appendChild(el("thead", undefined)).appendChild(headRow);
 
   const tbody = el("tbody");
+  const rowOf = new Map<string, HTMLTableRowElement>();
   const events = [...rs.events].reverse();
   if (events.length === 0) {
     body.appendChild(el("p", "panel-empty", t("popup.p7.noEvents")));
@@ -441,17 +449,34 @@ const p7Opener: PopupOpener = (_args, ctx) => {
     cell.textContent = eventPlain(ev);
     tr.appendChild(cell);
     tbody.appendChild(tr);
+    rowOf.set(ev.event_id, tr);
   }
   table.appendChild(tbody);
   body.appendChild(table);
+
+  if (eventId !== null) {
+    const row = rowOf.get(eventId);
+    if (row === undefined) {
+      // The cited event is not in the served log — truncated or never
+      // landed. Named, never silently ignored.
+      body.insertBefore(
+        el("p", "panel-warning", t("popup.p7.notInLog")),
+        table,
+      );
+    } else {
+      row.classList.add("p7-hit");
+      row.scrollIntoView({ block: "center" });
+    }
+  }
 };
 
 // --- the Logs surface: the audit lane (sidebar) --------------------------------------
 
 /** The lane's own vocabulary, rendered with the twin's words when the
- * surface has never seen the word (an unknown action/origin is data). */
+ * surface has never seen the word (an unknown action/origin is data).
+ * approve joined the vocabulary at O5 (the advisory approval). */
 function actionLabel(action: string): string {
-  return action === "ack" || action === "resolve"
+  return action === "ack" || action === "resolve" || action === "approve"
     ? t(`alarms.action.${action}`)
     : action;
 }
@@ -465,6 +490,7 @@ function originLabel(origin: string): string {
 function targetKindLabel(kind: string): string {
   if (kind === "violation") return t("alarms.targetKind.violation");
   if (kind === "finding") return t("alarms.targetKind.finding");
+  if (kind === "recommendation") return t("alarms.targetKind.recommendation");
   return kind;
 }
 
@@ -488,6 +514,7 @@ const logsOpener: PopupOpener = (_args, ctx) => {
       { value: "", key: "alarms.logs.allActions" },
       { value: "ack", key: "alarms.action.ack" },
       { value: "resolve", key: "alarms.action.resolve" },
+      { value: "approve", key: "alarms.action.approve" },
     ];
     for (const a of actions) {
       const btn = el(

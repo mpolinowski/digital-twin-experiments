@@ -39,6 +39,7 @@ import {
 import { mountClock, type ClockHandle } from "./clock.ts";
 import { mountFloor, type FloorPick, type MountedFloor } from "./renderer.ts";
 import { replay, type BadgeState } from "./state.ts";
+import { setScope } from "../../scope.ts";
 
 // --- badge vocabulary ------------------------------------------------------------
 // The store carries CODES; the panel resolves the sentence. m2's badge
@@ -563,8 +564,15 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   // --- boot ---------------------------------------------------------------------------
 
   const onPick = (pick: FloorPick): void => {
-    if (pick.kind === "entity") ctx.openPopup("P1", { entityId: pick.id });
-    else ctx.openPopup("P2", { zoneId: pick.id });
+    if (pick.kind === "entity") {
+      // The scope mailbox (O5): the AI panel scopes to the picked
+      // object. The pick is the surface's "current object" fact — one
+      // writer here, readers downstream, no coupling between packages.
+      setScope(pick.id);
+      ctx.openPopup("P1", { entityId: pick.id });
+    } else {
+      ctx.openPopup("P2", { zoneId: pick.id });
+    }
   };
 
   async function boot(): Promise<void> {

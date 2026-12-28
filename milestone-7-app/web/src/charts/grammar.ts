@@ -31,6 +31,11 @@ export interface ChartLimits {
   values: number[];
   /** Plain-language label for the band (legend + title attr). */
   label: string;
+  /** Optional per-value labels — same length as ``values``, one per line.
+   * For contracts that name their thresholds differently (m1's gate bands:
+   * "pass ≥ 7.0" vs "conditional ≥ 5.0"); falls back to ``label`` per
+   * line. Additive: charts without it render exactly as before (O5). */
+  labels?: string[];
 }
 
 export interface ChartSpec {
@@ -130,7 +135,10 @@ export function chartGeometry(spec: ChartSpec, width: number, height: number): C
 
   const limitLines =
     spec.limits !== undefined && spec.limits !== null
-      ? spec.limits.values.map((v) => ({ y: yScale(v), label: spec.limits!.label }))
+      ? spec.limits.values.map((v, i) => ({
+          y: yScale(v),
+          label: spec.limits!.labels?.[i] ?? spec.limits!.label,
+        }))
       : [];
 
   const zeroY = spec.zeroLine === true && yMin < 0 && yMax > 0 ? yScale(0) : null;

@@ -1278,3 +1278,190 @@ table.trace-table {
 .p9-table-host .panel-note {
   margin: 0.4rem 0;
 }
+
+/* --- O5: quality fold, citations, ask surface, AI panel ---------------------- */
+
+/* The finding-id badge: data, not chrome — dim chip, same weight as row-sub. */
+.row-badge {
+  background: var(--bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 0.7rem;
+  padding: 0.05rem 0.35rem;
+  margin-left: 0.4rem;
+}
+
+.quality-block {
+  margin: 0.5rem 0 0.8rem;
+}
+
+.quality-counts {
+  margin: 0.3rem 0 0;
+}
+
+.quality-finding {
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 0.45rem 0.6rem;
+  margin: 0.4rem 0;
+}
+
+/* The citation vocabulary: one chip per resolving event id. Click = the
+   deep link onto the log line. Chip, not link: it is an address. */
+.quality-cites,
+.ask-cites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.35rem;
+}
+
+.citation-chip {
+  background: var(--bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 0.72rem;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  padding: 0.1rem 0.4rem;
+}
+
+.citation-chip:hover {
+  border-color: var(--accent);
+}
+
+/* The ask surface (pop-up + AI panel share the wire, so they share the
+   chrome): input, send, status, answer. */
+.ask-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0.5rem 0;
+}
+
+.ask-input {
+  background: var(--bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.45rem 0.6rem;
+  resize: vertical;
+}
+
+.ask-send {
+  align-self: flex-start;
+  background: none;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 0.8rem;
+  padding: 0.3rem 0.9rem;
+}
+
+.ask-send:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.ask-send:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* The answer is the model's text — rendered verbatim, so it keeps its
+   line breaks. Nothing is restyled into a different voice. */
+.ask-answer {
+  white-space: pre-wrap;
+  margin: 0.4rem 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.ask-meta {
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  margin: 0.2rem 0 0.4rem;
+}
+
+/* The recommendations strip: advice blocks, one per signal. */
+.rec-row {
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 0.5rem 0.65rem;
+  margin: 0.5rem 0;
+}
+
+.rec-advisory {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.rec-template {
+  margin: 0.35rem 0;
+  font-size: 0.85rem;
+}
+
+.rec-evidence {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0.3rem 0;
+}
+
+.rec-evidence-label {
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  margin-right: 0.2rem;
+}
+
+.rec-approved {
+  margin: 0.3rem 0 0;
+}
+
+.rec-approve {
+  margin-left: 0;
+}
+
+/* The per-object AI panel (DESIGN §10): scoped to the picked object —
+   the accent edge is the scope's visible boundary. */
+.panel-ai {
+  border-left: 3px solid var(--accent);
+}
+
+.ai-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.4rem 0;
+}
+
+.ai-label {
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  min-width: 3.2rem;
+}
+
+.ai-prompt {
+  margin: 0.4rem 0;
+}
+
+/* The inert seam: present, labeled, with its reason stated. Same visual
+   language as the inert doorways — until the full page is a gate. */
+.ai-open.inert {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* The deep-link hit (O5): a citation landed on this line. Static
+   highlight — motion-honest, no flash that fades into amnesia. */
+.p7-hit {
+  background: rgba(77, 163, 255, 0.14);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}

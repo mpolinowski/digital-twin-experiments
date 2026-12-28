@@ -18,6 +18,8 @@ import { onRoleChange } from "./registry/roles.ts";
 import { floorPackage } from "./packages/floor/index.ts";
 import { ordersPackage } from "./packages/orders/index.ts";
 import { alarmsPackage } from "./packages/alarms/index.ts";
+import { qualityPackage } from "./packages/quality/index.ts";
+import { insightsPackage } from "./packages/insights/index.ts";
 import { t } from "./i18n/index.ts";
 
 // The role is chrome, not data (O3): switching re-renders the shell from
@@ -113,9 +115,13 @@ function boot(): void {
   // writer (boot + poll), orders and alarms read through it. Floor first,
   // always. The alarms package's call ALSO starts its live-scan poll —
   // the registry has no boot hook, the registration IS the boot.
+  // Quality and insights (O5) follow: both read through the replay
+  // store, so they register after the writer that fills it.
   register(floorPackage());
   register(ordersPackage());
   register(alarmsPackage());
+  register(qualityPackage());
+  register(insightsPackage());
   // One subscription for the shell's whole life: role change -> re-render
   // from the last good data (O3). The unsubscribe is never needed — the
   // subscription dies with the page.

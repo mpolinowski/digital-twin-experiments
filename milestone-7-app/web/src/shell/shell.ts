@@ -139,7 +139,11 @@ function openRegisteredPopup(popupId: string, args: Record<string, unknown> = {}
     {
       title: t(found.spec.titleKey),
       ...(found.spec.icon !== undefined ? { icon: found.spec.icon } : {}),
-      ...(found.spec.tabs !== undefined ? { tabs: found.spec.tabs.map(t) } : {}),
+      // map(t) would hand the tab's INDEX into t's params slot — explicit
+      // callback, because t() grew a second parameter.
+      ...(found.spec.tabs !== undefined
+        ? { tabs: found.spec.tabs.map((key) => t(key)) }
+        : {}),
     },
     popupHost,
   );
@@ -334,6 +338,20 @@ function sidebar(nav: NavModel, hierarchy: HierarchyResponse): HTMLElement {
     logsItem.title = t("nav.logsInert");
   }
   list.appendChild(logsItem);
+
+  // Ask (O5): opens the ask surface — the insights package owns it, the
+  // shell only knows the item. Same discipline: unregistered = inert.
+  const askFound = findPopup("ask");
+  const askLive = askFound !== null && askFound.opener !== null;
+  const askItem = askLive ? el("li", "nav-item nav-ask") : el("li", "nav-item nav-ask inert");
+  askItem.appendChild(document.createTextNode(t("nav.ask")));
+  if (askLive) {
+    askItem.title = t("nav.askHint");
+    askItem.addEventListener("click", () => openRegisteredPopup("ask"));
+  } else {
+    askItem.title = t("nav.askInert");
+  }
+  list.appendChild(askItem);
 
   aside.appendChild(list);
 
