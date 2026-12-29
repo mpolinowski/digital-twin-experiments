@@ -498,7 +498,7 @@ def _fold_discovered(discovery_path: str | Path | None) -> tuple[list[dict], int
 
 # Discovery's datatype vocabulary -> the profile vocabulary's primitives
 # (Mike's 2026-12-29 ruling: datatype rides the discovery, the fold
-# INFERVES the primitive — nobody assigns a type by hand). In the PoC
+# INFERS the primitive — nobody assigns a type by hand). In the PoC
 # the two vocabularies coincide; this map is the seam a real Sparkplug
 # bridge's datatype vocabulary (Float8, Int32, ...) maps through, and
 # the only place the two can ever diverge. Mirrors the seed's
