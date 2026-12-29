@@ -64,7 +64,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 # Path -> policy action. Mirrors the twin's ROUTES (api/server.py);
 # tests/test_r1.py asserts the two maps never drift. /v1/entities/<id>
@@ -137,6 +137,35 @@ LLM_URL_DEFAULT = "http://127.0.0.1:18600"
 LLM_MODEL_DEFAULT = "qwen4-35b-a3b-balanced"
 LLM_TIMEOUT_S = 90
 LLM_MAX_TOKENS = 1024
+
+# O6: the simulation lane (m7 MISSION, Mike-approved "lane param"). The
+# m5 sim artifacts are read-only files; the EDGE serves them, the twin
+# never learns they exist. Deliberately NOT in ACTION_MAP — /v1/sim is
+# the edge's own surface (same discipline as WRITE_PATHS and ASK_PATH),
+# and the lane param on /v1/events folds at the edge too, because the
+# twin has no sim log to fold. Action "read:sim" rides the policies'
+# existing "read" prefix grants; contractor's narrow allow list keeps it
+# out — its "no derived state" note covers the sim lane exactly.
+LANE_PARAM = "lane"
+SCENARIO_PARAM = "scenario"
+LANE_PHYSICAL = "physical"
+LANE_SIM = "sim"
+LANES = (LANE_PHYSICAL, LANE_SIM)
+SIM_PATH = "/v1/sim"
+SIM_ACTION = "read:sim"
+# The ONE twin route the lane param folds. Every other /v1/ route answers
+# from the twin's own physical fold; asking for lane=sim on those would
+# silently serve the physical lane under a SIM badge — refused by name.
+SIM_FOLD_PATH = "/v1/events"
+# Scenario slugs become directory names under the sim root: the regex is
+# the traversal discipline (no "..", no slashes, no absolute paths), and
+# the handler re-checks the resolved path stays under the root.
+SIM_SCENARIO_RE = re.compile(r"[a-z0-9][a-z0-9_-]*\Z")
+# The twin's result discipline, mirrored (m4 server.py DEFAULT/MAX_LIMIT):
+# the sim fold answers the same way the physical fold does, or the UI's
+# one poll loop would behave differently per lane.
+SIM_DEFAULT_LIMIT = 200
+SIM_MAX_LIMIT = 1000
 
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 
@@ -562,16 +591,291 @@ def build_ask_prompt(bundle: str, question: str) -> str:
             f"=== QUESTION ===\n{question}")
 
 
+# ---------------------------------------------------------------------------
+# O6 — the simulation lane: artifact discipline (the handler owns sockets,
+# these functions own the files; tests drive them with tmp roots)
+# ---------------------------------------------------------------------------
+class SimLaneError(Exception):
+    """A sim-lane request that failed on facts, not policy.
+
+    ``status`` is the answer the client gets: 400 for malformed params
+    (the caller's fault), 404 for a scenario with no served artifact,
+    502 for a corrupt or missing artifact (the deployment's fault),
+    503 for an unconfigured lane. The message IS the detail the client
+    sees — it names the cause, never the stack.
+    """
+
+    def __init__(self, detail: str, status: int = 400):
+        super().__init__(detail)
+        self.status = status
+
+
+_SIM_ERROR_KIND = {400: "bad request", 404: "not found",
+                   502: "bad gateway", 503: "unavailable"}
+
+
+def sim_error_payload(exc: SimLaneError) -> dict:
+    """SimLaneError -> the edge's error envelope. Pure."""
+    return {"error": _SIM_ERROR_KIND.get(exc.status, "error"),
+            "detail": str(exc)}
+
+
+def parse_lane_params(query: str) -> tuple[str, str | None]:
+    """Raw query string -> (lane, scenario). Raises SimLaneError (400).
+
+    Discipline — every refusal names its rule:
+      - lane absent -> physical (the default lane is never a param lie)
+      - lane must be exactly "physical" or "sim", given once
+      - scenario requires lane=sim — a scenario selects a simulated run;
+        on the physical lane it would silently select nothing
+      - scenario slug matches SIM_SCENARIO_RE, given once — the slug
+        becomes a directory name under the sim root, so the regex IS
+        the traversal discipline, checked here where decide() can
+        refuse without touching the filesystem
+    """
+    # keep_blank_values: "lane=" is a malformed lane, not an absent one —
+    # it must fail the rule with its name attached, not slip through as
+    # the physical default.
+    params = parse_qs(query, keep_blank_values=True)
+    lanes = params.get(LANE_PARAM, [])
+    scenarios = params.get(SCENARIO_PARAM, [])
+    if len(lanes) > 1:
+        raise SimLaneError(f"{LANE_PARAM} given more than once — one lane "
+                           f"per request, or the edge would have to guess")
+    if len(scenarios) > 1:
+        raise SimLaneError(f"{SCENARIO_PARAM} given more than once — one "
+                           f"scenario per request, or the edge would have "
+                           f"to guess")
+    lane = lanes[0] if lanes else LANE_PHYSICAL
+    if lane not in LANES:
+        raise SimLaneError(f"lane must be one of {list(LANES)} — got "
+                           f"{lane!r}")
+    if not scenarios:
+        return lane, None
+    slug = scenarios[0]
+    if lane != LANE_SIM:
+        raise SimLaneError(f"scenario selects a simulated run — it requires "
+                           f"lane=sim (the physical lane has no scenarios)")
+    if not SIM_SCENARIO_RE.match(slug):
+        raise SimLaneError(f"scenario must match {SIM_SCENARIO_RE.pattern} "
+                           f"— got {slug!r} (the slug names a directory "
+                           f"under the sim root: no traversal, no case "
+                           f"games, no slashes)")
+    return lane, slug
+
+
+def _sim_ts(value: str) -> datetime:
+    """m4's _ts discipline: naive stamps normalize to UTC, aware stamps
+    compare as instants. The sim log's stamps are UTC-aware; a caller's
+    since= may be either — never compare the two raw."""
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=timezone.utc)
+    return stamp
+
+
+def scan_sim_scenarios(sim_root: Path) -> tuple[list[str], list[dict]]:
+    """(servable slugs sorted, skipped dirs named). Pure listing.
+
+    A whatif-* directory counts only when it carries BOTH artifacts
+    (events.jsonl + report.json) — a half-written run is not servable,
+    and it is NAMED in ``skipped`` rather than vanishing: a directory
+    that silently disappears from the menu is how deployments lie.
+    """
+    base = sim_root / "sim-run"
+    valid: list[str] = []
+    skipped: list[dict] = []
+    if not base.is_dir():
+        return valid, skipped
+    for entry in sorted(base.iterdir()):
+        if not entry.name.startswith("whatif-") or not entry.is_dir():
+            continue
+        slug = entry.name[len("whatif-"):]
+        if not SIM_SCENARIO_RE.match(slug):
+            skipped.append({"name": entry.name,
+                            "reason": "slug does not match the scenario "
+                                      "discipline"})
+            continue
+        missing = [f for f in ("events.jsonl", "report.json")
+                   if not (entry / f).is_file()]
+        if missing:
+            skipped.append({"name": entry.name,
+                            "reason": f"missing {', '.join(missing)}"})
+            continue
+        valid.append(slug)
+    return valid, skipped
+
+
+def read_sim_log(log_path: Path) -> list[tuple[int, dict]]:
+    """The JSONL log as (line_number, record) pairs. Raises 502.
+
+    Strict except for blank lines: a malformed line is a corrupt
+    artifact, and a corrupt artifact is NAMED (line number + reason),
+    never silently skipped — a fold that drops evidence without saying
+    so is worse than one that fails.
+    """
+    try:
+        text = log_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SimLaneError(f"the sim log could not be read: {exc}", 502) \
+            from exc
+    records: list[tuple[int, dict]] = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip():
+            continue
+        try:
+            rec = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise SimLaneError(f"the sim log is corrupt at line {n} — "
+                               f"{exc}", 502) from exc
+        if not isinstance(rec, dict):
+            raise SimLaneError(f"sim log line {n} is not a JSON object",
+                               502)
+        records.append((n, rec))
+    return records
+
+
+def fold_sim_events(log_path: Path, args: dict) -> dict:
+    """The sim log in the twin's /v1/events envelope. Raises SimLaneError.
+
+    Mirrors m4's read_events discipline exactly — {"line": n, **rec}
+    pass-through (the record's own source:"sim" rides along, which is
+    the gate's end-to-end naming), type/since filters, the twin's
+    DEFAULT/MAX limit cap, the truncated flag, and the evidence stamp
+    (whole-log counts, last stamp as as_of) — so the UI's one poll loop
+    cannot tell which lane it is on except by the ids themselves.
+
+    ``args``: raw query values ({str: str}); absent = missing key.
+    """
+    records = read_sim_log(log_path)
+
+    since_raw = args.get("since")
+    since = None
+    if since_raw is not None:
+        try:
+            since = _sim_ts(since_raw)
+        except (TypeError, ValueError) as exc:
+            raise SimLaneError(f"since must be an ISO-8601 timestamp — "
+                               f"got {since_raw!r}") from exc
+
+    etype = args.get("type")
+    kept: list[tuple[int, dict]] = []
+    for n, rec in records:
+        try:
+            at = _sim_ts(str(rec["at"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SimLaneError(f"sim log line {n} carries no usable 'at' "
+                               f"stamp — {exc}", 502) from exc
+        if etype is not None and rec.get("type") != etype:
+            continue
+        if since is not None and at < since:
+            continue
+        kept.append((n, rec))
+    rows = [{"line": n, **rec} for n, rec in kept]
+
+    limit_raw = args.get("limit")
+    try:
+        limit = int(limit_raw) if limit_raw is not None else SIM_DEFAULT_LIMIT
+    except (TypeError, ValueError) as exc:
+        raise SimLaneError("limit must be an integer") from exc
+    if limit <= 0:
+        raise SimLaneError("limit must be positive")
+    limit = min(limit, SIM_MAX_LIMIT)
+    truncated = len(rows) > limit
+    if truncated:
+        rows = rows[:limit]
+
+    return {
+        "events": rows,
+        "truncated": truncated,
+        "limit": limit,
+        "evidence": {
+            "log": str(log_path),
+            "events": len(records),
+            "as_of": (str(records[-1][1]["at"]) if records else None),
+        },
+    }
+
+
+def build_sim_index(sim_root: Path) -> dict:
+    """The /v1/sim payload: scenario menu + both deviation folds.
+
+    Read-only file reads and nothing else — the edge serves the m5
+    artifacts verbatim (report.json embedded whole, so the UI renders
+    faults/citations/summary without a second round trip) and folds no
+    math of its own. A missing deviation report is a NAMED gap, never
+    a silent null.
+    """
+    if not sim_root.is_dir():
+        raise SimLaneError(f"the sim root is not a directory: {sim_root}",
+                           503)
+    slugs, skipped = scan_sim_scenarios(sim_root)
+    scenarios = []
+    for slug in slugs:
+        report_path = sim_root / "sim-run" / f"whatif-{slug}" / "report.json"
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SimLaneError(f"the scenario report for {slug!r} is not "
+                               f"readable JSON: {exc}", 502) from exc
+        if not isinstance(report, dict):
+            raise SimLaneError(f"the scenario report for {slug!r} is not "
+                               f"a JSON object", 502)
+        census = report.get("summary", {}).get("by_type")
+        events = (sum(census.values())
+                  if isinstance(census, dict) else None)
+        scenarios.append({
+            "slug": slug,
+            "label": report.get("label"),
+            "question": report.get("question"),
+            "ams_problem_type": report.get("ams_problem_type"),
+            "events": events,
+            "report": report,
+        })
+
+    deviation: dict = {}
+    notes: dict = {}
+    for lane, rel in (("physical", "run/deviation-report.json"),
+                      ("simulation", "sim-run/deviation-report.json")):
+        path = sim_root / rel
+        if path.is_file():
+            try:
+                deviation[lane] = json.loads(path.read_text(
+                    encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                deviation[lane] = None
+                notes[lane] = f"the deviation report at {rel} is not " \
+                              f"readable JSON: {exc}"
+            continue
+        deviation[lane] = None
+        notes[lane] = f"no deviation report at {rel} under the sim root"
+
+    return {
+        "lane": LANE_SIM,
+        "sim_root": str(sim_root),
+        "scenarios": scenarios,
+        "skipped": skipped,
+        "deviation": deviation,
+        "deviation_notes": notes,
+        "note": "read-only m5 artifacts — the edge serves files; it "
+                "folds no math and writes nothing",
+    }
+
+
 def decide(method: str, auth_header: str | None, path: str,
            policies: dict, tokens: dict[str, str],
-           body: str | bytes | None = None) -> dict:
+           body: str | bytes | None = None,
+           query: str = "") -> dict:
     """One request, one decision. Pure: (status, payload, log row).
 
     The whole edge in one function — tests drive this directly, no
     sockets, and the access log is assembled from the same fields the
     client sees, so a denial is never quieter than its 403. ``body`` is
     read by the narrow write path (O4) and the grounded ask (O5);
-    everything else ignores it.
+    everything else ignores it. ``query`` is the RAW query string
+    (O6): the lane params are validated for EVERY request here, so no
+    branch can serve a malformed lane, and lane=sim never reaches a
+    route that cannot fold it.
     """
     at = datetime.now(timezone.utc).isoformat()
 
@@ -593,6 +897,30 @@ def decide(method: str, auth_header: str | None, path: str,
                     "detail": "Authorization: Bearer <token> is required — "
                               "every route, including health"},
                    "missing or unknown bearer token")
+
+    # 1a. the lane params (O6) — validated for EVERY request, before any
+    #     branch sees them: a malformed lane is a 400 that names the
+    #     rule, and a scenario slug is traversal discipline checked here
+    #     (pure strings; the artifact facts are the handler's I/O).
+    #     lane=sim is restricted to the two routes that can honestly
+    #     fold it — every other /v1/ route answers from the twin's
+    #     physical fold, and serving that under a SIM badge is the exact
+    #     lie the O6 gate names, so it is refused here by name.
+    try:
+        lane, scenario = parse_lane_params(query)
+    except SimLaneError as exc:
+        return row(subject, None, "bad_request", exc.status,
+                   {"error": _SIM_ERROR_KIND.get(exc.status, "error"),
+                    "detail": str(exc), "subject": subject},
+                   str(exc))
+    if lane == LANE_SIM and path not in (SIM_FOLD_PATH, SIM_PATH):
+        detail = (f"the sim lane folds only {SIM_FOLD_PATH} and {SIM_PATH} "
+                  f"— {path} has no sim fold; asking for lane=sim here "
+                  f"would silently serve the physical lane under a SIM "
+                  f"badge")
+        return row(subject, None, "bad_request", 400,
+                   {"error": "bad request", "detail": detail,
+                    "subject": subject}, detail)
 
     # 1b. the edge-owned grounded ask (O5) — POST-only, like the write
     #     path, and for the same reason: it terminates HERE. decide()
@@ -617,6 +945,25 @@ def decide(method: str, auth_header: str | None, path: str,
                         "subject": subject, "action": ASK_ACTION}, err)
         return row(subject, ASK_ACTION, "allow", 200,
                    {"question": question}, why)
+
+    # 1c. the sim index (O6) — the edge's OWN read surface: GET-only,
+    #     action read:sim, the handler serves the m5 artifacts (scan +
+    #     file reads; zero math). NOT in ACTION_MAP — same discipline as
+    #     ASK_PATH and WRITE_PATHS, so the ROUTES<->ACTION_MAP drift test
+    #     can never conflate it with a twin route.
+    if path == SIM_PATH:
+        if method != "GET":
+            return row(subject, SIM_ACTION, "method_not_allowed", 405,
+                       {"error": "method not allowed",
+                        "detail": "the sim index is GET-only — it reads "
+                                  "artifacts, it writes nothing"},
+                       "the sim index is GET-only")
+        allowed, why = authorize(policies, subject, SIM_ACTION)
+        if not allowed:
+            return row(subject, SIM_ACTION, "forbidden", 403,
+                       {"error": "forbidden", "detail": why,
+                        "subject": subject, "action": SIM_ACTION}, why)
+        return row(subject, SIM_ACTION, "allow", 200, {}, why)
 
     # 2. the ONE write path (O4) — alarm decisions terminate HERE, before
     #    any forwarding. Method first (the endpoint is POST-only), then
@@ -662,6 +1009,13 @@ def decide(method: str, auth_header: str | None, path: str,
 
     # 4+5. action, then RBAC. Unknown path -> no action -> default-deny.
     action = route_action(path)
+    if lane == LANE_SIM:
+        # O6: 1a guarantees path == SIM_FOLD_PATH here. The fold answers
+        # from the m5 sim artifacts — derived state — so the action is
+        # read:sim, STRICTER than the route's own read:events: a subject
+        # granted the raw log (contractor's "no derived state" note)
+        # must not widen its grant through the lane's back door.
+        action = SIM_ACTION
     if action is None:
         return row(subject, None, "forbidden", 403,
                    {"error": "forbidden", "subject": subject,
@@ -746,6 +1100,10 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     # (set by serve() from --llm-url / --llm-model).
     llm_url: str = LLM_URL_DEFAULT
     llm_model: str = LLM_MODEL_DEFAULT
+    # O6: the m5 artifact root — deployment data (set by serve() from
+    # --sim-root). None = the sim lane is not configured; every sim
+    # request then answers 503 by name, never a silent physical fold.
+    sim_root: Path | None = None
 
     def do_GET(self) -> None:  # noqa: N802 — stdlib naming
         self._handle("GET")
@@ -771,9 +1129,29 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         # unread bytes to poison keep-alive.
         body = self._read_body() if method in WRITE_METHODS else None
         decision = decide(method, self.headers.get("Authorization"),
-                          parsed.path, self.policies, self.tokens, body)
+                          parsed.path, self.policies, self.tokens, body,
+                          parsed.query)
         status, payload, log_row = (decision["status"], decision["payload"],
                                     decision["log"])
+
+        # O6: decide() validated the lane params (step 1a) — re-parsed
+        # here so the fold branches read them without threading state
+        # through the pure brain's payload. Only for ALLOWED decisions:
+        # a refused request's query is already refused as-is, and
+        # re-parsing it would only re-fail (a 400 must not become a 500).
+        # Same pure function ran, so success is guaranteed; the except
+        # is a tripwire, not a fallback.
+        lane, scenario = LANE_PHYSICAL, None
+        if status in (200, 201):
+            try:
+                lane, scenario = parse_lane_params(parsed.query)
+            except SimLaneError as exc:  # impossible after decide() allowed
+                status = 500
+                payload = sim_error_payload(exc)
+                log_row["status"] = 500
+                log_row["decision"] = "refused"
+                log_row["why"] = (f"validated lane params no longer parse: "
+                                  f"{exc}")
 
         if status == 200 and parsed.path == ASK_PATH:
             # O5: the edge's OWN answer — grounded from the twin, spoken
@@ -782,6 +1160,31 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             # point is I/O, and a failure here is a 502, never a guess.
             status, payload = self._answer_ask(payload["question"],
                                                self.headers.get("Authorization"))
+            log_row["status"] = status
+            if status != 200:
+                log_row["decision"] = "refused"
+                log_row["why"] = payload["detail"]
+            body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
+            ctype = "application/json"
+        elif status == 200 and parsed.path == SIM_PATH:
+            # O6: the sim index — the edge's own artifact surface (scan
+            # + file reads, zero math). A failure names itself; the log
+            # carries the downgrade like the ask's 502 does.
+            status, payload = self._serve_sim_index()
+            log_row["status"] = status
+            if status != 200:
+                log_row["decision"] = "refused"
+                log_row["why"] = payload["detail"]
+            body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
+            ctype = "application/json"
+        elif status == 200 and lane == LANE_SIM:
+            # O6: lane=sim on /v1/events — the fold happens HERE, from
+            # the m5 artifacts. decide() already enforced the path and
+            # authorized read:sim; everything past this point is file
+            # I/O, and a failure names itself (404/502/503), never a
+            # silent physical answer.
+            status, payload = self._serve_sim_events(scenario,
+                                                     parsed.query)
             log_row["status"] = status
             if status != 200:
                 log_row["decision"] = "refused"
@@ -941,6 +1344,62 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             },
         }
 
+    def _serve_sim_events(self, scenario: str | None,
+                          query: str) -> tuple[int, dict]:
+        """lane=sim on /v1/events — the m5 fold. (status, payload).
+
+        decide() already enforced the path and authorized read:sim;
+        this method owns the artifact I/O and nothing else:
+          - no --sim-root configured  -> 503 (named, never a silent
+            physical answer)
+          - scenario given            -> its whatif-<slug> log
+            (unknown slug -> 404 naming the servable slugs)
+          - no scenario               -> the baseline sim log
+        Any fold failure is a SimLaneError carrying its own status
+        (400 bad params, 502 corrupt artifact) — passed through, never
+        swallowed into a 200.
+        """
+        if self.sim_root is None:
+            return 503, {"error": "unavailable",
+                         "detail": "the sim lane is not configured — start "
+                                   "the gateway with --sim-root pointing at "
+                                   "the m5 artifact root; the edge will not "
+                                   "answer from the physical lane in a SIM "
+                                   "badge"}
+        args = {k: v[-1] for k, v in parse_qs(query).items()}
+        try:
+            if scenario is not None:
+                base = self.sim_root / "sim-run" / f"whatif-{scenario}"
+                servable, _ = scan_sim_scenarios(self.sim_root)
+                if scenario not in servable:
+                    raise SimLaneError(
+                        f"no servable scenario named {scenario!r} — the "
+                        f"sim root serves: {sorted(servable) or '(none)'}",
+                        404)
+                log_path = base / "events.jsonl"
+            else:
+                log_path = self.sim_root / "sim-run" / "events.jsonl"
+            payload = fold_sim_events(log_path, args)
+        except SimLaneError as exc:
+            return exc.status, sim_error_payload(exc)
+        return 200, payload
+
+    def _serve_sim_index(self) -> tuple[int, dict]:
+        """GET /v1/sim — scenario menu + both deviation folds.
+
+        Pure artifact reads (build_sim_index); failures are SimLaneError
+        statuses (503 unconfigured, 502 corrupt artifact), named.
+        """
+        if self.sim_root is None:
+            return 503, {"error": "unavailable",
+                         "detail": "the sim lane is not configured — start "
+                                   "the gateway with --sim-root pointing at "
+                                   "the m5 artifact root"}
+        try:
+            return 200, build_sim_index(self.sim_root)
+        except SimLaneError as exc:
+            return exc.status, sim_error_payload(exc)
+
     def log_message(self, fmt, *args) -> None:  # quiet but honest
         print(f"m6-gateway: {self.address_string()} {fmt % args}",
               file=sys.stderr)
@@ -950,13 +1409,15 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
           host: str = "127.0.0.1", port: int = 8799,
           audit_path: str | Path | None = None,
           llm_url: str = LLM_URL_DEFAULT,
-          llm_model: str = LLM_MODEL_DEFAULT) -> ThreadingHTTPServer:
+          llm_model: str = LLM_MODEL_DEFAULT,
+          sim_root: str | Path | None = None) -> ThreadingHTTPServer:
     _GatewayHandler.policies = policies
     _GatewayHandler.tokens = tokens
     _GatewayHandler.upstream = upstream
     _GatewayHandler.audit_path = Path(audit_path) if audit_path else None
     _GatewayHandler.llm_url = llm_url
     _GatewayHandler.llm_model = llm_model
+    _GatewayHandler.sim_root = Path(sim_root) if sim_root else None
     server = ThreadingHTTPServer((host, port), _GatewayHandler)
     return server
 
@@ -992,6 +1453,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--llm-model", default=LLM_MODEL_DEFAULT,
                         help="the model name to ask (O5; default "
                              f"{LLM_MODEL_DEFAULT})")
+    parser.add_argument("--sim-root", default=None,
+                        help="m5 artifact root for the sim lane (O6): the "
+                             "gateway serves sim-run/events.jsonl (and "
+                             "whatif-*/ scenarios + deviation reports) "
+                             "read-only. Without it every sim-lane request "
+                             "answers 503 by name — the edge never answers "
+                             "from the physical lane under a SIM badge")
     args = parser.parse_args(argv)
 
     try:
@@ -1005,7 +1473,8 @@ def main(argv: list[str] | None = None) -> int:
     server = serve(policies, tokens, args.upstream,
                    host=args.host, port=args.port,
                    audit_path=args.audit_log,
-                   llm_url=args.llm_url, llm_model=args.llm_model)
+                   llm_url=args.llm_url, llm_model=args.llm_model,
+                   sim_root=args.sim_root)
     print(f"m6-gateway: authn+RBAC on http://{args.host}:{args.port} -> "
           f"{args.upstream} — {len(tokens)} token(s), "
           f"{len(policies['subjects'])} subject(s), fail-closed",
@@ -1032,4 +1501,10 @@ __all__ = [
     "AskError", "ASK_PATH", "ASK_ACTION", "ASK_MAX_QUESTION",
     "build_grounding", "build_ask_prompt", "extract_citations",
     "validate_citations", "llm_answer", "ASK_SYSTEM_PROMPT",
+    # O6 — the sim lane (pure brains; the handler owns the artifact I/O):
+    "SimLaneError", "sim_error_payload", "parse_lane_params",
+    "scan_sim_scenarios", "read_sim_log", "fold_sim_events",
+    "build_sim_index", "LANE_PARAM", "SCENARIO_PARAM", "LANES",
+    "LANE_PHYSICAL", "LANE_SIM", "SIM_PATH", "SIM_ACTION",
+    "SIM_FOLD_PATH", "SIM_SCENARIO_RE",
 ]
