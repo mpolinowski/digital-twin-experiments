@@ -57,20 +57,22 @@ test("every capability names a rung on the ladder", () => {
   }
 });
 
-test("Viewer carries no write, sim, or device/user capability — least privilege", () => {
+test("Viewer carries no write, sim, or device/user/name capability — least privilege", () => {
   assert.equal(can("viewer", "alarm:ack"), false);
   assert.equal(can("viewer", "alarm:resolve"), false);
   assert.equal(can("viewer", "sim:run"), false);
   assert.equal(can("viewer", "device:write"), false);
   assert.equal(can("viewer", "user:write"), false);
+  assert.equal(can("viewer", "name:write"), false);
 });
 
-test("Operator carries the alarm write path but not the sim lane or device/user writes", () => {
+test("Operator carries the alarm write path but not the sim lane or device/user/name writes", () => {
   assert.equal(can("operator", "alarm:ack"), true);
   assert.equal(can("operator", "alarm:resolve"), true);
   assert.equal(can("operator", "sim:run"), false);
   assert.equal(can("operator", "device:write"), false);
   assert.equal(can("operator", "user:write"), false);
+  assert.equal(can("operator", "name:write"), false);
 });
 
 test("Engineer carries everything shipped — the inclusion reading", () => {

@@ -20,6 +20,9 @@
 //      named, never hidden. Discovered-but-unplaced devices ride along
 //      for the add-device dialogue; they are NOT sidebar rows (a device
 //      that is not placed has no position on the floor to point at).
+//      Display names (#11) ride the same doc: every surface resolves
+//      through roomDisplayName/deviceDisplayName below — override first,
+//      fallback second, nothing re-derived.
 
 import type { DevicesResponse, PlacedDevice } from "./api/client.ts";
 
@@ -145,6 +148,44 @@ export function setPendingPlacement(
 export function onPendingPlacementChange(fn: () => void): () => void {
   pendingListeners.add(fn);
   return () => pendingListeners.delete(fn);
+}
+
+// --- display names (O7 #11) ---------------------------------------------------------------
+//
+// A name is an OVERRIDE, never a rename (Mike's ruling): the names doc
+// holds overrides keyed by room id / placement UUID, and every surface
+// resolves `override ?? fallback` — the layout's room label for rooms,
+// the device's announced id for items. Clearing an override restores
+// the fallback; nothing else re-derives anything.
+
+/** The override-first label for one floor ITEM: the names doc's override
+ * wins; without one (or with an empty one — the edge refuses empty
+ * names, the resolver does not take that on faith), the fallback: the
+ * device's announced id. Keyed by the ITEM's placement UUID, so two
+ * placements of one device carry separate names and a removed item's
+ * name dies with it (a re-place mints a new UUID). */
+export function deviceDisplayName(
+  doc: DevicesDoc,
+  placed: PlacedDevice,
+): string {
+  const override = doc.names.devices[placed.placement_id];
+  return override === undefined || override === ""
+    ? placed.device_id
+    : override;
+}
+
+/** The override-first label for one room: the names doc's override wins;
+ * without one, the layout's label. Rooms the layout cannot list never
+ * reach a surface, so no third fallback exists. */
+export function roomDisplayName(
+  doc: DevicesDoc,
+  roomId: string,
+  layoutLabel: string,
+): string {
+  const override = doc.names.rooms[roomId];
+  return override === undefined || override === ""
+    ? layoutLabel
+    : override;
 }
 
 // --- the nav fold ---------------------------------------------------------------------

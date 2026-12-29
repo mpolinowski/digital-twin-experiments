@@ -380,12 +380,15 @@ export interface DeviceUser {
 }
 
 /** The doc's honest reasons for anything missing — every lane that
- * stays empty says WHY, in words. */
+ * stays empty says WHY, in words. ``users_unapplied``/``names_unapplied``
+ * name the writes the fold could NOT apply (a rename of an absent user,
+ * a clear of a never-named room) — stated, never applied blind. */
 export interface DevicesNotes {
   writes: string;
   discovered: string;
   discovered_skipped?: string;
-  users_unapplied?: string;
+  users_unapplied?: string[];
+  names_unapplied?: string[];
   sidecar_skipped?: Record<string, number>;
 }
 
@@ -404,6 +407,17 @@ export interface DevicesResponse {
     levels: string[];
     bindable_subjects: string[] | null;
     users_version: number;
+    /** Display-name overrides (O7 #11) — the fold's own shape: rooms
+     * keyed by room id, devices keyed by the ITEM's placement UUID. A
+     * name is an OVERRIDE, never a rename: surfaces resolve
+     * ``display_name ?? layout label ?? device id`` and never
+     * re-derive anything else. Empty objects mean nothing is named. */
+    names: { rooms: Record<string, string>; devices: Record<string, string> };
+    /** The names doc's version — ONE counter over the whole doc (a
+     * write on any room or device advances it). The write body's
+     * ``base_version`` comes from here, so the edge agrees on every
+     * number (same discipline as ``users_version``). */
+    names_version: number;
     snap_grid_m: number;
     notes: DevicesNotes;
   };
@@ -438,4 +452,21 @@ export interface UserWriteBody {
   level?: string;
   subject?: string;
   new_username?: string;
+}
+
+/** The display-name write body (O7 #11) — the gateway's write:names
+ * contract. ``set`` overrides a name; ``clear`` restores the fallback
+ * (the layout's room label, or the device's announced id). A device is
+ * named by its PLACEMENT UUID — the floor item's identity (Mike's
+ * ruling): a name dies with its item, and two items announcing one
+ * device carry two names. ``base_version`` is the names doc's version
+ * (the doc's ``names_version`` — ONE counter over the whole doc); a
+ * stale base is refused with 409 naming the current one. ``name``
+ * rides set only and must be a non-empty string — an empty override is
+ * no override at all. */
+export interface NameWriteBody {
+  action: "set" | "clear";
+  target: { kind: "room" | "device"; id: string };
+  name?: string;
+  base_version: number;
 }

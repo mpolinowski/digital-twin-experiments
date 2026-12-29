@@ -35,7 +35,9 @@ import { t } from "../i18n/index.ts";
 import { buildNav, type NavModel } from "../nav.ts";
 import {
   buildDevicesNav,
+  deviceDisplayName,
   fmtReadingValue,
+  roomDisplayName,
   type DevicesDoc,
   type DevicesRoomNode,
   type RoomLabel,
@@ -67,6 +69,7 @@ import type {
   HealthResponse,
   HierarchyResponse,
   KpisResponse,
+  NameWriteBody,
   PerceptionLoad,
   PlacedDevice,
 } from "../api/client.ts";
@@ -95,7 +98,24 @@ export interface ShellCallbacks {
    * refetch itself fails; the caller renders THAT honestly (the write
    * landed, the surface did not refresh — ↻ is one click away). */
   onDevicesRefresh(): Promise<void>;
+  /** The display-name write (O7 #11): main.ts owns the transport and
+   * the post-write refetch; the shell owns the wording. Resolves —
+   * never rejects: a refusal comes back as the edge's words verbatim
+   * (409 names the current names version) and the row stays in edit
+   * mode so the operator can fix and retry. */
+  onNameWrite(body: NameWriteBody): Promise<NameWriteResult>;
 }
+
+/** The outcome of a display-name write (O7 #11) — three honest arms,
+ * because "it worked" and "it worked but the surface did not refresh"
+ * are different facts. ``saved`` re-renders the shell carrying the new
+ * name (the editing row is gone with it); ``savedRefreshFailed`` says
+ * so and leaves ↻ as the recovery; ``refused`` is the edge's refusal,
+ * verbatim. */
+export type NameWriteResult =
+  | { status: "saved" }
+  | { status: "savedRefreshFailed" }
+  | { status: "refused"; detail: string };
 
 /** Locale keys for the role labels — chrome strings, never data. */
 const ROLE_LABEL_KEY: Record<Role, string> = {
@@ -407,13 +427,185 @@ function sensorReadings(placed: PlacedDevice, devices: DevicesDoc): string | nul
   return parts.join(" · ");
 }
 
-function sensorItem(placed: PlacedDevice, devices: DevicesDoc): HTMLElement {
+// --- display names in the tree (O7 #11) ------------------------------------------------
+//
+// The pencil and the inline override form. Gating: the capability the
+// role ladder grants (absent, never greyed — DESIGN #4); the edge still
+// decides FOR REAL (write:names). A name is an override, never a
+// rename: the form edits the override, Clear restores the fallback, and
+// the row always renders through the resolver in devices.ts.
+
+/** What the pencil points at: the write target plus the two facts the
+ * form needs — the override that exists (null = nothing named) and the
+ * fallback that shows again when the override is cleared (the layout's
+ * room label, or the device's announced id). */
+interface RenameTarget {
+  kind: "room" | "device";
+  id: string;
+  current: string | null;
+  fallback: string;
+}
+
+/** The inline override form: input + Save/Cancel (+ Clear, only when an
+ * override exists). Submit posts through the callback; a refusal renders
+ * the edge's words verbatim and the form STAYS (fix and retry); a save
+ * re-renders the shell — the row comes back carrying the new name. An
+ * empty input is not pre-validated: the edge's own words on the empty
+ * override ARE the explanation. Escape cancels. */
+function renameForm(
+  target: RenameTarget,
+  devices: DevicesDoc,
+  cb: ShellCallbacks,
+  onClose: () => void,
+): HTMLElement {
+  const form = el("form", "nav-rename-form");
+  const input = el("input");
+  input.type = "text";
+  input.value = target.current ?? "";
+  // The placeholder IS the fallback — what shows again when the input
+  // is empty and the override is cleared. Data (layout label / device
+  // id), not chrome: it arrives from the doc, not from en.json.
+  input.placeholder = target.fallback;
+  input.spellcheck = false;
+  input.setAttribute("aria-label", t("nav.rename"));
+
+  const save = el("button", "nav-rename-save", t("nav.renameSave"));
+  save.type = "submit";
+  const cancel = el("button", "nav-rename-cancel", t("nav.renameCancel"));
+  cancel.type = "button";
+  const buttons: HTMLButtonElement[] = [save, cancel];
+  let clearBtn: HTMLButtonElement | null = null;
+  if (target.current !== null) {
+    const clear = el("button", "nav-rename-clear", t("nav.renameClear"));
+    clear.type = "button";
+    clear.title = t("nav.renameClearHint");
+    buttons.push(clear);
+    clearBtn = clear;
+    clear.addEventListener("click", () => {
+      void submitName({
+        action: "clear",
+        target: { kind: target.kind, id: target.id },
+        base_version: devices.names_version,
+      });
+    });
+  }
+  const error = el("div", "nav-rename-error");
+  error.hidden = true;
+
+  async function submitName(body: NameWriteBody): Promise<void> {
+    for (const b of buttons) b.disabled = true;
+    error.hidden = true;
+    const result = await cb.onNameWrite(body);
+    if (result.status === "saved") {
+      // The refetch re-rendered the shell: this row — and this form —
+      // are gone, carrying the new name. Nothing left to do.
+      return;
+    }
+    error.textContent =
+      result.status === "savedRefreshFailed"
+        ? t("nav.renameSavedRefreshFailed")
+        : result.detail;
+    error.hidden = false;
+    if (result.status === "savedRefreshFailed") {
+      // The write landed; a retry would apply it a second time. The
+      // ↻ button is the honest recovery — keep the form closed to saves.
+      return;
+    }
+    // Refused: the edge's words verbatim, the form stays — fix and retry.
+    for (const b of buttons) b.disabled = false;
+    input.focus();
+  }
+
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    void submitName({
+      action: "set",
+      target: { kind: target.kind, id: target.id },
+      name: input.value,
+      base_version: devices.names_version,
+    });
+  });
+  cancel.addEventListener("click", onClose);
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") onClose();
+  });
+  // The form never reaches the row's own click path — a sensor row's
+  // click opens P10; renaming must not.
+  form.addEventListener("click", (ev) => ev.stopPropagation());
+
+  form.appendChild(input);
+  form.appendChild(save);
+  form.appendChild(cancel);
+  if (clearBtn !== null) form.appendChild(clearBtn);
+  form.appendChild(error);
+  return form;
+}
+
+/** The pencil (O7 #11): the entry to the inline form on one row. Its
+ * click never reaches the row's own click path. The form opens under
+ * the row's label; the pencil steps aside until it closes. */
+function pencilButton(
+  row: HTMLElement,
+  target: RenameTarget,
+  devices: DevicesDoc,
+  cb: ShellCallbacks,
+): HTMLElement {
+  const btn = el("button", "nav-rename");
+  btn.type = "button";
+  btn.textContent = "✎";
+  btn.title = t("nav.rename");
+  btn.setAttribute("aria-label", t("nav.rename"));
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const form = renameForm(target, devices, cb, () => {
+      row.classList.remove("nav-renaming");
+      btn.hidden = false;
+      form.remove();
+    });
+    row.classList.add("nav-renaming");
+    btn.hidden = true;
+    row.appendChild(form);
+    form.querySelector("input")?.focus();
+  });
+  return btn;
+}
+
+/** The override the row would edit, or null — nothing named yet. */
+function currentOverride(
+  overrides: Record<string, string>,
+  id: string,
+): string | null {
+  return overrides[id] ?? null;
+}
+
+function sensorItem(
+  placed: PlacedDevice,
+  devices: DevicesDoc,
+  cb: ShellCallbacks,
+): HTMLElement {
   const item = el("li", "nav-item nav-sensor");
   item.dataset.deviceId = placed.device_id;
-  item.appendChild(el("span", "sensor-id", placed.device_id));
+  // The row shows the OVERRIDE-first name (#11) — the announced id
+  // stays in dataset + title, so provenance survives the override.
+  item.appendChild(el("span", "sensor-id", deviceDisplayName(devices, placed)));
   const readings = sensorReadings(placed, devices);
   if (readings !== null) {
     item.appendChild(el("span", "sensor-readings", readings));
+  }
+  if (can(currentRole(), "name:write")) {
+    item.appendChild(
+      pencilButton(
+        item,
+        {
+          kind: "device",
+          id: placed.placement_id,
+          current: currentOverride(devices.names.devices, placed.placement_id),
+          fallback: placed.device_id,
+        },
+        devices,
+        cb,
+      ),
+    );
   }
   // The click path opens P10's read-out visualization — registered?
   // then live; unregistered = present, labeled, inert (the discipline
@@ -430,22 +622,33 @@ function sensorItem(placed: PlacedDevice, devices: DevicesDoc): HTMLElement {
   return item;
 }
 
-function sensorList(sensors: PlacedDevice[], devices: DevicesDoc): HTMLElement {
+function sensorList(
+  sensors: PlacedDevice[],
+  devices: DevicesDoc,
+  cb: ShellCallbacks,
+): HTMLElement {
   const ul = el("ul", "nav-sensors");
   for (const placed of sensors) {
-    ul.appendChild(sensorItem(placed, devices));
+    ul.appendChild(sensorItem(placed, devices, cb));
   }
   return ul;
 }
 
 /** A room row: collapsed by default (or as the operator left it — the
  * open set survives re-renders, like the role), click toggles. An empty
- * room renders as an empty room: a fact, not a gap. */
-function roomItem(room: DevicesRoomNode, devices: DevicesDoc): HTMLElement {
+ * room renders as an empty room: a fact, not a gap. The label is the
+ * OVERRIDE-first name (#11); the pencil (engineer-only) edits the
+ * override beside it. */
+function roomItem(
+  room: DevicesRoomNode,
+  devices: DevicesDoc,
+  cb: ShellCallbacks,
+): HTMLElement {
   const li = el("li", "nav-room");
+  const head = el("div", "nav-room-head");
   const toggle = el("button", "nav-room-toggle");
   toggle.type = "button";
-  const label = `${room.label} (${room.sensors.length})`;
+  const label = `${roomDisplayName(devices, room.roomId, room.label)} (${room.sensors.length})`;
   const paint = (expanded: boolean): void => {
     toggle.textContent = `${expanded ? "▾" : "▸"} ${label}`;
     toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
@@ -456,7 +659,7 @@ function roomItem(room: DevicesRoomNode, devices: DevicesDoc): HTMLElement {
   // state lives here and the DOM follows it.)
   let open = expandedRooms.has(room.roomId);
   paint(open);
-  const sensors = sensorList(room.sensors, devices);
+  const sensors = sensorList(room.sensors, devices, cb);
   sensors.hidden = !open;
   toggle.addEventListener("click", () => {
     open = !open;
@@ -466,7 +669,23 @@ function roomItem(room: DevicesRoomNode, devices: DevicesDoc): HTMLElement {
     else expandedRooms.delete(room.roomId);
   });
   toggle.title = room.roomId;
-  li.appendChild(toggle);
+  head.appendChild(toggle);
+  if (can(currentRole(), "name:write")) {
+    head.appendChild(
+      pencilButton(
+        li,
+        {
+          kind: "room",
+          id: room.roomId,
+          current: currentOverride(devices.names.rooms, room.roomId),
+          fallback: room.label,
+        },
+        devices,
+        cb,
+      ),
+    );
+  }
+  li.appendChild(head);
   li.appendChild(sensors);
   return li;
 }
@@ -474,15 +693,20 @@ function roomItem(room: DevicesRoomNode, devices: DevicesDoc): HTMLElement {
 /** Placed devices the layout cannot place — their derived room is null,
  * or the layout failed to load so no containment answer exists. Named,
  * never hidden; always expanded (hiding placed devices is worse than an
- * ungrouped row). */
-function unassignedItem(sensors: PlacedDevice[], devices: DevicesDoc): HTMLElement {
+ * ungrouped row). The bucket itself is not nameable — it has no room id
+ * to name; the devices inside it carry their own overrides. */
+function unassignedItem(
+  sensors: PlacedDevice[],
+  devices: DevicesDoc,
+  cb: ShellCallbacks,
+): HTMLElement {
   const li = el("li", "nav-room nav-unassigned");
   li.appendChild(el("div", "nav-room-static", `${t("nav.unassigned")} (${sensors.length})`));
-  li.appendChild(sensorList(sensors, devices));
+  li.appendChild(sensorList(sensors, devices, cb));
   return li;
 }
 
-function sidebar(nav: NavModel, hierarchy: HierarchyResponse, devices: DevicesDoc, rooms: RoomLabel[] | null): HTMLElement {
+function sidebar(nav: NavModel, hierarchy: HierarchyResponse, devices: DevicesDoc, rooms: RoomLabel[] | null, cb: ShellCallbacks): HTMLElement {
   const aside = el("aside", "sidebar");
   aside.appendChild(el("div", "nav-heading", t("shell.nav")));
 
@@ -509,10 +733,10 @@ function sidebar(nav: NavModel, hierarchy: HierarchyResponse, devices: DevicesDo
     list.appendChild(el("li", "nav-note", t("nav.devicesNoLayout")));
   }
   for (const room of model.rooms) {
-    list.appendChild(roomItem(room, devices));
+    list.appendChild(roomItem(room, devices, cb));
   }
   if (model.unassigned.length > 0) {
-    list.appendChild(unassignedItem(model.unassigned, devices));
+    list.appendChild(unassignedItem(model.unassigned, devices, cb));
   }
 
   if (can(currentRole(), "device:write")) {
@@ -704,7 +928,7 @@ export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbac
   root.appendChild(header(data, cb));
 
   const body = el("div", "shell-body");
-  body.appendChild(sidebar(nav, data.hierarchy, data.devices, data.rooms));
+  body.appendChild(sidebar(nav, data.hierarchy, data.devices, data.rooms, cb));
   const content = el("div", "content");
   content.appendChild(kpiStrip(data.kpis));
 

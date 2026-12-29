@@ -67,7 +67,13 @@
     "manageDevicesInert": "Devices surface not registered yet",
     "users": "Users",
     "usersHint": "Add, rename, remove — each user binds to one gateway subject",
-    "usersInert": "Users surface not registered yet"
+    "usersInert": "Users surface not registered yet",
+    "rename": "Set display name",
+    "renameSave": "Save",
+    "renameCancel": "Cancel",
+    "renameClear": "Clear",
+    "renameClearHint": "Clear the override — the layout label (or the device id) shows again",
+    "renameSavedRefreshFailed": "Name saved — but the refresh failed. Use ↻ to reload."
   },
   "doorway": {
     "orders": "Orders",

@@ -5,16 +5,22 @@
 // as if it were live.
 
 import "./styles.css";
-import { getJson, ApiError } from "./api/client.ts";
+import { getJson, postJson, ApiError } from "./api/client.ts";
 import type {
   DevicesResponse,
   HealthResponse,
   HierarchyResponse,
   KpisResponse,
+  NameWriteBody,
   PerceptionHealthResponse,
   PerceptionLoad,
 } from "./api/client.ts";
-import { renderShell, destroyShell, type ShellData } from "./shell/shell.ts";
+import {
+  renderShell,
+  destroyShell,
+  type ShellData,
+  type NameWriteResult,
+} from "./shell/shell.ts";
 import { register } from "./registry/registry.ts";
 import { onRoleChange } from "./registry/roles.ts";
 import { setDevices, toRoomLabels, type RoomLabel } from "./devices.ts";
@@ -121,7 +127,11 @@ async function load(root: HTMLElement): Promise<void> {
       rooms,
     };
     lastData = data;
-    const callbacks = { onRefresh: () => void load(root), onDevicesRefresh: reloadDevices };
+    const callbacks = {
+      onRefresh: () => void load(root),
+      onDevicesRefresh: reloadDevices,
+      onNameWrite: writeName,
+    };
     rerender = () => {
       // Role changed: re-render under the cached data. If the data went
       // stale meanwhile, the ↻ button is one click away and tells the
@@ -153,6 +163,32 @@ async function reloadDevices(): Promise<void> {
   lastData = { ...lastData, devices: doc.devices };
   setDevices(doc.devices);
   rerender?.();
+}
+
+/** The display-name write (O7 #11): post it, refetch on success. The
+ * shell owns the wording; this owns the transport. A refusal comes back
+ * as the edge's words verbatim (409 names the current names version);
+ * a landed write refetches FIRST — the re-render carries the new name
+ * before the result resolves — and a landed-write-but-failed-refetch is
+ * its own honest arm (↻ is the recovery; a retry would apply twice). */
+async function writeName(body: NameWriteBody): Promise<NameWriteResult> {
+  try {
+    await postJson("/v1/names", body);
+  } catch (err) {
+    const detail =
+      err instanceof ApiError && err.detail !== null
+        ? err.detail
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    return { status: "refused", detail };
+  }
+  try {
+    await reloadDevices();
+    return { status: "saved" };
+  } catch {
+    return { status: "savedRefreshFailed" };
+  }
 }
 
 function boot(): void {

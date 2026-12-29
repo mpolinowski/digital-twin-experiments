@@ -8,9 +8,11 @@ import assert from "node:assert/strict";
 
 import {
   buildDevicesNav,
+  deviceDisplayName,
   fmtReadingValue,
   getDevices,
   onDevicesChange,
+  roomDisplayName,
   setDevices,
   toRoomLabels,
   type DevicesDoc,
@@ -54,6 +56,8 @@ function doc(overrides: Partial<DevicesDoc> = {}): DevicesDoc {
     levels: ["viewer", "operator", "engineer"],
     bindable_subjects: ["ops"],
     users_version: 1,
+    names: { rooms: {}, devices: {} },
+    names_version: 1,
     snap_grid_m: 0.25,
     notes: { writes: "w", discovered: "d" },
     ...overrides,
@@ -237,4 +241,55 @@ test("the mailbox installs, reads, and notifies — one writer, many readers", (
     setDevices(null);
   }
   assert.equal(seen.length, 2); // unsubscribed: the teardown is real
+});
+
+// --- display names (O7 #11): the override-first chain -------------------------------------
+
+test("roomDisplayName prefers the override over the layout label", () => {
+  const d = doc({
+    names: { rooms: { r1: "Lab" }, devices: {} },
+    names_version: 2,
+  });
+  assert.equal(roomDisplayName(d, "r1", "Room One"), "Lab");
+});
+
+test("roomDisplayName falls back to the layout label when nothing is named", () => {
+  assert.equal(roomDisplayName(doc(), "r1", "Room One"), "Room One");
+});
+
+test("deviceDisplayName prefers the override over the announced id", () => {
+  const p = placed("TEMP-01", "r1");
+  const d = doc({
+    names: { rooms: {}, devices: { [p.placement_id]: "Oven probe" } },
+    names_version: 3,
+  });
+  assert.equal(deviceDisplayName(d, p), "Oven probe");
+});
+
+test("deviceDisplayName keys by placement UUID — two placements of one device carry separate names", () => {
+  // Mike's ruling: the floor item is the placement. A name dies with
+  // its item; re-placing the same device mints a NEW item, and the old
+  // name never follows.
+  const a = placed("TEMP-01", "r1");
+  const b = placed("TEMP-01", "r2");
+  const d = doc({
+    names: { rooms: {}, devices: { [a.placement_id]: "Named one" } },
+    names_version: 4,
+  });
+  assert.equal(deviceDisplayName(d, a), "Named one");
+  assert.equal(deviceDisplayName(d, b), "TEMP-01");
+});
+
+test("an empty override is no override — the resolver does not take the edge's validation on faith", () => {
+  const p = placed("TEMP-01", "r1");
+  const d = doc({
+    names: { rooms: {}, devices: { [p.placement_id]: "" } },
+    names_version: 5,
+  });
+  assert.equal(deviceDisplayName(d, p), "TEMP-01");
+  const r = doc({
+    names: { rooms: { r1: "" }, devices: {} },
+    names_version: 6,
+  });
+  assert.equal(roomDisplayName(r, "r1", "Room One"), "Room One");
 });

@@ -65,6 +65,12 @@ export const CAPABILITY_RUNG = {
   // this keeps the offered surface honest (absent, never greyed).
   "device:write": "configure",
   "user:write": "configure",
+  // O7 #11: naming a room or a floor item is configure work — the same
+  // rung as the writes above (Mike's ruling: display names are overrides
+  // the engineer sets, the surface resolves). The edge decides FOR REAL
+  // (write:names, held by ops in policies.json); this keeps the offered
+  // surface honest (absent, never greyed).
+  "name:write": "configure",
 } as const;
 export type Capability = keyof typeof CAPABILITY_RUNG;
 

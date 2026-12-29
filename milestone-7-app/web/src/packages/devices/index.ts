@@ -46,6 +46,7 @@ import type {
 import type { Package, PopupOpener } from "../../registry/registry.ts";
 import { can, currentRole } from "../../registry/roles.ts";
 import {
+  deviceDisplayName,
   fmtReadingValue,
   getDevices,
   setPendingPlacement,
@@ -182,7 +183,9 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
     honestNote(body, `${t("devices.p10.noDevice")} · ${deviceId}`);
     return;
   }
-  setTitle(ctx, `${device.device_id} · ${t("devices.p10.title")}`);
+  // The title carries the OVERRIDE-first name (#11) — the announced id
+  // stays in the meta section below, verbatim from the record.
+  setTitle(ctx, `${deviceDisplayName(doc, device)} · ${t("devices.p10.title")}`);
 
   // --- meta: what the placement record says, verbatim -----------------------------
   const profile = profileById(doc, device.profile_id);
