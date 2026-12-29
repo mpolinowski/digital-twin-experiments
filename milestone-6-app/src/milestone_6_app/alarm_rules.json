@@ -1,0 +1,90 @@
+{
+  "schema": "alarm_rules/1",
+  "version": 1,
+  "note": "Alarm conditions as data, in the ThingBoard alarm-condition shape: ranges, schedule, severity tiers, duration debounce. The DETECTION logic stays code (scan()'s pure folds — the event shapes are the twin's contract); this doc declares what each rule is worth, when it may speak, and who hears it. load_rules() pins this doc against the code defaults and refuses drift (exit 2), so the doc is the declared source and the code the floor it stands on.",
+  "severity_tiers": ["high", "medium", "low"],
+  "schedule_note": "Schedule is data now, honored as data later: every rule ships 'always'. A time-window schedule needs a clock read, and scan() reads no clock — a windowed rule would break the pure fold, so windows are declared-but-inert until a scheduled scanner exists (flagged, not leaked in).",
+  "notify_note": "Notification targets are usernames from users.json (the alert-rules dropdown). DEACTIVATED today: no notifier exists, so every rule ships an empty notify list and the field carries no behaviour. It renders in the UI as present-but-inert — same discipline as the users menu's notification option.",
+  "rules": [
+    {
+      "id": "gate-failed",
+      "kind": "gate_failed",
+      "check": "gate",
+      "description": "An inspection recorded a gate other than pass — the floor's own verdict, surfaced verbatim.",
+      "condition": {
+        "event_type": "inspection_recorded",
+        "field": "gate",
+        "operator": "not_equals",
+        "value": "pass"
+      },
+      "severity": "high",
+      "schedule": "always",
+      "debounce_seconds": 0,
+      "notify": []
+    },
+    {
+      "id": "count-mismatch",
+      "kind": "count_mismatch",
+      "check": "counts",
+      "description": "A count check did not reconcile: counted != expected at a step boundary.",
+      "condition": {
+        "event_type": "count_checked",
+        "field": "counted",
+        "operator": "not_equals_field",
+        "value": "expected"
+      },
+      "severity": "high",
+      "schedule": "always",
+      "debounce_seconds": 0,
+      "notify": []
+    },
+    {
+      "id": "wip-age",
+      "kind": "wip_age_exceeded",
+      "check": "wip",
+      "description": "The oldest WIP unit has sat in the flow past the limit. Declared, not tuned: the committed shift's production window is 158 min; 120 is 'older than two hours of running' — a human should be able to say why.",
+      "condition": {
+        "metric": "wip_age_minutes",
+        "operator": "above",
+        "value": 120
+      },
+      "severity": "medium",
+      "schedule": "always",
+      "debounce_seconds": 0,
+      "notify": []
+    },
+    {
+      "id": "machine-down",
+      "kind": "machine_down",
+      "check": "state",
+      "description": "A work-center is in a down state at t, per the C2 fold. Remedial pages; planned informs — known schedule, surfaced, not paged.",
+      "condition": {
+        "metric": "machine_state",
+        "operator": "matches_prefix",
+        "value": "down_"
+      },
+      "severity": "low",
+      "severity_overrides": {
+        "down_remedial": "high",
+        "down_pre_planned": "low"
+      },
+      "schedule": "always",
+      "debounce_seconds": 0,
+      "notify": []
+    },
+    {
+      "id": "fold-rejection",
+      "kind": "fold_rejection",
+      "check": "state",
+      "description": "The fold recorded a rejection: the log asserted an illegal transition. The log and the twin disagree; a human reconciles.",
+      "condition": {
+        "event_type": "fold_rejection",
+        "operator": "exists"
+      },
+      "severity": "high",
+      "schedule": "always",
+      "debounce_seconds": 0,
+      "notify": []
+    }
+  ]
+}

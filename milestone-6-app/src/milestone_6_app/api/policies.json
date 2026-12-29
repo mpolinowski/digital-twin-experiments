@@ -4,14 +4,14 @@
   "default": "deny",
   "subjects": {
     "ops": {
-      "allow": ["read", "write:alarms"],
+      "allow": ["read", "write:alarms", "write:devices", "write:users"],
       "deny": [],
-      "note": "full read surface + the ONE narrow write (alarm ack/resolve) — the shift's own console"
+      "note": "full read surface + the three narrow writes (alarm ack/resolve, device placements, user roster) — the shift's own console"
     },
     "analytics": {
       "allow": ["read"],
-      "deny": ["read:findings", "read:audit"],
-      "note": "deny wins: findings AND the audit lane carry human decisions, analytics gets the folds but not the verdicts"
+      "deny": ["read:findings", "read:audit", "write:devices", "write:users"],
+      "note": "deny wins: findings AND the audit lane carry human decisions, analytics gets the folds but not the verdicts — and writes no device/user records either (the O7 lanes are ops-only)"
     },
     "contractor": {
       "allow": ["read:events", "read:health", "read:telemetry"],
@@ -20,9 +20,9 @@
     },
     "auditor": {
       "allow": ["read"],
-      "deny": ["read:kpis"],
-      "note": "deny wins: OEE is management's number, the audit reads the record instead"
+      "deny": ["read:kpis", "write:devices", "write:users"],
+      "note": "deny wins: OEE is management's number, the audit reads the record instead — and an auditor never edits the roster"
     }
   },
-  "write_note": "The twin's HTTP surface stays read-only by construction (non-GET is 405; the MCP surface has no write tool). The ONE write in the stack terminates at the m6 gateway — POST /v1/alarms/decisions (ack/resolve), action write:alarms, held by ops alone, denied by default-deny for everyone else. A decision appends one JSON line to the audit sidecar (run/audit.jsonl, read back via /v1/audit); the canonical log is NEVER written — its sha256 is identical before and after every decision ever recorded. O4 scope change, Mike-approved."
+  "write_note": "The twin's HTTP surface stays read-only by construction (non-GET is 405; the MCP surface has no write tool). The stack's writes terminate at the m6 gateway, held by ops alone and denied by default-deny for everyone else: POST /v1/alarms/decisions (O4: alarm ack/resolve, action write:alarms), POST /v1/devices/placements and POST /v1/users (the O7 device lane, Mike-approved: place/move/remove/config and add/rename/remove, actions write:devices / write:users). Every record appends one JSON line to the audit sidecar (run/audit.jsonl, read back via /v1/audit); the canonical log is NEVER written — its sha256 is identical before and after every record ever appended. The O7 lanes carry optimistic concurrency: each write names the base_version it was read against, the gateway folds the sidecar before deciding, and a stale base is a 409 naming the current version — no lock, no queue."
 }

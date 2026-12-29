@@ -19,11 +19,11 @@ Checks — every one a pure fold of (events, t), no clock reads:
                             surfaces it verbatim.
 2. ``count_mismatch``     — ``count_checked`` counted != expected.
                             high. The boundary did not reconcile.
-3. ``wip_age_exceeded``   — the oldest WIP entity older than
-                            ``WIP_AGE_LIMIT_MIN`` (declared constant:
-                            the shift's production window is ~2.6h;
-                            anything sitting in the flow past 2h is
-                            worth a human glance). medium.
+3. ``wip_age_exceeded``   — the oldest WIP entity older than the
+                             declared limit (O7: ``alarm_rules.json``
+                             declares it — 120; the code constant is
+                             the shipped value and the parity anchor,
+                             the doc is the declared source). medium.
 4. ``machine_down``       — a work-center in a down state at t, per the
                             C2 fold. ``down_remedial`` is high;
                             ``down_pre_planned`` is low (known schedule —
@@ -111,25 +111,133 @@ TEMPLATES: dict[str, tuple[str, str, tuple[str, str]]] = {
 }
 
 # machine_down severity is per-state (remedial pages, planned informs);
-# the table default is low, scan() overrides for down_remedial.
+# the table default is low, scan() overrides for down_remedial. The rule
+# doc declares the same mapping; load_rules() pins the two, so a doc
+# edit that forgets the code (or vice versa) is refused, not drifted.
 _STATE_SEVERITY = {"down_remedial": "high", "down_pre_planned": "low"}
+
+RULES_PATH = Path(__file__).resolve().parent / "alarm_rules.json"
 
 
 class AlarmError(ValueError):
     """The log cannot yield an honest alarm — broken refs or contract drift."""
 
 
+def load_rules(path: str | Path | None = None) -> dict[str, dict]:
+    """The alarm rule doc, keyed by kind — and pinned against the code.
+
+    O7 scope change (Mike-approved): severity, threshold, schedule,
+    debounce and notification targets live in ``alarm_rules.json`` (the
+    ThingBoard alarm-condition shape) as data. The detection logic stays
+    code — the event shapes are the twin's contract. This loader is the
+    contract between them: every kind in TEMPLATES must have exactly one
+    rule, severities must match the shipped table, the WIP limit must
+    match the declared constant, and machine_down's per-state overrides
+    must match _STATE_SEVERITY. Drift anywhere is an AlarmError (the
+    CLI turns it into exit 2) — a rule doc is data, not a license to
+    disagree with the code that fires it.
+    """
+    doc_path = Path(path) if path else RULES_PATH
+    try:
+        doc = json.loads(doc_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise AlarmError(f"rule doc missing: {doc_path}") from exc
+    except json.JSONDecodeError as exc:
+        raise AlarmError(f"rule doc is not valid JSON ({doc_path}): {exc}") \
+            from exc
+    if not isinstance(doc, dict) or doc.get("schema") != "alarm_rules/1":
+        raise AlarmError(f"{doc_path}: not an alarm_rules/1 doc")
+    if doc.get("severity_tiers") != list(SEVERITIES):
+        raise AlarmError(f"{doc_path}: severity_tiers must be "
+                         f"{list(SEVERITIES)}")
+    rules = doc.get("rules")
+    if not isinstance(rules, list) or not rules:
+        raise AlarmError(f"{doc_path}: 'rules' must be a non-empty list")
+    out: dict[str, dict] = {}
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise AlarmError(f"{doc_path}: every rule must be an object")
+        kind = rule.get("kind")
+        if kind not in TEMPLATES:
+            raise AlarmError(f"{doc_path}: rule kind {kind!r} is not a check "
+                             "the twin fires — unknown kinds are refused, "
+                             "not ignored")
+        if kind in out:
+            raise AlarmError(f"{doc_path}: duplicate rule for {kind!r}")
+        rid = rule.get("id")
+        if not isinstance(rid, str) or not rid.strip():
+            raise AlarmError(f"{doc_path}: rule for {kind!r} needs a non-empty 'id'")
+        severity = rule.get("severity")
+        if severity not in SEVERITIES:
+            raise AlarmError(f"{doc_path}: rule {rid!r} severity {severity!r} "
+                             f"must be one of {list(SEVERITIES)}")
+        if severity != TEMPLATES[kind][0]:
+            raise AlarmError(f"{doc_path}: rule {rid!r} severity {severity!r} "
+                             f"drifts from the shipped table ({TEMPLATES[kind][0]!r})")
+        if not isinstance(rule.get("check"), str) or not rule["check"]:
+            raise AlarmError(f"{doc_path}: rule {rid!r} needs a 'check' name")
+        if not isinstance(rule.get("schedule"), str) or not rule["schedule"]:
+            raise AlarmError(f"{doc_path}: rule {rid!r} needs a 'schedule'")
+        debounce = rule.get("debounce_seconds")
+        if not isinstance(debounce, (int, float)) or isinstance(debounce, bool) \
+                or debounce < 0:
+            raise AlarmError(f"{doc_path}: rule {rid!r} debounce_seconds must "
+                             "be a number >= 0")
+        if not isinstance(rule.get("notify"), list):
+            raise AlarmError(f"{doc_path}: rule {rid!r} 'notify' must be a list")
+        condition = rule.get("condition")
+        if not isinstance(condition, dict) or not condition:
+            raise AlarmError(f"{doc_path}: rule {rid!r} needs a 'condition' object")
+        if kind == "machine_down":
+            overrides = rule.get("severity_overrides")
+            if overrides != _STATE_SEVERITY:
+                raise AlarmError(f"{doc_path}: rule {rid!r} severity_overrides "
+                                 f"drift from the shipped per-state table "
+                                 f"({_STATE_SEVERITY!r})")
+        if kind == "wip_age_exceeded":
+            limit = condition.get("value")
+            if not isinstance(limit, (int, float)) or isinstance(limit, bool) \
+                    or limit <= 0:
+                raise AlarmError(f"{doc_path}: rule {rid!r} condition value "
+                                 "must be a positive number")
+            if limit != WIP_AGE_LIMIT_MIN:
+                raise AlarmError(f"{doc_path}: rule {rid!r} WIP limit "
+                                 f"{limit!r} drifts from the declared constant "
+                                 f"({WIP_AGE_LIMIT_MIN}) — change both, or "
+                                 "change your mind")
+        out[kind] = rule
+    missing = sorted(set(TEMPLATES) - set(out))
+    if missing:
+        raise AlarmError(f"{doc_path}: no rule for check(s) "
+                         f"{', '.join(missing)} — every kind the twin fires "
+                         "needs a declared rule")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # detection — pure folds of (events, t)
 # ---------------------------------------------------------------------------
 def scan(records: list[tuple[int, dict]], tree: dict, *,
-         t: str | None = None) -> list[dict]:
+         t: str | None = None,
+         rules: dict[str, dict] | None = None) -> list[dict]:
     """Run every check in fixed order; deterministic for a given log.
 
     Returns violations as dicts (kind, subject, severity, fields,
     evidence, check) — the m1 watchdog's violation shape. No writes, no
     clock reads: the same log folds to the same violations, every time.
+
+    ``rules`` (O7) is the loaded rule doc keyed by kind — severity and
+    the WIP limit come from it, not from code constants. Default: the
+    packaged doc. A caller-supplied dict must cover every kind the twin
+    fires (missing kinds are an AlarmError, never a silent skip).
     """
+    if rules is None:
+        rules = load_rules()
+    missing = sorted(set(TEMPLATES) - set(rules))
+    if missing:
+        raise AlarmError(f"rule set is missing check(s): {', '.join(missing)} — "
+                         "every kind the twin fires needs a declared rule")
+    wip_limit = rules["wip_age_exceeded"]["condition"]["value"]
     if t is None:
         t = records[-1][1]["at"] if records else None
     violations: list[dict] = []
@@ -179,7 +287,7 @@ def scan(records: list[tuple[int, dict]], tree: dict, *,
     if t is not None:
         wip = kpi.wip_at(records, tree, t)
         oldest = wip.get("oldest")
-        if oldest and oldest["age_minutes"] > WIP_AGE_LIMIT_MIN:
+        if oldest and oldest["age_minutes"] > wip_limit:
             violations.append({
                 "kind": "wip_age_exceeded",
                 "subject": oldest["entity_id"],
@@ -187,7 +295,7 @@ def scan(records: list[tuple[int, dict]], tree: dict, *,
                 "fields": {"entity_id": oldest["entity_id"],
                            "kind": oldest["kind"],
                            "age_minutes": oldest["age_minutes"],
-                           "limit": WIP_AGE_LIMIT_MIN},
+                           "limit": wip_limit},
                 "evidence": {"event_ids": [], "lines": [],
                              "as_of": t},
             })
@@ -221,9 +329,11 @@ def scan(records: list[tuple[int, dict]], tree: dict, *,
                          "lines": [src.get("line")] if src else []},
         })
 
-    # Severity: the check's own, else the template default (m1 pattern).
+    # Severity: the rule doc's, unless the check declared its own
+    # (machine_down's per-state override — O7: the doc pins that table
+    # too, so the two can never drift apart silently).
     for v in violations:
-        v["severity"] = v.get("severity") or TEMPLATES[v["kind"]][0]
+        v["severity"] = v.get("severity") or rules[v["kind"]]["severity"]
     return violations
 
 
@@ -318,12 +428,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--findings-out", default=None,
                    help="append new findings to this sidecar (JSONL); "
                         "without it the scan is read-only")
+    p.add_argument("--rules", default=None,
+                   help="rule doc (default: the packaged alarm_rules.json) — "
+                        "severity, WIP limit, schedule and debounce as data; "
+                        "a doc that drifts from the code's contract is "
+                        "refused (exit 2)")
     args = parser.parse_args(argv)
 
     try:
         records = list(iter_jsonl(args.events))
         tree = hierarchy.load_hierarchy()
-        violations = scan(records, tree, t=args.as_of)
+        rules = load_rules(args.rules)
+        violations = scan(records, tree, t=args.as_of, rules=rules)
         result = {"as_of": args.as_of or (records[-1][1]["at"] if records
                                           else None),
                   "violations": violations, "findings_created": []}
@@ -350,5 +466,6 @@ if __name__ == "__main__":
 
 __all__ = [
     "WIP_AGE_LIMIT_MIN", "SEVERITIES", "TEMPLATES", "AlarmError",
+    "load_rules", "RULES_PATH",
     "scan", "compose", "report", "main",
 ]

@@ -51,6 +51,11 @@ ACTIONS = [
     "read:health", "read:hierarchy", "read:entity", "read:lineage",
     "read:state", "read:events", "read:kpis", "read:alarms",
     "read:findings", "read:audit", "read:telemetry",
+    # O7 scope change (Mike-approved): the device lane. read:devices is
+    # covered by the ops/analytics/auditor "read" prefix (the contractor's
+    # narrow grant does not reach it — same spirit as the derived-state
+    # reads); the two write actions are the gateway's O7 lanes, ops-only.
+    "read:devices", "write:devices", "write:users",
 ]
 
 # Dev tokens — the same shape .env.example ships (config, not code).
@@ -148,28 +153,34 @@ def test_route_action_prefix_and_unknown_paths():
 # the policy matrix — the edge's decisions, as data (m4's C4 test, ported)
 # ---------------------------------------------------------------------------
 def test_policy_matrix_every_subject_every_action(policies):
-    # ops: full read surface.
+    # ops: full read surface + the three narrow writes.
     for action in ACTIONS:
         allowed, why = gateway.authorize(policies, "ops", action)
         assert allowed, why
 
     # contractor: raw log + liveness only — everything else falls through
-    # to default-deny.
+    # to default-deny (the O7 writes included: the narrow allow never
+    # widens).
     contractor_allowed = {"read:events", "read:health", "read:telemetry"}
     for action in ACTIONS:
         allowed, _ = gateway.authorize(policies, "contractor", action)
         assert allowed == (action in contractor_allowed), action
 
-    # analytics: deny wins over its broad allow.
+    # analytics: deny wins over its broad allow — the verdict lanes AND
+    # the O7 device/user writes are denied (the writes would fall through
+    # to default-deny anyway; the explicit deny states the intent).
     for action in ACTIONS:
         allowed, _ = gateway.authorize(policies, "analytics", action)
-        assert allowed == (action not in ("read:findings", "read:audit")), \
+        assert allowed == (action not in ("read:findings", "read:audit",
+                                          "write:devices", "write:users")), \
             action
 
-    # auditor: deny wins over its broad allow.
+    # auditor: deny wins over its broad allow — same two O7 writes.
     for action in ACTIONS:
         allowed, _ = gateway.authorize(policies, "auditor", action)
-        assert allowed == (action != "read:kpis"), action
+        assert allowed == (action not in ("read:kpis",
+                                          "write:devices", "write:users")), \
+            action
 
 
 def test_unknown_subject_is_default_deny(policies):
@@ -240,7 +251,7 @@ def test_decide_matrix(policies, tokens):
 
 
 # ---------------------------------------------------------------------------
-# O4 — the ONE write: alarm ack/resolve, decided at the edge, pure
+# O4 — alarm ack/resolve: decided at the edge, pure
 # ---------------------------------------------------------------------------
 def test_narrow_write_decision_matrix_is_pure(policies, tokens):
     # The order is the contract: authn BEFORE method BEFORE authz BEFORE
@@ -306,18 +317,336 @@ def test_narrow_write_decision_matrix_is_pure(policies, tokens):
         assert why in got["payload"]["detail"]
 
 
-def test_the_stack_has_exactly_one_write_path(policies, tokens):
-    # O4 widened the surface by EXACTLY ONE path. The write map is one
-    # entry, deliberately NOT in ACTION_MAP (the edge's own surface —
-    # never forwarded to the twin), and every OTHER path still refuses
-    # writes before they can reach the read-only twin.
-    assert gateway.WRITE_PATHS == {"/v1/alarms/decisions": "write:alarms"}
-    assert "/v1/alarms/decisions" not in gateway.ACTION_MAP
+def test_the_stack_write_paths_terminate_at_the_edge(policies, tokens):
+    # O4 widened the surface by one path; O7 widened it by two more. The
+    # write map holds exactly those three, deliberately NOT in ACTION_MAP
+    # (the edge's own surface — never forwarded to the twin), and every
+    # OTHER path still refuses writes before they can reach the
+    # read-only twin.
+    assert gateway.WRITE_PATHS == {
+        "/v1/alarms/decisions": "write:alarms",
+        "/v1/devices/placements": "write:devices",
+        "/v1/users": "write:users",
+    }
+    for path in gateway.WRITE_PATHS:
+        assert path not in gateway.ACTION_MAP
     ok = "Bearer tok-ops"
     for method, path in [("PUT", "/v1/entities"), ("POST", "/v1/findings"),
                          ("DELETE", "/v1/health"), ("PATCH", "/v1/audit")]:
         d = gateway.decide(method, ok, path, policies, tokens)
         assert d["status"] == 405, (method, path)
+    # A read of a write-only path is not a route the twin serves either:
+    # no action, no grant, fail-closed — same as any unknown path.
+    d = gateway.decide("GET", ok, "/v1/devices/placements", policies, tokens)
+    assert d["status"] == 403
+    assert "no policy action" in d["payload"]["detail"]
+
+
+# ---------------------------------------------------------------------------
+# O7 — the device/user lanes: writes at the edge, versions in the fold
+# ---------------------------------------------------------------------------
+# The order is the same contract as O4 — authn BEFORE method BEFORE
+# authz BEFORE body shape — with ONE addition the O4 lane never needed:
+# the optimistic-concurrency check. A body the shape-validator accepts
+# still dies 503 (no lane to verify against) or 409 (stale base) before
+# it earns a 201. The edge validates SHAPE and records what a human
+# decided; it knows NO device ids and NO roster — a write the fold
+# cannot apply (a move against an unknown device) is named THERE, in
+# the doc's notes. The ONE exception is 'subject': every user binds to
+# a policies.json subject, and that IS the edge's own fact.
+
+DEVICE_PLACE_BODY = json.dumps({
+    "action": "place", "device_id": "wc-01",
+    "point": {"x": 3.0, "y": 0.5}, "base_version": 0})
+USER_ADD_BODY = json.dumps({
+    "action": "add", "username": "mia", "level": "operator",
+    "subject": "ops", "base_version": 1})
+FRESH_VERSIONS = {"devices": {}, "users": 1}
+
+
+def test_device_write_decision_matrix_is_pure(policies, tokens):
+    # WHEN a stranger posts to the placement lane:
+    stranger = gateway.decide("POST", "Bearer no-such-token",
+                              "/v1/devices/placements", policies, tokens,
+                              DEVICE_PLACE_BODY)
+    # THEN 401 — authn first, on every write path:
+    assert stranger["status"] == 401
+    assert stranger["log"]["subject"] is None
+
+    # WHEN a non-ops subject posts (all three are denied — contractor by
+    # its narrow allow, analytics/auditor by explicit deny):
+    for token, subject in [("tok-con", "contractor"),
+                           ("tok-analytics", "analytics"),
+                           ("tok-auditor", "auditor")]:
+        d = gateway.decide("POST", f"Bearer {token}",
+                           "/v1/devices/placements", policies, tokens,
+                           DEVICE_PLACE_BODY)
+        assert d["status"] == 403, subject
+        assert "write:devices" in d["payload"]["detail"]
+
+    # WHEN the wrong verb targets the path:
+    wrong_verb = gateway.decide("DELETE", "Bearer tok-ops",
+                                "/v1/devices/placements", policies, tokens,
+                                DEVICE_PLACE_BODY)
+    # THEN 405 naming THIS endpoint — never a guess at another write:
+    assert wrong_verb["status"] == 405
+    assert "device placement endpoint is POST-only" \
+        in wrong_verb["payload"]["detail"]
+
+    # WHEN the body is garbage — each case 400 naming the problem:
+    for bad, why in [
+            (None, "needs a JSON body"),
+            ("not json", "not valid JSON"),
+            ('[1,2]', "must be a JSON object"),
+            (json.dumps({"action": "launch", "device_id": "x",
+                         "point": {"x": 0, "y": 0}, "base_version": 0}),
+             "'action' must be one of"),
+            (json.dumps({"action": "place", "device_id": "  ",
+                         "point": {"x": 0, "y": 0}, "base_version": 0}),
+             "'device_id' must be a non-empty string"),
+            (json.dumps({"action": "place", "device_id": "x",
+                         "point": {"x": 0, "y": 0}}),
+             "'base_version' must be a non-negative integer"),
+            (json.dumps({"action": "place", "device_id": "x",
+                         "point": {"x": 0, "y": 0},
+                         "base_version": True}),
+             "'base_version' must be a non-negative integer"),
+            (json.dumps({"action": "place", "device_id": "x",
+                         "base_version": 0}),
+             "'point' must be an object"),
+            # json.loads parses NaN/Infinity literals — neither is a
+            # coordinate (the isinstance(True, int) footgun, too):
+            ('{"action": "place", "device_id": "x", "point": {"x": NaN, '
+             '"y": 0}, "base_version": 0}',
+             "'point.x' must be a finite number"),
+            ('{"action": "place", "device_id": "x", "point": {"x": 1, '
+             '"y": Infinity}, "base_version": 0}',
+             "'point.y' must be a finite number"),
+            (json.dumps({"action": "place", "device_id": "x",
+                         "point": {"x": 0, "y": 0}, "base_version": 0,
+                         "profile_id": 7}),
+             "'profile_id' must be a non-empty string"),
+            (json.dumps({"action": "place", "device_id": "x",
+                         "point": {"x": 0, "y": 0}, "base_version": 0,
+                         "config": [1, 2]}),
+             "'config' must be an object"),
+            (json.dumps({"action": "config", "device_id": "x",
+                         "base_version": 0}),
+             "a config write needs 'config' to be an object"),
+    ]:
+        got = gateway.decide("POST", "Bearer tok-ops",
+                             "/v1/devices/placements", policies, tokens, bad,
+                             versions=FRESH_VERSIONS)
+        assert got["status"] == 400, bad
+        assert why in got["payload"]["detail"]
+
+    # WHEN there is no lane to verify against (versions=None — absent or
+    # unreadable):
+    no_lane = gateway.decide("POST", "Bearer tok-ops",
+                             "/v1/devices/placements", policies, tokens,
+                             DEVICE_PLACE_BODY, versions=None)
+    # THEN 503 — the edge refuses a write it cannot verify, never
+    # verifies blind:
+    assert no_lane["status"] == 503
+    assert "audit sidecar" in no_lane["payload"]["detail"]
+
+    # WHEN the base is stale (the doc moved on since the client read it):
+    stale = gateway.decide("POST", "Bearer tok-ops",
+                           "/v1/devices/placements", policies, tokens,
+                           DEVICE_PLACE_BODY,
+                           versions={"devices": {"wc-01": 3}, "users": 1})
+    # THEN 409 naming the CURRENT version — the client re-reads and
+    # retries; the edge records no stale write:
+    assert stale["status"] == 409
+    assert stale["log"]["decision"] == "conflict"
+    assert "stale base_version" in stale["payload"]["detail"]
+    assert "version 3" in stale["payload"]["detail"]
+
+    # WHEN ops posts a well-formed place against a fresh lane:
+    granted = gateway.decide("POST", "Bearer tok-ops",
+                             "/v1/devices/placements", policies, tokens,
+                             DEVICE_PLACE_BODY, versions=FRESH_VERSIONS)
+    # THEN 201 carrying the record itself — actor and clock stamped by
+    # the edge, base_version kept as provenance, version = base + 1:
+    assert granted["status"] == 201
+    record = granted["payload"]
+    assert record["actor"] == "ops"
+    assert record["action"] == "place"
+    assert record["device_id"] == "wc-01"
+    assert record["point"] == {"x": 3.0, "y": 0.5}
+    assert record["base_version"] == 0
+    assert record["version"] == 1
+    assert record["origin"] == "ui"
+    assert record["at"], "the edge stamps the clock, not the client"
+    assert granted["log"]["decision"] == "allow"
+    assert granted["log"]["action"] == "write:devices"
+
+    # AND the counter is per-device: another device's write does not
+    # collide (each device starts at 0 — the seeds place nobody):
+    other = json.dumps({"action": "place", "device_id": "pin-02",
+                        "point": {"x": 0.25, "y": -1.25},
+                        "base_version": 0})
+    d = gateway.decide("POST", "Bearer tok-ops",
+                       "/v1/devices/placements", policies, tokens, other,
+                       versions={"devices": {"wc-01": 9}, "users": 1})
+    assert d["status"] == 201 and d["payload"]["version"] == 1
+
+
+def test_user_write_decision_matrix_is_pure(policies, tokens):
+    # WHEN a stranger posts to the users lane:
+    assert gateway.decide("POST", "Bearer no-such-token", "/v1/users",
+                          policies, tokens, USER_ADD_BODY)["status"] == 401
+
+    # WHEN a non-ops subject posts:
+    for token, subject in [("tok-con", "contractor"),
+                           ("tok-analytics", "analytics"),
+                           ("tok-auditor", "auditor")]:
+        d = gateway.decide("POST", f"Bearer {token}", "/v1/users",
+                           policies, tokens, USER_ADD_BODY)
+        assert d["status"] == 403, subject
+        assert "write:users" in d["payload"]["detail"]
+
+    # WHEN the wrong verb targets the path:
+    wrong_verb = gateway.decide("DELETE", "Bearer tok-ops", "/v1/users",
+                                policies, tokens, USER_ADD_BODY)
+    assert wrong_verb["status"] == 405
+    assert "users endpoint is POST-only" in wrong_verb["payload"]["detail"]
+
+    # WHEN the body is garbage — each case 400 naming the problem:
+    for bad, why in [
+            (None, "needs a JSON body"),
+            ("not json", "not valid JSON"),
+            ('{"action": "delete", "username": "x", "base_version": 1}',
+             "'action' must be one of"),
+            (json.dumps({"action": "add", "username": "",
+                         "level": "operator", "subject": "ops",
+                         "base_version": 1}),
+             "'username' must be a non-empty string"),
+            (json.dumps({"action": "add", "username": "x", "subject": "ops",
+                         "base_version": 1}),
+             "an 'add' needs 'level'"),
+            (json.dumps({"action": "add", "username": "x", "level": "  ",
+                         "subject": "ops", "base_version": 1}),
+             "an 'add' needs 'level'"),
+            # The ONE shape check that is the edge's own fact: every
+            # user binds to a policies.json subject. A ghost binding
+            # would grant nothing forever — named, with the known
+            # subjects, never guessed at.
+            (json.dumps({"action": "add", "username": "x",
+                         "level": "operator", "subject": "ghost",
+                         "base_version": 1}),
+             "'subject' must be a policies.json subject"),
+            (json.dumps({"action": "rename", "username": "x",
+                         "base_version": 1}),
+             "'new_username' must be a non-empty string"),
+    ]:
+        got = gateway.decide("POST", "Bearer tok-ops", "/v1/users",
+                             policies, tokens, bad, versions=FRESH_VERSIONS)
+        assert got["status"] == 400, bad
+        assert why in got["payload"]["detail"]
+
+    # WHEN there is no lane, or the roster moved on:
+    assert gateway.decide("POST", "Bearer tok-ops", "/v1/users",
+                          policies, tokens, USER_ADD_BODY,
+                          versions=None)["status"] == 503
+    stale = gateway.decide("POST", "Bearer tok-ops", "/v1/users",
+                           policies, tokens, USER_ADD_BODY,
+                           versions={"devices": {}, "users": 4})
+    assert stale["status"] == 409
+    assert "user 'mia' is at version 4" in stale["payload"]["detail"]
+
+    # WHEN ops adds a well-formed user against the seed's version:
+    granted = gateway.decide("POST", "Bearer tok-ops", "/v1/users",
+                             policies, tokens, USER_ADD_BODY,
+                             versions=FRESH_VERSIONS)
+    # THEN 201 — the roster counter is DOC-level (the seed IS version
+    # 1), and the record carries the level and the subject binding as
+    # given (the ladder's vocabulary is the twin's data, not the edge's):
+    assert granted["status"] == 201
+    record = granted["payload"]
+    assert record["username"] == "mia"
+    assert record["level"] == "operator"
+    assert record["subject"] == "ops"
+    assert record["base_version"] == 1 and record["version"] == 2
+    assert record["origin"] == "ui"
+
+
+def test_sidecar_versions_fold_is_honest(tmp_path, capsys):
+    # The handler's fold: ONE fact — what version is each doc at. The
+    # same discipline as the twin's store, mirrored in stdlib (the
+    # gateway cannot import it): torn LAST line is a crash remnant,
+    # dropped loudly; corruption ANYWHERE ELSE refuses the lane.
+    lane = tmp_path / "audit.jsonl"
+
+    # No lane configured -> None (decide() answers 503, never guesses):
+    assert gateway._sidecar_versions(None) is None
+
+    # Missing file -> empty state: legitimate — no write has ever
+    # landed; every device sits at 0, the users doc at the seed's 1:
+    assert gateway._sidecar_versions(lane) == {"devices": {}, "users": 1}
+
+    def line(**rec):
+        return json.dumps(rec) + "\n"
+
+    lane.write_text(
+        line(action="ack", target={"kind": "violation", "id": "x#1"},
+             actor="ops", origin="ui")          # O4: not a version
+        + line(action="place", device_id="wc-01", version=1)
+        + line(action="place", device_id="pin-02", version=1)
+        + line(action="config", device_id="wc-01", version=2)
+        + line(action="remove", device_id="pin-02", version=3)
+        + line(action="place", device_id="wc-01", version=4)
+        + line(action="add", username="mia", version=2)
+        + line(action="rename", username="mia", version=3),
+        encoding="utf-8")
+    # THEN the MAX per device across ALL records — including the
+    # removed one, whose counter still advanced (re-placing needs the
+    # current base) — and the doc-level users counter:
+    assert gateway._sidecar_versions(lane) == {
+        "devices": {"wc-01": 4, "pin-02": 3}, "users": 3}
+
+    # Malformed shapes contribute nothing — the twin's fold names them
+    # in the doc's notes; this fold only counts versions:
+    lane.write_text(
+        line(action="place", device_id="wc-01", version=0)      # < 1
+        + line(action="place", device_id="wc-01", version=True)  # bool
+        + line(action="place", device_id="", version=2)          # empty id
+        + '[1,2]\n'                                              # not dict
+        + line(action="place", device_id="ok-01", version=1),
+        encoding="utf-8")
+    assert gateway._sidecar_versions(lane) == {
+        "devices": {"ok-01": 1}, "users": 1}
+
+    # A torn LAST line (mid-write flush remnant): dropped with a
+    # warning, the fold still answers from what committed:
+    lane.write_text(line(action="place", device_id="wc-01", version=1)
+                    + '{"action": "place", "devi', encoding="utf-8")
+    assert gateway._sidecar_versions(lane) == {
+        "devices": {"wc-01": 1}, "users": 1}
+    assert "torn last line" in capsys.readouterr().err
+
+    # Corruption ANYWHERE ELSE is a real hole — the lane refuses:
+    lane.write_text(line(action="place", device_id="a", version=1)
+                    + "{broken mid-file}\n"
+                    + line(action="place", device_id="b", version=2),
+                    encoding="utf-8")
+    assert gateway._sidecar_versions(lane) is None
+    assert "corrupt" in capsys.readouterr().err
+
+
+def test_gateway_write_vocabularies_match_the_twin_devices_module():
+    # The devices module promises it: the gateway mirrors the write
+    # vocabularies (it cannot import them — standalone by discipline),
+    # and THIS test pins the mirror. A new action added to one side and
+    # not the other fails here, not as a record the fold skips in
+    # silence.
+    from milestone_6_app import devices
+    assert gateway.DEVICE_WRITE_ACTIONS == devices.DEVICE_WRITE_ACTIONS
+    assert gateway.USER_WRITE_ACTIONS == devices.USER_WRITE_ACTIONS
+    # The version defaults match the seeds too: placements start empty
+    # (per-device 0), the users doc IS its seed (version 1).
+    assert gateway.DEVICE_VERSION_DEFAULT == 0
+    assert gateway.USER_VERSION_DEFAULT == 1
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +848,99 @@ def test_narrow_write_end_to_end_and_the_sacred_log_untouched(
             s.server_close()
 
 
+def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
+        policies, tokens, tmp_path):
+    # The O7 hard proof, over real sockets: a placement lands in the
+    # audit sidecar, the twin folds it back through /v1/devices (room
+    # DERIVED, never stored twice), a stale base is a 409 naming the
+    # current version, a user lands on the roster — and the canonical
+    # log's sha256 is IDENTICAL before and after all of it.
+    import hashlib
+    canonical_before = hashlib.sha256(M1_LOG.read_bytes()).hexdigest()
+
+    # GIVEN a twin reading the same lane the gateway writes:
+    lane = tmp_path / "audit.jsonl"
+    twin_app = server.TwinAPI(M1_LOG, audit_path=lane)
+    twin_server = server.serve(twin_app, host="127.0.0.1", port=0)
+    twin_port = twin_server.server_address[1]
+    gw_server = gateway.serve(policies, tokens,
+                              f"http://127.0.0.1:{twin_port}",
+                              host="127.0.0.1", port=0, audit_path=lane)
+    gw_port = gw_server.server_address[1]
+    threads = [threading.Thread(target=s.serve_forever, daemon=True)
+               for s in (twin_server, gw_server)]
+    for t in threads:
+        t.start()
+    base = f"http://127.0.0.1:{gw_port}"
+    try:
+        # WHEN ops places the first sensor of the shift (base 0 — the
+        # seeds place nobody):
+        place = json.dumps({"action": "place", "device_id": "wc-01",
+                            "point": {"x": 3.0, "y": 0.5},
+                            "base_version": 0})
+        status, record = _post(f"{base}/v1/devices/placements", "tok-ops",
+                               place)
+        # THEN the 201 IS the audit row — version = base + 1, provenance
+        # kept, promised only once on disk:
+        assert status == 201
+        assert record["version"] == 1 and record["base_version"] == 0
+        assert record["origin"] == "ui" and record["actor"] == "ops"
+        lines = lane.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1 and json.loads(lines[0]) == record
+
+        # AND the twin serves it back folded — room DERIVED by
+        # containment (x=3.0, y=0.5 sits in canning), grid-aligned:
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        assert status == 200
+        placed = doc["devices"]["placed"]
+        assert [p["device_id"] for p in placed] == ["wc-01"]
+        assert placed[0]["room"] == "canning"
+        assert placed[0]["grid_aligned"] is True
+        assert placed[0]["version"] == 1
+
+        # WHEN the same client places again against the base it read
+        # (the doc moved under it):
+        status, payload = _post(f"{base}/v1/devices/placements", "tok-ops",
+                                place)
+        # THEN 409 naming the CURRENT version — no stale write lands:
+        assert status == 409
+        assert "version 1" in payload["detail"]
+        assert len(lane.read_text(encoding="utf-8").splitlines()) == 1
+
+        # WHEN ops moves it against the CURRENT base:
+        move = json.dumps({"action": "move", "device_id": "wc-01",
+                           "point": {"x": 3.25, "y": 0.75},
+                           "base_version": 1})
+        status, record = _post(f"{base}/v1/devices/placements", "tok-ops",
+                               move)
+        assert status == 201 and record["version"] == 2
+
+        # AND a user lands on the roster through the OTHER lane — the
+        # doc-level counter starts at the seed's 1:
+        status, record = _post(f"{base}/v1/users", "tok-ops", USER_ADD_BODY)
+        assert status == 201
+        assert record["version"] == 2 and record["username"] == "mia"
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        assert [u["username"] for u in doc["devices"]["users"]] == ["mia"]
+        assert doc["devices"]["users"][0]["subject"] == "ops"
+
+        # WHEN a contractor tries either lane:
+        status, _ = _post(f"{base}/v1/devices/placements", "tok-con", place)
+        assert status == 403
+        status, _ = _post(f"{base}/v1/users", "tok-con", USER_ADD_BODY)
+        assert status == 403
+        # THEN the lane did NOT grow — three records, nothing more:
+        assert len(lane.read_text(encoding="utf-8").splitlines()) == 3
+
+        # AND the canonical log is untouched — the sha256 proof:
+        assert hashlib.sha256(M1_LOG.read_bytes()).hexdigest() \
+            == canonical_before
+    finally:
+        for s in (gw_server, twin_server):
+            s.shutdown()
+            s.server_close()
+
+
 def test_write_without_an_audit_lane_is_503(policies, tokens):
     # The edge refuses to record what it cannot write: a gateway started
     # WITHOUT --audit-log answers the write 503 — never a silent success.
@@ -529,12 +951,24 @@ def test_write_without_an_audit_lane_is_503(policies, tokens):
     thread = threading.Thread(target=gw_server.serve_forever, daemon=True)
     thread.start()
     try:
+        base = f"http://127.0.0.1:{port}"
         body = json.dumps({"action": "ack",
                            "target": {"kind": "violation", "id": "x#1"}})
-        status, payload = _post(f"http://127.0.0.1:{port}"
-                                "/v1/alarms/decisions", "tok-ops", body)
+        status, payload = _post(f"{base}/v1/alarms/decisions", "tok-ops",
+                                body)
         assert status == 503
         assert "audit lane" in payload["detail"]
+        # O7's lanes refuse the same way — and from decide() itself
+        # (no lane to fold means no version to verify against), not
+        # from the handler's record step:
+        status, payload = _post(f"{base}/v1/devices/placements", "tok-ops",
+                                DEVICE_PLACE_BODY)
+        assert status == 503
+        assert "audit sidecar" in payload["detail"]
+        status, payload = _post(f"{base}/v1/users", "tok-ops",
+                                USER_ADD_BODY)
+        assert status == 503
+        assert "audit sidecar" in payload["detail"]
     finally:
         gw_server.shutdown()
         gw_server.server_close()

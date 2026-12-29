@@ -14,14 +14,20 @@ Decision order per request — fail-closed at every step:
    lookup). Missing or unknown token -> 401. No routing knowledge is
    used and no handler runs. Authn comes first EVERYWHERE: a stranger's
    POST is 401, never a method hint.
-2. method + the ONE write (O4 scope change, Mike-approved): POST
-   ``/v1/alarms/decisions`` is the narrow alarm ack/resolve — authz,
-   then body validation, then append to the audit lane
-   (``--audit-log``); the 201 is promised only once the record is on
-   disk. It terminates HERE — the twin never sees it. Every other write
-   method is 405 at the edge (the twin is read-only by construction too
-   — the edge refuses first, loudly).
-   O5 (Mike-approved LLM scope) extends the SAME lane's vocabulary:
+2. method + the writes (O4 + O7 scope changes, Mike-approved): every
+   write path is POST-only and terminates HERE — the twin never sees
+   it. ``/v1/alarms/decisions`` (O4: alarm ack/resolve, action
+   write:alarms), ``/v1/devices/placements`` and ``/v1/users`` (O7:
+   the device lane's placements and user roster, actions write:devices
+   / write:users). Authz, then body validation, then append to the
+   audit lane (``--audit-log``); the 201 is promised only once the
+   record is on disk. O7's two lanes ALSO carry optimistic concurrency:
+   the write's ``base_version`` must still match the audit sidecar's
+   current version (folded BEFORE decide() runs — the brain stays
+   file-free) or the write is a 409 naming the current one. No lock,
+   no queue. Every other write method is 405 at the edge (the twin is
+   read-only by construction too — the edge refuses first, loudly).
+   O5 (Mike-approved LLM scope) extends the O4 lane's vocabulary:
    ``approve`` on a ``recommendation`` target (the ADVISORY-approval
    rule — approval lands in the audit lane, nothing executes).
 2b. the edge-owned grounded ask (O5): POST ``/v1/ask`` — authn, method,
@@ -56,6 +62,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import math
 import os
 import re
 import sys
@@ -92,17 +99,53 @@ ACTION_MAP: dict[str, str] = {
     # here so the route is never an unguarded production endpoint; covered
     # by the ops/analytics/auditor "read" prefix, contractor stays out.
     "/v1/layout": "read:layout",
+    # O7 scope change (Mike-approved): the device lane - discovered
+    # devices, placements, profiles, users, live readouts. Read action
+    # like the rest of this map; the two paths that MUTATE it are
+    # WRITE_PATHS, deliberately not here.
+    "/v1/devices": "read:devices",
 }
 ENTITY_PREFIX = "/v1/entities/"
 
-# The ONE write path (O4 scope change, Mike-approved): alarm ack/resolve.
-# Deliberately NOT in ACTION_MAP — those are READ actions the twin serves;
-# this is the edge's own surface, it never forwards to the twin (which
-# stays read-only by construction). Separate by design, so the
-# ROUTES<->ACTION_MAP drift test can never conflate the two.
+# The write paths — the edge's OWN surface, never forwarded to the twin
+# (which stays read-only by construction): O4's alarm ack/resolve, and
+# O7's device placements and user roster (Mike-approved scope changes).
+# Deliberately NOT in ACTION_MAP — those are READ actions the twin
+# serves; separate by design, so the ROUTES<->ACTION_MAP drift test can
+# never conflate the two. All three terminate HERE and land in the
+# audit sidecar; the 201 is promised only once the record is on disk.
 WRITE_PATHS: dict[str, str] = {
     "/v1/alarms/decisions": "write:alarms",
+    "/v1/devices/placements": "write:devices",
+    "/v1/users": "write:users",
 }
+
+# The POST-only answers, by path — a 405 names the endpoint it refused,
+# never a guess at which write the caller meant.
+WRITE_PATH_NOTES = {
+    "/v1/alarms/decisions": "the alarm decision endpoint is POST-only",
+    "/v1/devices/placements": "the device placement endpoint is POST-only",
+    "/v1/users": "the users endpoint is POST-only",
+}
+
+# O7: the write vocabularies, mirrored in the twin's devices module
+# (milestone-6 mirror of m4's devices.py — the gateway is standalone by
+# discipline and cannot import it); tests/test_r1.py pins the two. The
+# audit sidecar classifies records by these actions and the twin's fold
+# applies them — the edge only ever validates SHAPE and records what a
+# human decided (O4 discipline, kept).
+DEVICE_WRITE_ACTIONS = ("place", "move", "remove", "config")
+USER_WRITE_ACTIONS = ("add", "rename", "remove")
+
+# O7 optimistic concurrency (Mike's ruling): every device/user write
+# carries a base_version; the handler folds the audit sidecar into the
+# CURRENT versions before decide() runs, and a stale base is a 409
+# naming the current version — no lock, no queue. The per-device
+# placement counter starts at 0 (a device no record has touched); the
+# users doc starts at 1, mirroring the seed's users.json — the seed IS
+# version 1.
+DEVICE_VERSION_DEFAULT = 0
+USER_VERSION_DEFAULT = 1
 
 # The narrow write's whole vocabulary. Q7 default (O4): ack + resolve —
 # nothing else for alarms/findings. O5 (Mike-approved, gate-mandated):
@@ -328,6 +371,253 @@ def _validate_decision(
     if not isinstance(tid, str) or not tid.strip():
         return None, "'target.id' must be a non-empty string"
     return {"action": action, "target": {"kind": kind, "id": tid}}, None
+
+
+# ---------------------------------------------------------------------------
+# O7 — the device/user write lanes: shape at the edge, roster in the fold
+# ---------------------------------------------------------------------------
+# Same discipline as the O4 decision lane: the edge validates SHAPE and
+# records what a human decided; it knows NO device ids and NO roster, so
+# a write the fold cannot apply (a move against an unknown device, a
+# rename of someone not on the roster) is named THERE, in the doc's
+# notes — never guessed at, never refused here on a fact the edge does
+# not hold. The ONE exception is 'subject' (user adds): every user binds
+# to a policies.json subject, and that IS the edge's own fact.
+def _is_finite_number(value) -> bool:
+    """A JSON number that is finite. bool is not a number here (the
+    classic isinstance(True, int) footgun), and json.loads happily
+    parses NaN/Infinity literals — neither is a coordinate."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def _validate_base_version(doc: dict) -> str | None:
+    """The optimistic-concurrency base, SHAPE-checked (decide() checks staleness).
+
+    A missing or wrong-shaped base is a 400; the staleness check needs
+    the sidecar fold, which is decide()'s input, not the body's.
+    """
+    base = doc.get("base_version")
+    if not isinstance(base, int) or isinstance(base, bool) or base < 0:
+        return ("'base_version' must be a non-negative integer — the "
+                f"version of the doc you just read — got {base!r}")
+    return None
+
+
+def _validate_point(doc: dict) -> str | None:
+    """The 'point' field, or an error naming what is wrong. Plan frame
+    (metres, +x east +y north — the /v1/layout frame). The grid snap is
+    the UI's job and the room derivation the fold's — the edge validates
+    shape only."""
+    point = doc.get("point")
+    if not isinstance(point, dict):
+        return "'point' must be an object: {x, y}"
+    for axis in ("x", "y"):
+        value = point.get(axis)
+        if not _is_finite_number(value):
+            return f"'point.{axis}' must be a finite number — got {value!r}"
+    return None
+
+
+def _validate_device_write(
+        body: str | bytes | None) -> tuple[dict | None, str | None]:
+    """Parse and validate a device placement write. (record fields, error).
+
+    Pure: no file, no clock — the caller stamps ``at`` and the resulting
+    ``version``. Actions: place/move/remove/config; every record carries
+    device_id and base_version. place may carry a profile binding and a
+    config; move needs only the new point; config must carry a config;
+    remove needs nothing else (the fold never resurrects a ghost —
+    re-placing needs the CURRENT base).
+    """
+    if body is None:
+        return None, "a device write needs a JSON body"
+    try:
+        doc = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return None, f"body is not valid JSON: {exc}"
+    if not isinstance(doc, dict):
+        return None, "body must be a JSON object"
+    action = doc.get("action")
+    if action not in DEVICE_WRITE_ACTIONS:
+        return None, ("'action' must be one of "
+                      + ", ".join(repr(a) for a in DEVICE_WRITE_ACTIONS)
+                      + f" — got {action!r}")
+    device_id = doc.get("device_id")
+    if not isinstance(device_id, str) or not device_id.strip():
+        return None, "'device_id' must be a non-empty string"
+    err = _validate_base_version(doc)
+    if err is not None:
+        return None, err
+    fields = {"action": action, "device_id": device_id,
+              "base_version": doc["base_version"]}
+    if action in ("place", "move"):
+        err = _validate_point(doc)
+        if err is not None:
+            return None, err
+        fields["point"] = {"x": doc["point"]["x"], "y": doc["point"]["y"]}
+        if action == "place":
+            profile_id = doc.get("profile_id")
+            if profile_id is not None and (not isinstance(profile_id, str)
+                                           or not profile_id.strip()):
+                return None, ("'profile_id' must be a non-empty string "
+                              "when present")
+            if profile_id is not None:
+                fields["profile_id"] = profile_id
+            config = doc.get("config")
+            if config is not None and not isinstance(config, dict):
+                return None, "'config' must be an object when present"
+            if config is not None:
+                fields["config"] = config
+    elif action == "config":
+        config = doc.get("config")
+        if not isinstance(config, dict):
+            return None, "a config write needs 'config' to be an object"
+        fields["config"] = config
+    return fields, None
+
+
+def _validate_user_write(
+        body: str | bytes | None,
+        policies: dict) -> tuple[dict | None, str | None]:
+    """Parse and validate a user roster write. (record fields, error).
+
+    add/rename/remove. The ROSTER is the fold's to resolve (a rename of
+    someone not on the roster is named in the doc's notes, never applied
+    blind — O4 discipline). 'level' is the ladder's name, not the edge's
+    knowledge — recorded as given. 'subject' IS the edge's: every user
+    binds to a policies.json subject (users.json bind_note — "the
+    subject decides what the edge grants"), and a binding to a ghost
+    subject would grant nothing forever, so it is a 400 naming the
+    known subjects.
+    """
+    if body is None:
+        return None, "a user write needs a JSON body"
+    try:
+        doc = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return None, f"body is not valid JSON: {exc}"
+    if not isinstance(doc, dict):
+        return None, "body must be a JSON object"
+    action = doc.get("action")
+    if action not in USER_WRITE_ACTIONS:
+        return None, ("'action' must be one of "
+                      + ", ".join(repr(a) for a in USER_WRITE_ACTIONS)
+                      + f" — got {action!r}")
+    username = doc.get("username")
+    if not isinstance(username, str) or not username.strip():
+        return None, "'username' must be a non-empty string"
+    err = _validate_base_version(doc)
+    if err is not None:
+        return None, err
+    fields = {"action": action, "username": username,
+              "base_version": doc["base_version"]}
+    if action == "add":
+        level = doc.get("level")
+        if not isinstance(level, str) or not level.strip():
+            return None, ("an 'add' needs 'level' to be a non-empty "
+                          "string — the ladder is the twin's data, the "
+                          "edge records it as given")
+        fields["level"] = level
+        subject = doc.get("subject")
+        subjects = policies.get("subjects", {})
+        if not isinstance(subject, str) or subject not in subjects:
+            return None, ("'subject' must be a policies.json subject — "
+                          "known: "
+                          + ", ".join(repr(s) for s in sorted(subjects))
+                          + f" — got {subject!r}")
+        fields["subject"] = subject
+    elif action == "rename":
+        new = doc.get("new_username")
+        if not isinstance(new, str) or not new.strip():
+            return None, "'new_username' must be a non-empty string"
+        fields["new_username"] = new
+    # remove: username + base_version is the whole record.
+    return fields, None
+
+
+def _sidecar_versions(audit_path: Path | None) -> dict | None:
+    """The audit sidecar folded into CURRENT versions. (fold, or None).
+
+    The O7 lanes' optimistic concurrency needs ONE fact from the lane:
+    what version is each device's placement doc — and the users doc —
+    at, right now? The handler folds the sidecar BEFORE decide() runs
+    (the brain stays file-free) and this is that fold: self-contained
+    stdlib parsing under the SAME discipline as the twin's store —
+    torn LAST line is a crash remnant, dropped loudly; corruption
+    ANYWHERE ELSE is a real hole.
+
+    - No lane configured (audit_path None) -> None: the edge refuses a
+      write it cannot verify (decide() answers 503), never verifies
+      blind.
+    - Missing file -> empty state: legitimate — no write has ever
+      landed; every device sits at DEVICE_VERSION_DEFAULT and the
+      users doc at USER_VERSION_DEFAULT (the seed IS version 1).
+    - Torn LAST line -> dropped with a warning, exactly like the
+      store's iter_jsonl.
+    - Corruption anywhere else, or an unreadable file -> None: a hole
+      in the middle of the write history means no honest current
+      version can be named, and a write that cannot be verified is
+      refused (503), not guessed at.
+
+    Versions count as the MAX per device across ALL records —
+    including removed devices, whose counter still advanced (the fold
+    never resurrects a ghost: re-placing needs the current base). The
+    max never goes backwards, which is what makes the 409 token sound
+    even if the sidecar was hand-tampered. A record that is not a
+    device/user write shape (O4 decisions carry 'target', foreign
+    records carry anything) contributes no version; the twin's fold
+    names those records in the doc's notes — this fold only counts.
+    """
+    if audit_path is None:
+        return None
+    if not audit_path.exists():
+        return {"devices": {}, "users": USER_VERSION_DEFAULT}
+    try:
+        text = audit_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"warning: gateway: cannot read the audit lane {audit_path}: "
+              f"{exc} — device/user writes refuse until it is readable",
+              file=sys.stderr)
+        return None
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # trailing newline — end of file, not a record
+    devices: dict[str, int] = {}
+    users = USER_VERSION_DEFAULT
+    for i, line in enumerate(lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            if i == len(lines) - 1:
+                print(f"warning: gateway: dropping torn last line {i + 1} "
+                      f"of {audit_path} (never committed — mid-write flush)",
+                      file=sys.stderr)
+                break
+            print(f"warning: gateway: audit lane {audit_path} is corrupt at "
+                  f"line {i + 1} — device/user writes refuse until it is "
+                  f"repaired", file=sys.stderr)
+            return None
+        if not isinstance(rec, dict):
+            continue
+        version = rec.get("version")
+        if not (isinstance(version, int) and not isinstance(version, bool)
+                and version >= 1):
+            continue  # not a versioned write record — nothing to count
+        action = rec.get("action")
+        if action in DEVICE_WRITE_ACTIONS:
+            device_id = rec.get("device_id")
+            if isinstance(device_id, str) and device_id.strip():
+                if version > devices.get(device_id, DEVICE_VERSION_DEFAULT):
+                    devices[device_id] = version
+        elif action in USER_WRITE_ACTIONS:
+            username = rec.get("username")
+            if isinstance(username, str) and username.strip():
+                users = max(users, version)
+    return {"devices": devices, "users": users}
 
 
 # ---------------------------------------------------------------------------
@@ -865,17 +1155,23 @@ def build_sim_index(sim_root: Path) -> dict:
 def decide(method: str, auth_header: str | None, path: str,
            policies: dict, tokens: dict[str, str],
            body: str | bytes | None = None,
-           query: str = "") -> dict:
+           query: str = "",
+           versions: dict | None = None) -> dict:
     """One request, one decision. Pure: (status, payload, log row).
 
     The whole edge in one function — tests drive this directly, no
     sockets, and the access log is assembled from the same fields the
     client sees, so a denial is never quieter than its 403. ``body`` is
-    read by the narrow write path (O4) and the grounded ask (O5);
-    everything else ignores it. ``query`` is the RAW query string
-    (O6): the lane params are validated for EVERY request here, so no
-    branch can serve a malformed lane, and lane=sim never reaches a
-    route that cannot fold it.
+    read by the write paths (O4 decisions, O7 device/user writes) and
+    the grounded ask (O5); everything else ignores it. ``query`` is the
+    RAW query string (O6): the lane params are validated for EVERY
+    request here, so no branch can serve a malformed lane, and lane=sim
+    never reaches a route that cannot fold it. ``versions`` (O7) is the
+    audit sidecar's fold of CURRENT versions — computed by the handler
+    (the brain stays file-free) and consumed ONLY by the device/user
+    write lanes: a stale base is a 409 naming the current version, and
+    None (lane absent or unreadable) refuses the write (503) rather
+    than verifies blind. The O4 decision path ignores it.
     """
     at = datetime.now(timezone.utc).isoformat()
 
@@ -965,39 +1261,84 @@ def decide(method: str, auth_header: str | None, path: str,
                         "subject": subject, "action": SIM_ACTION}, why)
         return row(subject, SIM_ACTION, "allow", 200, {}, why)
 
-    # 2. the ONE write path (O4) — alarm decisions terminate HERE, before
-    #    any forwarding. Method first (the endpoint is POST-only), then
-    #    authz, then body validation: a denied subject never probes the
-    #    schema, and a stranger never reaches this branch (step 1 caught
-    #    them — authn before method, kept).
+    # 2. the write paths — O4's alarm decisions and O7's device/user
+    #    lanes terminate HERE, before any forwarding. Method first
+    #    (every write path is POST-only), then authz, then body
+    #    validation: a denied subject never probes the schema, and a
+    #    stranger never reaches this branch (step 1 caught them —
+    #    authn before method, kept).
     if path in WRITE_PATHS and method in WRITE_METHODS:
         action = WRITE_PATHS[path]
         if method != "POST":
             return row(subject, action, "method_not_allowed", 405,
                        {"error": "method not allowed",
-                        "detail": "the alarm decision endpoint is "
-                                  "POST-only"},
-                       "the narrow write path is POST-only")
+                        "detail": WRITE_PATH_NOTES.get(
+                            path, f"{path} is POST-only")},
+                       "the write path is POST-only")
         allowed, why = authorize(policies, subject, action)
         if not allowed:
             return row(subject, action, "forbidden", 403,
                        {"error": "forbidden", "detail": why,
                         "subject": subject, "action": action}, why)
-        fields, err = _validate_decision(body)
+        if path == "/v1/alarms/decisions":
+            # The O4 lane: the record IS the response — the caller sees
+            # exactly the line destined for the audit lane (the handler
+            # appends it, and only a decision actually on disk earns its
+            # 201). origin is "ui" because every row in this lane is a
+            # human decision — the twin never writes, so DESIGN §8's
+            # auto-vs-human column has exactly one honest value today.
+            fields, err = _validate_decision(body)
+            if err is not None:
+                return row(subject, action, "bad_request", 400,
+                           {"error": "bad request", "detail": err,
+                            "subject": subject, "action": action}, err)
+            record = {"at": at, "actor": subject, **fields, "origin": "ui"}
+            return row(subject, action, "allow", 201, record,
+                       f"allowed: {fields['action']!r} by {subject!r} on "
+                       f"{fields['target']['kind']} "
+                       f"{fields['target']['id']!r}")
+        # O7: the device/user lanes — same append discipline, plus
+        # optimistic concurrency (Mike's ruling): the base_version the
+        # client read must still be the sidecar's current version, or
+        # the write is a 409 naming the current one. No lock, no queue —
+        # the fold is the single source of truth. Body SHAPE is
+        # validated first (a 400 is about the request); the lane check
+        # and the staleness check follow.
+        if path == "/v1/devices/placements":
+            fields, err = _validate_device_write(body)
+        else:  # "/v1/users"
+            fields, err = _validate_user_write(body, policies)
         if err is not None:
             return row(subject, action, "bad_request", 400,
                        {"error": "bad request", "detail": err,
                         "subject": subject, "action": action}, err)
-        # The record IS the response: the caller sees exactly the line
-        # destined for the audit lane (the handler appends it, and only a
-        # decision actually on disk earns its 201). origin is "ui"
-        # because every row in this lane is a human decision — the twin
-        # never writes, so DESIGN §8's auto-vs-human column has exactly
-        # one honest value today.
-        record = {"at": at, "actor": subject, **fields, "origin": "ui"}
+        if versions is None:
+            detail = ("the device/user write lanes verify base versions "
+                      "against the audit sidecar — the lane is absent or "
+                      "unreadable, and the edge refuses a write it "
+                      "cannot verify")
+            return row(subject, action, "refused", 503,
+                       {"error": "unavailable", "detail": detail,
+                        "subject": subject, "action": action}, detail)
+        if "device_id" in fields:
+            kind, ident = "device", fields["device_id"]
+            current = versions["devices"].get(ident, DEVICE_VERSION_DEFAULT)
+        else:
+            kind, ident = "user", fields["username"]
+            current = versions["users"]
+        if fields["base_version"] != current:
+            detail = (f"stale base_version: the write names "
+                      f"{fields['base_version']}, but {kind} {ident!r} is "
+                      f"at version {current} — re-read the doc and retry; "
+                      "the edge records no stale write")
+            return row(subject, action, "conflict", 409,
+                       {"error": "conflict", "detail": detail,
+                        "subject": subject, "action": action}, detail)
+        record = {"at": at, "actor": subject, **fields,
+                  "version": fields["base_version"] + 1, "origin": "ui"}
         return row(subject, action, "allow", 201, record,
                    f"allowed: {fields['action']!r} by {subject!r} on "
-                   f"{fields['target']['kind']} {fields['target']['id']!r}")
+                   f"{kind} {ident!r}")
 
     # 3. method discipline — every OTHER write is refused before forwarding.
     if method in WRITE_METHODS:
@@ -1095,7 +1436,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     policies: dict = {}            # set by serve()
     tokens: dict = {}              # set by serve()
     upstream: str = ""             # set by serve()
-    audit_path: Path | None = None  # set by serve() (O4: --audit-log)
+    audit_path: Path | None = None  # set by serve() (O4/O7: --audit-log)
     # O5: the local model's address — deployment data, never hard-coded
     # (set by serve() from --llm-url / --llm-model).
     llm_url: str = LLM_URL_DEFAULT
@@ -1123,14 +1464,24 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     def _handle(self, method: str) -> None:
         parsed = urlparse(self.path)
         # Write methods carry the body into decide() (O4: the narrow
-        # write's payload; O5: the ask's question). GETs never read one.
-        # The read is capped; a truncated body fails validation as
-        # invalid JSON — and we close the connection rather than leave
-        # unread bytes to poison keep-alive.
+        # write's payload; O5: the ask's question; O7: the device/user
+        # lane records). GETs never read one. The read is capped; a
+        # truncated body fails validation as invalid JSON — and we close
+        # the connection rather than leave unread bytes to poison
+        # keep-alive.
         body = self._read_body() if method in WRITE_METHODS else None
+        # O7: the write lanes carry optimistic concurrency. The handler
+        # folds the audit sidecar HERE — the brain stays file-free — so
+        # decide() can name a stale base (409) or refuse a lane it
+        # cannot verify (503) without touching a file itself. Only the
+        # device/user lanes consume the fold; O4's decision path
+        # ignores it.
+        versions = None
+        if parsed.path in WRITE_PATHS and method in WRITE_METHODS:
+            versions = _sidecar_versions(self.audit_path)
         decision = decide(method, self.headers.get("Authorization"),
                           parsed.path, self.policies, self.tokens, body,
-                          parsed.query)
+                          parsed.query, versions)
         status, payload, log_row = (decision["status"], decision["payload"],
                                     decision["log"])
 
@@ -1201,8 +1552,12 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             payload = None
         else:
             if status == 201:
-                # The ONE write (O4): append the decision to the audit
-                # lane, and keep the access log honest if it cannot.
+                # A write path (O4 alarm decisions, O7 device/user
+                # records): append the record to the audit lane, and
+                # keep the access log honest if it cannot. decide()
+                # already verified shape, authz, and (O7) the base
+                # version — only the landing is left, and a record that
+                # did not land is not a record.
                 status, payload = self._record_decision(payload)
                 log_row["status"] = status
                 if status != 201:

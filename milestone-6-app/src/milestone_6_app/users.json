@@ -1,0 +1,14 @@
+{
+  "schema": "users/1",
+  "version": 1,
+  "levels": ["viewer", "operator", "engineer"],
+  "level_note": "The rights ladder (m7 roles.ts): viewer sits on View, operator on Control, engineer on Configure. A user's level is the UI's offer; the gateway's policies.json makes the real decisions.",
+  "bindable_subjects": ["ops", "analytics", "contractor", "auditor"],
+  "bind_note": "Every user binds to ONE gateway subject (policies.json) — this file is the binding between the UI roles and the edge's policy subjects (O7 settles O3's open subject-mapping question). The subject decides what the edge grants; the level decides what the shell offers.",
+  "users": [],
+  "users_note": "Seed list is empty on purpose: names are the operator's, not ours. The users menu adds/deletes/renames via the gateway's write:users path — those events land in the audit sidecar and fold over this file; this file stays the repo's seed, never rewritten at runtime.",
+  "notifications": {
+    "enabled": false,
+    "note": "DEACTIVATED — no notifier exists yet. The option renders in the users menu as present-but-inert (same discipline as a registered-but-empty doorway); it carries no behaviour and must never imply delivery."
+  }
+}
