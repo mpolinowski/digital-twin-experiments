@@ -33,6 +33,13 @@
 
 import { t } from "../i18n/index.ts";
 import { buildNav, type NavModel } from "../nav.ts";
+import {
+  buildDevicesNav,
+  fmtReadingValue,
+  type DevicesDoc,
+  type DevicesRoomNode,
+  type RoomLabel,
+} from "../devices.ts";
 import { cycleTile, energyTile, gatePassTile, oeeTile, wipAgeTile, type TileValue } from "../kpi.ts";
 import { perceptionRows, schemaLine, summaryLine } from "../perception.ts";
 import { fmtClock } from "../format.ts";
@@ -61,6 +68,7 @@ import type {
   HierarchyResponse,
   KpisResponse,
   PerceptionLoad,
+  PlacedDevice,
 } from "../api/client.ts";
 
 export interface ShellData {
@@ -68,10 +76,25 @@ export interface ShellData {
   hierarchy: HierarchyResponse;
   health: HealthResponse;
   perception: PerceptionLoad;
+  /** The devices lane's fold (O7) — hard-fail on load: /v1/devices
+   * always answers (honest empties via notes), so a failure here means
+   * a broken surface, and the error state says so plainly. */
+  devices: DevicesDoc;
+  /** The sidebar's room list — layout order + labels, nothing else.
+   * Null is the honest gap (layout unreachable): the devices section
+   * says so and every placed device lands in unassigned. */
+  rooms: RoomLabel[] | null;
 }
 
 export interface ShellCallbacks {
   onRefresh(): void;
+  /** Refetch the devices doc and re-render (O7). A successful write
+   * calls this; teardown closes the writing pop-up — acceptable for
+   * rare writes — and the surface comes back carrying the new fold,
+   * never a stale one pretending to be current. Rejects when the
+   * refetch itself fails; the caller renders THAT honestly (the write
+   * landed, the surface did not refresh — ↻ is one click away). */
+  onDevicesRefresh(): Promise<void>;
 }
 
 /** Locale keys for the role labels — chrome strings, never data. */
@@ -96,6 +119,16 @@ let bellHandle: BellHandle | null = null;
 // Lane mailbox subscriptions (O6): the header pill repaints itself on a
 // lane/scenario change. Torn down with the render, like the badge watchers.
 let laneUnsubscribers: (() => void)[] = [];
+// The current render's callbacks (O7): the pop-up and panel ctxs carry
+// reloadDevices, and the ctxs are built by module-level helpers — they
+// reach the callbacks the same way they reach popupHost, through render
+// state, not through arguments.
+let shellCallbacks: ShellCallbacks | null = null;
+// Which rooms the operator has open (O7): UI state, like the role — it
+// survives re-renders (a device write re-renders the shell; losing the
+// open room on every write would be the surface fighting the operator).
+// It is NOT per-render state: destroyShell does not clear it.
+const expandedRooms = new Set<string>();
 
 /** Tear the previous render down: panels, watchers, pop-ups. Safe to call
  * when nothing is mounted (boot failure path). */
@@ -111,6 +144,7 @@ export function destroyShell(): void {
   activePopup = null;
   popupHost = null;
   bellHandle = null;
+  shellCallbacks = null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -125,6 +159,14 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 // --- pop-up path ------------------------------------------------------------------------
+
+/** The devices refetch the ctxs carry (O7). No shell rendered = no
+ * surface to refresh: the write landed and the error state (or the
+ * loading state) already tells the truth — resolve quietly. */
+function reloadDevices(): Promise<void> {
+  const cb = shellCallbacks;
+  return cb === null ? Promise.resolve() : cb.onDevicesRefresh();
+}
 
 /** Open a registered pop-up. One at a time: the primitive's contract, and
  * an operator surface that stacks dialogs is how alarms get missed. */
@@ -163,6 +205,10 @@ function openRegisteredPopup(popupId: string, args: Record<string, unknown> = {}
     // The cheap refresh path: doorway badges follow the store. A full data
     // refetch is the ↻ button's job, never a panel's.
     refresh: recomputeBadges,
+    // The devices refetch (O7): after a successful write, the surface
+    // comes back carrying the new fold. This pop-up does NOT survive it
+    // — teardown closes it; the caller must not touch ctx.handle after.
+    reloadDevices,
   };
   found.opener(args, ctx);
 }
@@ -316,7 +362,127 @@ function kpiStrip(k: KpisResponse): HTMLElement {
   return strip;
 }
 
-function sidebar(nav: NavModel, hierarchy: HierarchyResponse): HTMLElement {
+// --- devices section (O7) ---------------------------------------------------------------
+//
+// The rooms-folded sensor tree: room order and labels from the layout,
+// membership from the backend's DERIVED room (the placements fold did
+// the containment math — the shell never re-derives it), readouts from
+// the doc's readings lane. Every row is data; every label is a key.
+
+/** The dash of "no reading" — a missing reading is NOT a zero, and the
+ * row says so with the same glyph the fold's empties use. */
+const NO_READING = "–";
+
+/** One reading's display text: metric, value, unit. A snapshot is a
+ * FRAME — its base64 bytes never render in chrome, the row says "frame"
+ * and the read-out pop-up shows the image or nothing. */
+function sensorReadings(placed: PlacedDevice, devices: DevicesDoc): string | null {
+  const profile = devices.profiles.find((p) => p.id === placed.profile_id);
+  const readouts = profile?.readouts ?? null;
+  // The profile's metric vocabulary orders the row; with no profile,
+  // the readings' own keys are the only honest list.
+  const metricNames =
+    readouts !== null ? readouts.map((r) => r.metric) : Object.keys(placed.readings);
+  if (metricNames.length === 0) return null;
+  const parts: string[] = [];
+  for (const metric of metricNames) {
+    const reading = placed.readings[metric];
+    const readout = readouts?.find((r) => r.metric === metric);
+    if (reading === undefined) {
+      parts.push(`${metric} ${NO_READING}`);
+      continue;
+    }
+    if (readout?.primitive === "snapshot") {
+      const present = reading.value !== null && reading.value !== undefined;
+      parts.push(`${metric} ${present ? t("nav.snapshotFrame") : NO_READING}`);
+      continue;
+    }
+    const value = fmtReadingValue(reading.value);
+    parts.push(
+      readout?.unit !== undefined
+        ? `${metric} ${value} ${readout.unit}`
+        : `${metric} ${value}`,
+    );
+  }
+  return parts.join(" · ");
+}
+
+function sensorItem(placed: PlacedDevice, devices: DevicesDoc): HTMLElement {
+  const item = el("li", "nav-item nav-sensor");
+  item.dataset.deviceId = placed.device_id;
+  item.appendChild(el("span", "sensor-id", placed.device_id));
+  const readings = sensorReadings(placed, devices);
+  if (readings !== null) {
+    item.appendChild(el("span", "sensor-readings", readings));
+  }
+  // The click path opens P10's read-out visualization — registered?
+  // then live; unregistered = present, labeled, inert (the discipline
+  // Logs/Ask/Sim set, applied to the tree's own rows).
+  const found = findPopup("P10");
+  if (found !== null && found.opener !== null) {
+    const deviceId = placed.device_id;
+    item.classList.add("live");
+    item.title = `${placed.device_id} · ${t("nav.sensorOpenHint")}`;
+    item.addEventListener("click", () => openRegisteredPopup("P10", { deviceId }));
+  } else {
+    item.title = placed.device_id;
+  }
+  return item;
+}
+
+function sensorList(sensors: PlacedDevice[], devices: DevicesDoc): HTMLElement {
+  const ul = el("ul", "nav-sensors");
+  for (const placed of sensors) {
+    ul.appendChild(sensorItem(placed, devices));
+  }
+  return ul;
+}
+
+/** A room row: collapsed by default (or as the operator left it — the
+ * open set survives re-renders, like the role), click toggles. An empty
+ * room renders as an empty room: a fact, not a gap. */
+function roomItem(room: DevicesRoomNode, devices: DevicesDoc): HTMLElement {
+  const li = el("li", "nav-room");
+  const toggle = el("button", "nav-room-toggle");
+  toggle.type = "button";
+  const label = `${room.label} (${room.sensors.length})`;
+  const paint = (expanded: boolean): void => {
+    toggle.textContent = `${expanded ? "▾" : "▸"} ${label}`;
+    toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+  };
+  // The operator's open/closed state is the source of truth; .hidden
+  // merely reflects it. (TS 7's DOM lib types hidden as string|boolean —
+  // reading it back as a boolean is not a trustworthy source, so the
+  // state lives here and the DOM follows it.)
+  let open = expandedRooms.has(room.roomId);
+  paint(open);
+  const sensors = sensorList(room.sensors, devices);
+  sensors.hidden = !open;
+  toggle.addEventListener("click", () => {
+    open = !open;
+    sensors.hidden = !open;
+    paint(open);
+    if (open) expandedRooms.add(room.roomId);
+    else expandedRooms.delete(room.roomId);
+  });
+  toggle.title = room.roomId;
+  li.appendChild(toggle);
+  li.appendChild(sensors);
+  return li;
+}
+
+/** Placed devices the layout cannot place — their derived room is null,
+ * or the layout failed to load so no containment answer exists. Named,
+ * never hidden; always expanded (hiding placed devices is worse than an
+ * ungrouped row). */
+function unassignedItem(sensors: PlacedDevice[], devices: DevicesDoc): HTMLElement {
+  const li = el("li", "nav-room nav-unassigned");
+  li.appendChild(el("div", "nav-room-static", `${t("nav.unassigned")} (${sensors.length})`));
+  li.appendChild(sensorList(sensors, devices));
+  return li;
+}
+
+function sidebar(nav: NavModel, hierarchy: HierarchyResponse, devices: DevicesDoc, rooms: RoomLabel[] | null): HTMLElement {
   const aside = el("aside", "sidebar");
   aside.appendChild(el("div", "nav-heading", t("shell.nav")));
 
@@ -328,6 +494,56 @@ function sidebar(nav: NavModel, hierarchy: HierarchyResponse): HTMLElement {
     item.dataset.level = node.level;
     item.style.paddingLeft = `${0.75 + node.depth * 0.9}rem`;
     item.title = `${node.id} · ${node.level}`;
+    list.appendChild(item);
+  }
+
+  // Devices (O7): the rooms-folded sensor tree, data-driven throughout —
+  // room order/labels from the layout, membership from the doc's derived
+  // rooms, readouts from the doc's readings lane. Unregistered P10/P12/
+  // P13 render inert (the discipline Logs/Ask/Sim set); the engineer-
+  // gated items are ABSENT for roles without the capability, never
+  // greyed (DESIGN #4 — the edge still decides FOR REAL).
+  const model = buildDevicesNav(devices, rooms);
+  list.appendChild(el("li", "nav-item nav-section-heading", t("nav.devices")));
+  if (rooms === null) {
+    list.appendChild(el("li", "nav-note", t("nav.devicesNoLayout")));
+  }
+  for (const room of model.rooms) {
+    list.appendChild(roomItem(room, devices));
+  }
+  if (model.unassigned.length > 0) {
+    list.appendChild(unassignedItem(model.unassigned, devices));
+  }
+
+  if (can(currentRole(), "device:write")) {
+    const found = findPopup("P12");
+    const live = found !== null && found.opener !== null;
+    const item = live
+      ? el("li", "nav-item nav-manage-devices")
+      : el("li", "nav-item nav-manage-devices inert");
+    item.appendChild(document.createTextNode(t("nav.manageDevices")));
+    if (live) {
+      item.title = t("nav.manageDevicesHint");
+      item.addEventListener("click", () => openRegisteredPopup("P12"));
+    } else {
+      item.title = t("nav.manageDevicesInert");
+    }
+    list.appendChild(item);
+  }
+
+  if (can(currentRole(), "user:write")) {
+    const found = findPopup("P13");
+    const live = found !== null && found.opener !== null;
+    const item = live
+      ? el("li", "nav-item nav-users")
+      : el("li", "nav-item nav-users inert");
+    item.appendChild(document.createTextNode(t("nav.users")));
+    if (live) {
+      item.title = t("nav.usersHint");
+      item.addEventListener("click", () => openRegisteredPopup("P13"));
+    } else {
+      item.title = t("nav.usersInert");
+    }
     list.appendChild(item);
   }
 
@@ -481,13 +697,14 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
 
 export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbacks): void {
   destroyShell();
+  shellCallbacks = cb;
   const nav = buildNav(data.hierarchy);
 
   root.replaceChildren();
   root.appendChild(header(data, cb));
 
   const body = el("div", "shell-body");
-  body.appendChild(sidebar(nav, data.hierarchy));
+  body.appendChild(sidebar(nav, data.hierarchy, data.devices, data.rooms));
   const content = el("div", "content");
   content.appendChild(kpiStrip(data.kpis));
 
@@ -511,6 +728,7 @@ export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbac
   const panelCtx: PanelCtx = {
     openPopup: (popupId, args) => openRegisteredPopup(popupId, args),
     refresh: recomputeBadges,
+    reloadDevices,
   };
   for (const pkg of packages()) {
     for (const mount of pkg.panels ?? []) {

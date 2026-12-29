@@ -37,6 +37,13 @@ export interface PopupCtx {
    * build-time mistake, not a silent no-op. */
   openPopup(popupId: string, args?: Record<string, unknown>): void;
   refresh(): void;
+  /** Refetch the devices doc and re-render the shell (O7). A successful
+   * device/user write calls this: teardown closes THIS pop-up (acceptable
+   * for rare writes) and the surface comes back carrying the new fold.
+   * Rejects when the refetch itself fails — render THAT honestly (the
+   * write landed, the surface did not refresh; ↻ is one click away).
+   * Never touch ctx.handle after it resolves — this pop-up is gone. */
+  reloadDevices(): Promise<void>;
 }
 
 export type PopupOpener = (
@@ -50,6 +57,10 @@ export interface PanelCtx {
    * a typo'd popup id is a build-time mistake, not a silent no-op. */
   openPopup(popupId: string, args?: Record<string, unknown>): void;
   refresh(): void;
+  /** The devices refetch (O7) — same contract as PopupCtx.reloadDevices:
+   * after a successful write, the surface comes back carrying the new
+   * fold; a failed refetch rejects and renders honestly. */
+  reloadDevices(): Promise<void>;
 }
 
 export interface PanelHandle {

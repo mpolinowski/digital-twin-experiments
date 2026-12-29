@@ -1,11 +1,13 @@
-// Bootstrap: the shell's whole life is three GETs, a render, and an error
-// state with a retry. LIVE on load (Q-default): no polling, no websocket —
-// the refresh button re-runs the same path. If /v1/ is unreachable, the
-// shell says so plainly; it never shows a stale skeleton as if it were live.
+// Bootstrap: the shell's whole life is a handful of GETs, a render, and an
+// error state with a retry. LIVE on load (Q-default): no polling, no
+// websocket — the refresh button re-runs the same path. If /v1/ is
+// unreachable, the shell says so plainly; it never shows a stale skeleton
+// as if it were live.
 
 import "./styles.css";
 import { getJson, ApiError } from "./api/client.ts";
 import type {
+  DevicesResponse,
   HealthResponse,
   HierarchyResponse,
   KpisResponse,
@@ -15,6 +17,7 @@ import type {
 import { renderShell, destroyShell, type ShellData } from "./shell/shell.ts";
 import { register } from "./registry/registry.ts";
 import { onRoleChange } from "./registry/roles.ts";
+import { setDevices, toRoomLabels, type RoomLabel } from "./devices.ts";
 import { floorPackage } from "./packages/floor/index.ts";
 import { ordersPackage } from "./packages/orders/index.ts";
 import { alarmsPackage } from "./packages/alarms/index.ts";
@@ -74,6 +77,19 @@ async function loadPerception(): Promise<PerceptionLoad> {
   }
 }
 
+/** The sidebar's room list — layout order + labels, nothing else. The
+ * floor package validates the FULL layout for the scene; a layout that
+ * cannot be read degrades the devices section to an honest gap (rooms:
+ * null — every placed device lands unassigned, named), it never takes
+ * the shell down with it. */
+async function loadRooms(): Promise<RoomLabel[] | null> {
+  try {
+    return toRoomLabels(await getJson<unknown>("/v1/layout"));
+  } catch {
+    return null;
+  }
+}
+
 async function load(root: HTMLElement): Promise<void> {
   const loading = document.createElement("div");
   loading.className = "loading-state";
@@ -81,15 +97,30 @@ async function load(root: HTMLElement): Promise<void> {
   root.replaceChildren(loading);
 
   try {
-    const [kpis, hierarchy, health, perception] = await Promise.all([
-      getJson<KpisResponse>("/v1/kpis"),
-      getJson<HierarchyResponse>("/v1/hierarchy"),
-      getJson<HealthResponse>("/v1/health"),
-      loadPerception(),
-    ]);
-    const data: ShellData = { kpis, hierarchy, health, perception };
+    // The devices doc is HARD (O7): /v1/devices always answers (an
+    // honest empty rides notes), so a failure here is a broken surface —
+    // the same posture as kpis/hierarchy/health. Rooms are soft: the
+    // sidebar degrades honestly, the floor's own fetch fails loudly.
+    const [kpis, hierarchy, health, perception, devicesDoc, rooms] =
+      await Promise.all([
+        getJson<KpisResponse>("/v1/kpis"),
+        getJson<HierarchyResponse>("/v1/hierarchy"),
+        getJson<HealthResponse>("/v1/health"),
+        loadPerception(),
+        getJson<DevicesResponse>("/v1/devices"),
+        loadRooms(),
+      ]);
+    setDevices(devicesDoc.devices);
+    const data: ShellData = {
+      kpis,
+      hierarchy,
+      health,
+      perception,
+      devices: devicesDoc.devices,
+      rooms,
+    };
     lastData = data;
-    const callbacks = { onRefresh: () => void load(root) };
+    const callbacks = { onRefresh: () => void load(root), onDevicesRefresh: reloadDevices };
     rerender = () => {
       // Role changed: re-render under the cached data. If the data went
       // stale meanwhile, the ↻ button is one click away and tells the
@@ -103,8 +134,24 @@ async function load(root: HTMLElement): Promise<void> {
   } catch (err) {
     lastData = null;
     rerender = null;
+    setDevices(null);
     showError(root, err, () => void load(root));
   }
+}
+
+/** The devices refetch (O7): refold the doc, reinstall it in the
+ * mailbox, re-render from the new data. A successful write calls this —
+ * teardown closes the writing pop-up (acceptable for rare writes) and
+ * the surface comes back carrying the new fold. Rejects when the refetch
+ * itself fails; the caller renders THAT honestly. No shell rendered =
+ * nothing to refresh: the write landed and the error state already tells
+ * the truth. */
+async function reloadDevices(): Promise<void> {
+  if (lastData === null) return;
+  const doc = await getJson<DevicesResponse>("/v1/devices");
+  lastData = { ...lastData, devices: doc.devices };
+  setDevices(doc.devices);
+  rerender?.();
 }
 
 function boot(): void {

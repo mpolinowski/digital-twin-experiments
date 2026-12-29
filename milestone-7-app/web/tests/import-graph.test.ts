@@ -147,6 +147,16 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // writers. The packages (floor, alarms, simulator) read and write it
   // from inside their own modules — the shell never learns WHAT a
   // scenario contains, only WHICH lane the surface is on.
+  //
+  // O7 review: ../devices.ts joins the set — the devices lane's home,
+  // and shell chrome by the same test: no DOM, no fetching, no plant
+  // knowledge. It is a pure state mailbox (the ONE fetched /v1/devices
+  // doc: main.ts writes, the sidebar and the devices pop-ups read), a
+  // layout-probe helper, a reading formatter, and the nav fold that
+  // groups placed devices by the room the BACKEND derived. The rooms
+  // tree is nav.ts's category — hierarchy-shape knowledge, not domain
+  // logic: the shell renders the fold, it never re-derives containment
+  // (two sources of truth for one fact is how rooms drift).
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -157,6 +167,8 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "../format.ts",
     "./nav.ts",
     "../nav.ts",
+    "./devices.ts",
+    "../devices.ts",
     "./kpi.ts",
     "../kpi.ts",
     "./perception.ts",

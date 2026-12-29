@@ -1,0 +1,166 @@
+// The devices lane (O7) — the /v1/devices doc's home on the client.
+//
+// Two responsibilities, both pure:
+//
+//   1. The mailbox. main.ts is the ONE writer (the load Promise.all and
+//      the post-write refetch); the floor package and the devices
+//      pop-ups read through it. Same discipline as the replay store:
+//      one fetcher, one set of bytes — packages cannot drift from each
+//      other because there is nothing to drift from. No DOM, no fetching
+//      in here; this module is a mailbox, and main.ts's wiring is what
+//      puts the writer and the readers on the same singleton.
+//
+//   2. The nav fold. buildDevicesNav groups the placed lane by the room
+//      the BACKEND derived (the placements fold already did the
+//      containment math — the sidebar never re-derives it, that would be
+//      two sources of truth for one fact). The room ORDER and LABELS
+//      come from the layout document; membership comes from the devices
+//      doc. A placed device whose room is null — or whose layout failed
+//      to load, so no containment answer exists — lands in `unassigned`:
+//      named, never hidden. Discovered-but-unplaced devices ride along
+//      for the add-device dialogue; they are NOT sidebar rows (a device
+//      that is not placed has no position on the floor to point at).
+
+import type { DevicesResponse, PlacedDevice } from "./api/client.ts";
+
+export type DevicesDoc = DevicesResponse["devices"];
+
+/** The sidebar's minimal room shape — id + label, nothing else. The
+ * floor package validates the FULL layout for the scene; the nav only
+ * needs to name rooms and order them. */
+export interface RoomLabel {
+  id: string;
+  label: string;
+}
+
+/** Probe a raw /v1/layout body down to the sidebar's room list. Pure:
+ * a malformed body is an honest null (the sidebar says so), never a
+ * throw — the floor's own fetch validates the full layout where it
+ * matters. Garbage rooms are skipped, not back-filled. */
+export function toRoomLabels(raw: unknown): RoomLabel[] | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const floor = (raw as { floor?: unknown }).floor;
+  if (typeof floor !== "object" || floor === null) return null;
+  const rooms = (floor as { rooms?: unknown }).rooms;
+  if (!Array.isArray(rooms)) return null;
+  const out: RoomLabel[] = [];
+  for (const r of rooms as unknown[]) {
+    if (typeof r !== "object" || r === null) continue;
+    const id = (r as { id?: unknown }).id;
+    const label = (r as { label?: unknown }).label;
+    if (typeof id !== "string" || typeof label !== "string") continue;
+    out.push({ id, label });
+  }
+  return out;
+}
+
+// --- display helpers ------------------------------------------------------------------
+
+/** One reading's display value — honest about the type it carries.
+ * Numbers trim (42 not 42.00; 4.25 stays 4.25), strings ride as-is
+ * (state words are data), booleans ride as-is. Anything else — null,
+ * objects, arrays — is the dash: a missing or unrenderable reading is
+ * NOT a zero. Snapshot bytes are the caller's problem (they arrive as
+ * strings; the sidebar checks the primitive before calling in). */
+export function fmtReadingValue(value: unknown): string {
+  if (value === null || value === undefined) return "–";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "–";
+    return String(Math.round(value * 100) / 100);
+  }
+  if (typeof value === "string") return value === "" ? "–" : value;
+  if (typeof value === "boolean") return value ? "true" : "false";
+  return "–";
+}
+
+// --- the mailbox --------------------------------------------------------------------
+
+let current: DevicesDoc | null = null;
+const listeners = new Set<() => void>();
+
+/** The current doc, or null before the first successful load. Readers
+ * that open before the first fold renders an honest empty, never a
+ * guess. */
+export function getDevices(): DevicesDoc | null {
+  return current;
+}
+
+/** The ONE write path (main.ts): install a freshly folded doc and
+ * notify. A null install is the boot's error path — the mailbox goes
+ * quiet rather than keeping a stale doc alive. */
+export function setDevices(doc: DevicesDoc | null): void {
+  current = doc;
+  // Snapshot: a listener may unsubscribe while being notified.
+  for (const fn of [...listeners]) fn();
+}
+
+export function onDevicesChange(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+// --- the nav fold ---------------------------------------------------------------------
+
+export interface DevicesRoomNode {
+  roomId: string;
+  label: string;
+  /** Placed devices whose DERIVED room is this room, sorted by device
+   * id — a stable tree, not a fold-order accident. */
+  sensors: PlacedDevice[];
+}
+
+export interface DevicesNavModel {
+  /** Layout order. A room with no sensors still renders: an empty room
+   * is a fact, not a gap. */
+  rooms: DevicesRoomNode[];
+  /** Placed devices with no derived room (or no layout to derive
+   * against) — named, never hidden. */
+  unassigned: PlacedDevice[];
+  /** Discovered devices, newest-last as the doc sorts them — the
+   * add-device dialogue's pool, newest on top when it inverts. */
+  discovered: DevicesDoc["discovered"];
+}
+
+function byDeviceId(a: PlacedDevice, b: PlacedDevice): number {
+  return a.device_id < b.device_id ? -1 : a.device_id > b.device_id ? 1 : 0;
+}
+
+export function buildDevicesNav(
+  devices: DevicesDoc,
+  rooms: RoomLabel[] | null,
+): DevicesNavModel {
+  const known = rooms === null ? null : new Set(rooms.map((r) => r.id));
+  const grouped = new Map<string, PlacedDevice[]>();
+  const unassigned: PlacedDevice[] = [];
+  for (const placed of devices.placed) {
+    // The room is the backend's derived fact — but grouping only exists
+    // when a layout exists to group INTO. With no rooms list, every
+    // placed device is unassigned: the surface says so, it does not
+    // drop them into a map nobody renders.
+    if (
+      rooms !== null &&
+      placed.room !== null &&
+      known !== null &&
+      known.has(placed.room)
+    ) {
+      const bucket = grouped.get(placed.room);
+      if (bucket === undefined) {
+        grouped.set(placed.room, [placed]);
+      } else {
+        bucket.push(placed);
+      }
+    } else {
+      unassigned.push(placed);
+    }
+  }
+  const roomNodes: DevicesRoomNode[] =
+    rooms === null
+      ? []
+      : rooms.map((r) => ({
+          roomId: r.id,
+          label: r.label,
+          sensors: [...(grouped.get(r.id) ?? [])].sort(byDeviceId),
+        }));
+  unassigned.sort(byDeviceId);
+  return { rooms: roomNodes, unassigned, discovered: devices.discovered };
+}

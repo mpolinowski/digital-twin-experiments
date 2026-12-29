@@ -56,7 +56,18 @@
     "askInert": "Ask surface not registered yet",
     "sim": "Simulator",
     "simHint": "The sim lane's scenario menu — what-if runs over the served artifacts",
-    "simInert": "Simulator surface not registered yet"
+    "simInert": "Simulator surface not registered yet",
+    "devices": "Devices",
+    "devicesNoLayout": "Layout unavailable — rooms cannot be listed; placed devices show as unassigned",
+    "unassigned": "Unassigned",
+    "sensorOpenHint": "Open the read-out",
+    "snapshotFrame": "frame",
+    "manageDevices": "Manage devices",
+    "manageDevicesHint": "Place discovered devices, bind their metrics, configure",
+    "manageDevicesInert": "Devices surface not registered yet",
+    "users": "Users",
+    "usersHint": "Add, rename, remove — each user binds to one gateway subject",
+    "usersInert": "Users surface not registered yet"
   },
   "doorway": {
     "orders": "Orders",
