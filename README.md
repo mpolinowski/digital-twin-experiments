@@ -15,9 +15,11 @@
 > ([milestone-3-app](milestone-3-app/)), the operational layer with
 > hierarchy, KPIs and a policy-gated read-only API
 > ([milestone-4-app](milestone-4-app/)), the what-if sim lane
-> ([milestone-5-app](milestone-5-app/)), to the production-hardened stack
-> that survives its own chaos drills
-> ([milestone-6-app](milestone-6-app/)). The hello-world stages share one
+> ([milestone-5-app](milestone-5-app/)), through the production-hardened
+> stack that survives its own chaos drills
+> ([milestone-6-app](milestone-6-app/)), to the operator surface that makes
+> the twin the thing operators actually watch
+> ([milestone-7-app](milestone-7-app/)). The hello-world stages share one
 > zone layout (receiving, cold_store, process, pack, ship — meters, Z-up)
 > so recordings compare directly; the milestone apps share the **canonical
 > event log + data contract** instead.
@@ -39,7 +41,7 @@
 
 ## Architecture
 
-How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes raw lines into the **canonical event log** — the single source of truth the twin never mutates. Replay projects that log into state + event-derived motion, and the Rerun viewer renders the Floor (spatial 3D) and ERP (charts, orders, alerts) tabs on one shift timeline. The AI layer sits beside the log, **derived and read-only**: hybrid anomaly detectors, grounded ask, and ADVISORY recommendations — a human approves, nothing executes. The data factory (seeded scenarios + the Blender scene) pushes known-bad data through the same pipeline to prove the detectors catch it. The architecture chart lives in the [erp-hello-world README](erp-hello-world/README.md) — every chip in it is a real file or CLI in this repo. The milestone graph, now that the last stage closed:
+How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes raw lines into the **canonical event log** — the single source of truth the twin never mutates. Replay projects that log into state + event-derived motion, and the Rerun viewer renders the Floor (spatial 3D) and ERP (charts, orders, alerts) tabs on one shift timeline. The AI layer sits beside the log, **derived and read-only**: hybrid anomaly detectors, grounded ask, and ADVISORY recommendations — a human approves, nothing executes. The data factory (seeded scenarios + the Blender scene) pushes known-bad data through the same pipeline to prove the detectors catch it. The operator surface ([milestone-7-app](milestone-7-app/)) renders all of it over the same read-only `/v1/` stack — the gateway is the only authenticated edge, and the only writes are human-approved alarm acks/resolves in an audit sidecar. The architecture chart lives in the [erp-hello-world README](erp-hello-world/README.md) — every chip in it is a real file or CLI in this repo. The milestone graph:
 
 | Stage | Folders | What it proves |
 | :-- | :-- | :-- |
@@ -50,6 +52,7 @@ How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes
 | **The operational layer** | `milestone-4-app` (C1–C5) | ISA-95 hierarchy, machine states, KPIs + alarms, a versioned read-only HTTP + MCP API with RBAC enforced at the edge, one-command container stack (ROADMAP Stage 3) |
 | **The sim lane** | `milestone-5-app` (S1–S4) | What-if without contaminating what-did: discrete-event sim on a separate log, plan-vs-actual deviation, rules-first predictive — the physical log sha256-gated sacred (ROADMAP Stage 4) |
 | **Boring & recoverable** | `milestone-6-app` (R1–R5) | Production hardening, earned: gateway auth, observability, chaos suite, recovery drills, schema versioning — where the build stops being a demo and starts being infrastructure (ROADMAP Stage 5) |
+| **The operator surface** | `milestone-7-app` (O1–O6) | The twin becomes what operators watch: a role-scoped web surface over the same `/v1/` stack — alarms as the only writes (audit lane, canonical log sha256-identical), cited insights, named sim lanes |
 
 # Just Imagine
 
@@ -85,7 +88,7 @@ The building blocks, in the order they earn their place:
 | **Rerun SDK** 📡 | Timeline-native logger + viewer: log any entity (3D points, meshes, images, scalars, tables) with timestamps, and one `shift` timeline scrubs 3D, plots and tables in sync. Recorded `.rrd` files are self-contained — any shift can be replayed later, no server needed. |
 | **Blender (`bpy`)** 🧊 | Scene authoring in meters, Z-up: build the factory headless and export `mesh.npz` (float32 triangle soup + uint8 sRGB vertex colors, Lambertian shade baked in) — the bridge contract the full twin reuses. |
 | **ERP export + adapter** 🔌 | The system-of-record seam: connectors (file drop today, SQLite stand-in; a real DB/API poller plugs into the same seam) normalize into a canonical event log — `order.received`, `material.intake`, `unit.stage.enter/exit`, `order.packed`, `order.shipped`, `alert.raised`. Kind-aware idempotent cursor (byte offset or rowid; a mismatch refuses); unknown or malformed lines become `alert.raised` — never dropped silently, never crash the adapter. |
-| **Motion model** 🚚 | `position(t)` derived from events only: dwell at a zone anchor between arrivals, straight-line seams between anchors in transit. No fabricated paths — the twin doesn't make up data. |
+| **Motion model** 🚚 | `position(t)` derived from events only: dwell at a zone anchor between arrivals, straight-line seams between anchors in transit. No fabricated paths — the twin doesn't make up data. Where the log records creation and passage but not transformation, consumption is **inferred and bounded** (milestone-4 `motion.py`): a parent leaves the floor when its last child is created, a packed can leaves with it — removal only, entities never teleport. |
 | **Babylon.js** 💻 | The browser-native twin surface (`babylonjs-hello-world` → `milestone-2-app`): a locked top-down 2D plan view, layout-as-data (the client never hardcodes the floor plan), and one clock driving scene + panels + charts — every panel is a pure function of (events, t), so scrubbing is sync by construction. |
 | **MQTT + Sparkplug-style ingestion** 🎧 | The twin's ear from `milestone-3-app` on: NBIRTH/NDEATH/NDATA topics, Last-Will testament, fail-closed lifecycle — a gapped source is named with its duration, never silently backfilled. The camera plugs in as a sensor; a deterministic emulator stands in for it in every test. `paho-mqtt` is the only core dep beyond stdlib. |
 | **Read-only API + MCP** 🏢 | The operational surface (`milestone-4-app`, `milestone-6-app`): versioned `/v1/` HTTP + stdio MCP (ten tools, ALL reads), RBAC as policy-as-data enforced at the edge. No write path exists: AST-proven, not promised. |
@@ -107,6 +110,7 @@ The building blocks, in the order they earn their place:
 🏢 milestone-4-app        C1–C5: ISA-95 hierarchy, machine state machines, KPIs + alarms, policy-gated read-only HTTP + MCP API, container stack   (the operational layer)
 🔮 milestone-5-app        S1–S4: discrete-event sim lane on a separate log, what-if scenarios, plan-vs-actual deviation, rules-first predictive maintenance   (the sim lane)
 🛡️ milestone-6-app        R1–R5: hardened stack + gateway auth, observability, chaos suite, recovery drills, schema versioning   (boring & recoverable)
+👷 milestone-7-app        O1–O6: operator surface over /v1/ — role-scoped shell, Babylon floor, alarm ack/resolve, cited insights, named sim lanes   (the operator surface)
 ```
 
 ### 📁 [rerun-hello-world](rerun-hello-world/)
@@ -403,6 +407,49 @@ pass, and the same seed replays byte-identical.
 
 → [README](milestone-6-app/README.md) · [MISSION](milestone-6-app/MISSION.md)
 
+### 📁 [milestone-7-app](milestone-7-app/)
+
+The operator surface: the twin becomes **the thing operators actually
+watch**. A non-technical employee, scoped to their role, reads plant
+state, sees alarms, and resolves a finding **without an engineer in the
+room** — over the existing `/v1/` stack, adding no backend capability:
+the browser talks only to the m6 gateway (the only authenticated edge),
+and the only write-like actions are human-approved alarm/finding acks +
+resolves in an audit sidecar — the canonical log comes out
+sha256-identical.
+
+| Gate | What's inside | 🎯 Takeaway |
+| :-- | :-- | :-- |
+| **O1 — shell** | sidebar nav, KPI strip, hierarchy navigation; the shell imports **zero** domain packages — an import-graph test pins it | The shell knows no domains: it renders what `/v1/` delivers, nothing it invents |
+| **O2 — floor** | the m2 Babylon lift over `/v1/layout` — layout-as-data, canvas picking, unit/zone pop-ups (P1/P2/P8) | The floor is data: the client never hardcodes the plan, and motion is the twin's own |
+| **O3 — roles** | Viewer/Operator/Engineer switcher on an inclusion-chain ladder; edge denials carry **zero domain fields** | Absent-not-hidden: a denied response has no domain data to hide |
+| **O4 — alarms** | narrow gateway write path (ack/resolve) → audit sidecar; bell + P9/P5/P7/Logs surfaces; sha256 proof after a live ack | Alarms are the only writes — the log stays sacred, proven by hash, not promise |
+| **O5 — insights** | `POST /v1/ask` at the edge — grounded answers, citations validated against fetched event ids; ADVISORY recs with human approve; quality fold | Insights cite, or they don't render — unknown citations are named, never laundered |
+| **O6 — lanes** | `?lane=sim` folded at the edge + `/v1/sim` scenario menu; lane pill, simulator + what-if pop-ups, P1 plan-vs-actual curve | The lane is named, always — what-if never contaminates what-did, and the UI says which lane you're on |
+
+O1–O6 are built; each gate closes on Mike's sign-off, never
+self-certified. The **Exit** — a non-technical walkthrough — is the only
+gate left.
+
+![The operator shell — sidebar, KPI strip, doorway tabs](milestone-7-app/assets/milestone-7-app_o1_shell.png)
+
+The shell at boot: sidebar nav, KPI strip, doorway tabs — every number a
+pure render of what the edge delivered, nothing hardcoded.
+
+![The floor — the m2 Babylon lift over /v1/layout](milestone-7-app/assets/milestone-7-app_o2_floor.png)
+
+The floor: zones, stations and moving units over `/v1/layout` — the same
+layout-as-data contract milestone-2 proved, now behind the gateway's RBAC
+edge.
+
+![A grounded answer — every citation resolves to a log event](milestone-7-app/assets/milestone-7-app_o5_ask_answered.png)
+
+O5's ask pop-up: a live question answered from the twin's own data —
+every citation chip resolves to an event, and clicking one deep-links P7
+to exactly that row. Unknown citations are named, never laundered.
+
+→ [README](milestone-7-app/README.md) · [MISSION](milestone-7-app/MISSION.md)
+
 ---
 
 ## 🧬 Twin identity & source grounding
@@ -459,6 +506,7 @@ standalone detector [13].
 | **C1–C5** | milestone-4-app: ISA-95 hierarchy, machine state machines, KPIs + alarms, policy-gated read-only HTTP + MCP API, container stack | ✅ done |
 | **S1–S4** | milestone-5-app: discrete-event sim lane on a separate log, what-if scenarios, plan-vs-actual deviation, rules-first predictive | ✅ done |
 | **R1–R5** | milestone-6-app: hardened stack + gateway auth, observability, chaos suite, recovery drills, schema versioning | ✅ done |
+| **O1–O6** | milestone-7-app: operator surface over /v1/ — role-scoped shell, Babylon floor, alarm ack/resolve (audit lane), cited insights, named sim lanes | ✅ built — gates pending sign-off; Exit test open |
 
 Phase numbers follow each repo's `MISSION.md` (build order), not the
 generic P0–P4 list — when in doubt, the MISSION wins. Maturity rungs:
@@ -472,7 +520,9 @@ N1–N4); L1–L5 = **perception-native listener** (P1′ delivered);
 C1–C5 = **operational layer** (hierarchy → policy-gated API);
 S1–S4 = **what-if lane + predictive twin** (rules-first; ML documented
 as a seam); R1–R5 = **infrastructure** (chaos-proven, recoverable,
-replayable).
+replayable); O1–O6 = **the operator surface** (the twin becomes what
+operators watch: roles at the edge, alarms as the only writes, cited
+insights, named lanes).
 
 **P4 — the AI-native ladder** (ranked from the digests):
 
@@ -512,7 +562,9 @@ thing operators actually watch. The loop is closed: the m2 viewer's LIVE
 mode polls a running log tail — the same loop, one adapter seam away from
 a real ERP. milestone-3 ingests live MQTT + camera data into that log;
 milestone-5 runs the what-if lane beside it; milestone-6 keeps the whole
-stack boring and recoverable under chaos.
+stack boring and recoverable under chaos; milestone-7-app is that frame
+made surface — the operator surface over the same stack, with the
+non-technical walkthrough as its one open gate.
 Outcome framing (directional [13],
 [17]): unplanned-downtime reduction, planning-time reduction, early
 quality warning — the named high-value use cases (predictive
@@ -640,7 +692,7 @@ uv run m3-perception --run-dir test-occ
 ```sh
 cd milestone-4-app && uv sync --group dev
 
-uv run pytest tests/ -q                    # 90 passed — no network, no mocks
+uv run pytest tests/ -q                    # 117 passed — no network, no mocks
 uv run m4-hierarchy check                  # C1 — contract ↔ registry ↔ floor consistency
 uv run m4-hierarchy resolve --events run/events.jsonl
 uv run m4-state                            # C2 — machine state machines + no-drift fold
@@ -676,7 +728,7 @@ uv run m5-viewer --run-dir sim-run/whatif-bottleneck --lane sim   # the exit tes
 ```sh
 cd milestone-6-app && uv sync --group dev
 
-uv run pytest tests/ -q                    # 84 passed — no network, no mocks
+uv run pytest tests/ -q                    # 165 passed — no network, no mocks
 
 # R3–R5 — chaos, recovery, versioning
 uv run m6-chaos --run-dir run/chaos --seed 7 --svg run/chaos/timeline.svg
@@ -691,3 +743,24 @@ docker compose ps -a                       # broker/twin/gateway Up (healthy); c
 docker compose logs gateway                # one JSON line per request — denials land here
 docker compose down
 ```
+
+### milestone-7-app
+
+```sh
+cd milestone-7-app && uv sync --group dev
+
+.venv/bin/python -m pytest tests/ -q      # 13 passed — the static server's wire, byte-level
+cd web && npm install && npm test         # 182 headless TS tests (node --test)
+npx tsc --noEmit && npx vite build        # types clean + bundle → web/dist
+cd ..
+
+run/dev.sh                                # dev loop: twin :8799 + gateway :8798 + Vite :5173
+                                          # prereqs: milestone-4-app built, milestone-6-app present;
+                                          # Ctrl-C stops all three
+```
+
+The dev loop is the topology production runs: the browser talks only to
+the gateway, which authenticates + applies `policies.json` and forwards
+(bearer included) to the twin. The static server — `npm run build` then
+`uv run milestone-7-app`, on :8080 — exists to smoke-test the built
+bundle; it proxies nothing, on purpose (`/v1/` answers `not_proxied`).

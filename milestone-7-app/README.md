@@ -25,8 +25,9 @@ Live: the shell (sidebar nav, KPI strip, hierarchy navigation), the `/v1/`
 data path through the m6 gateway, the Babylon floor (the m2 lift), pop-ups
 P1/P2/P5/P7/P8/P9, the decisions write path (audit lane; canonical log
 sha256-identical after), cited insights (ask + findings + ADVISORY recs),
-and the named sim lane. Tests: **181** web · **117** m4 · **165** m6 — all
-green. Two scope changes were Mike-approved on top of the original O1:
+and the named sim lane. Tests: **182** web · **13** m7 pytest · **117**
+m4 · **165** m6 — all green. Two scope changes were Mike-approved on top
+of the original O1:
 
 - **Perception-health route** — `/v1/perception-health` on the twin (m4),
   mirrored at the m6 gateway. Action `read:perception` (deliberately *not*
@@ -61,9 +62,12 @@ answers an honest `503` without it. Prereqs: `milestone-4-app` built
 Ports bind to localhost:
 
 ```bash
-5173 → my Vite (the UI)
-8798 → my gateway — pid 1117431
-8799 → my twin/m4-api — pid 2933102
+5173 → Vite (the UI)
+8798 → gateway
+8799 → twin / m4-api
+
+# what's actually running right now:
+ss -tlnp | grep -E ':(5173|8798|8799)'
 ```
 
 
@@ -75,4 +79,8 @@ Ports bind to localhost:
 That server proxies **nothing** — `/v1/` answers a legible `404`
 (`not_proxied`) on purpose. The real RBAC edge is the m6 gateway, which
 `run/dev.sh` starts for the dev loop (O3+); the static server exists to
-smoke-test the built bundle, nothing more.
+smoke-test the built bundle, nothing more. Its wire is byte-level
+tested: a traversal attempt gets exactly **one** 403 (one response per
+request, by construction), a NUL byte a 400, an encoded `/v1/` the JSON
+`not_proxied`. The raw-socket tests read the whole stream — urllib's
+first-response blindness once let a double response ship.
