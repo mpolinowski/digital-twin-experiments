@@ -24,6 +24,7 @@ import { alarmsPackage } from "./packages/alarms/index.ts";
 import { qualityPackage } from "./packages/quality/index.ts";
 import { insightsPackage } from "./packages/insights/index.ts";
 import { simulatorPackage } from "./packages/simulator/index.ts";
+import { devicesPackage } from "./packages/devices/index.ts";
 import { t } from "./i18n/index.ts";
 
 // The role is chrome, not data (O3): switching re-renders the shell from
@@ -170,6 +171,11 @@ function boot(): void {
   register(alarmsPackage());
   register(qualityPackage());
   register(insightsPackage());
+  // Devices (O7): reads the devices mailbox (main.ts is its one writer)
+  // and the replay store for P10's history strips — registers with the
+  // other readers, after floor (the store's writer) and before the
+  // simulator (which writes lane mailboxes).
+  register(devicesPackage());
   // Simulator (O6): pop-ups only — the scenario menu and the what-if
   // report. Registered last: it reads the lane mailbox that the shell's
   // pill and its own toggles write, and the floor's poll is its reader.

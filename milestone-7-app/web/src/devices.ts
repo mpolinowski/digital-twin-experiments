@@ -99,6 +99,46 @@ export function onDevicesChange(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
+// --- pending placement (O7) -------------------------------------------------------------
+//
+// The seam between the add-device dialogue (P12) and the floor's
+// placement mode: P12 arms a placement ("place TMP-01 at the next spot
+// I click"), the floor consumes it on the next pick and clears it. One
+// arming at a time — two armed placements would be two sources of
+// intent for one click, and the floor would have to guess.
+
+export interface PendingPlacement {
+  device_id: string;
+  /** The optimistic-concurrency token the place/move POST carries: 0
+   * for a first placement, the device's current version for a move. */
+  base_version: number;
+  mode: "place" | "move";
+}
+
+let pending: PendingPlacement | null = null;
+const pendingListeners = new Set<() => void>();
+
+/** The armed placement, or null — nothing is armed, the floor ignores
+ * picks of the placement kind. */
+export function getPendingPlacement(): PendingPlacement | null {
+  return pending;
+}
+
+/** The ONE arm/disarm path. Arming replaces (one at a time, by design);
+ * disarming (null) is what the floor does after a pick — or after the
+ * operator cancels. */
+export function setPendingPlacement(
+  next: PendingPlacement | null,
+): void {
+  pending = next;
+  for (const fn of [...pendingListeners]) fn();
+}
+
+export function onPendingPlacementChange(fn: () => void): () => void {
+  pendingListeners.add(fn);
+  return () => pendingListeners.delete(fn);
+}
+
 // --- the nav fold ---------------------------------------------------------------------
 
 export interface DevicesRoomNode {
