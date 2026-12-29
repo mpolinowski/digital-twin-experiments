@@ -106,6 +106,12 @@ def test_drift_step_emits_the_plants_own_verdict_arc():
     assert created["payload"]["kind"] == "box_in"
     assert created["payload"]["step"] == "receiving"
     assert created["payload"]["entity_id"] == f"PROBE-{step:04d}"
+    # No order declared on the birth: the KPI contract is per-order (a
+    # second order id is a loud KpiError by design), and a verdict probe
+    # is not production — it declares no order the ledger never ran.
+    # The fold's job_started guard is "always", so the absent job id
+    # flows through cleanly (pinned end-to-end by the /v1/kpis test):
+    assert "order_id" not in created["payload"]
     # The failed gate — the violation's fuel:
     assert verdict["type"] == "inspection_recorded"
     assert verdict["event_id"] == "EV-000302"
@@ -322,6 +328,19 @@ def test_drift_lights_the_bell_through_the_fold(lane):
     # fold_rejection violation, and this fold has none:
     assert not any(v["kind"] == "fold_rejection"
                    for v in payload["violations"])
+
+
+def test_the_live_lane_does_not_break_the_per_order_kpi_contract(lane):
+    # The KPI route folds ONE order per log by design — a second order
+    # id anywhere in the records is a loud refusal (kpi._order_ids).
+    # The live lane's probe arc must not declare orders the ledger
+    # never ran, or /v1/kpis — the app's BOOT route — dies the moment
+    # the feed starts appending. This is the regression pin for that
+    # exact failure: lane folded in, KPIs still computed.
+    app = edge.TwinAPI(M1_LOG, POLICIES, live_path=lane)
+    status, payload = app.dispatch("GET", "/v1/kpis", "ops")
+    assert status == 200
+    assert payload  # a real KPI payload, not an empty shell
 
 
 def test_the_events_cap_keeps_the_newest_window():

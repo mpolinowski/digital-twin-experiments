@@ -129,17 +129,20 @@ def build_step(step: int, *, stamp: str, next_event_id: int,
     ]
     if phase == "drift":
         probe = f"PROBE-{step:04d}"
-        order = f"ORD-LIVE-{step:04d}"
         inspection = f"INQ-LIVE-{step:04d}"
         reason = (f"{metric} {value}C is outside the declared "
                   f"{quality.COLD_CHAIN_MIN_C}-"
                   f"{quality.COLD_CHAIN_MAX_C}C cold-chain window")
+        # No order_id on the probe's birth: the KPI contract is
+        # per-order (a second order id is a loud KpiError), and a
+        # verdict probe is not production — it declares no order the
+        # ledger never ran. The fold's job_started guard is "always",
+        # so the absent job id flows through cleanly.
         records += [
             {"at": stamp, "event_id": f"EV-{next_event_id + 1:06d}",
              "type": "entity_created",
              "payload": {"created_at": stamp, "entity_id": probe,
-                         "kind": "box_in", "order_id": order,
-                         "step": "receiving"}},
+                         "kind": "box_in", "step": "receiving"}},
             {"at": stamp, "event_id": f"EV-{next_event_id + 2:06d}",
              "type": "inspection_recorded",
              "payload": {"inspection_id": inspection, "entity_id": probe,
