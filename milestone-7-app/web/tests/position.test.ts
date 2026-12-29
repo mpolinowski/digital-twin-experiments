@@ -277,15 +277,54 @@ test("reinstated erases the exit: the entity is back, parked at its last stop", 
   assert.equal(zoneAt(pathF, at(45), synth.ctx), "cut");
 });
 
-test("entity_packed moves the can to pack; order_shipped parks every box at ship", () => {
+test("entity_packed boxes the can (off-floor at pack); order_shipped parks every box at ship", () => {
   // GIVEN STD-D is created at canning and packed at minute 60:
   assertNear(pos("STD-D", 30), anchorOf("canning", "STD-D"), "STD-D dwelling at canning");
-  assertNear(pos("STD-D", 60), anchorOf("pack", "STD-D"), "STD-D at pack after entity_packed");
+  // WHEN it is packed at minute 60 it is boxed — off the floor from then on
+  // (a boxed can is no longer an independent unit):
+  assert.notEqual(pos("STD-D", 59), null, "STD-D still on the floor while being boxed");
+  assert.equal(pos("STD-D", 60), null);
+  assert.equal(pos("STD-D", 200), null);
 
-  // AND BOX-X/BOX-Y sit at cut until order_shipped parks both at ship:
+  // AND BOX-X/BOX-Y sit at cut until order_shipped parks both at ship
+  // (finished good is never consumed):
   assertNear(pos("BOX-X", 60), anchorOf("cut", "BOX-X"), "BOX-X before shipping");
   assertNear(pos("BOX-X", 120), anchorOf("ship", "BOX-X"), "BOX-X at ship");
   assertNear(pos("BOX-Y", 120), anchorOf("ship", "BOX-Y"), "BOX-Y at ship");
+});
+
+test("consumed entities leave the floor: a crate exits when its last fruit is created, a can when it is packed", async () => {
+  // GIVEN a crate, two fruits cut from it, and a can packed from one fruit —
+  // the consumption the log never records, derived from parent lineage and
+  // the packed marker (the ghost-entity fix):
+  const evs: EventRecord[] = [
+    ev("entity_created", T(0), { entity_id: "CRATE", kind: "box_in", step: "cut" }),
+    ev("entity_created", T(10), { entity_id: "FRUIT-A", kind: "pineapple", step: "cut", parent_id: "CRATE" }),
+    ev("entity_created", T(25), { entity_id: "FRUIT-B", kind: "pineapple", step: "cut", parent_id: "CRATE" }),
+    ev("entity_created", T(0), { entity_id: "CAN", kind: "can", step: "canning" }),
+    ev("entity_packed", T(40), { can_id: "CAN" }),
+  ];
+  const line = await buildPaths(evs, miniLayout());
+  const atMin = (m: number) => line.t0Ms + m * 60_000;
+  const anchor = (zoneId: string, id: string) => {
+    const z = line.ctx.zones.get(zoneId)!;
+    const j = line.ctx.jitter.get(id)!;
+    return { x: z.x + j.dx, y: z.y + j.dy };
+  };
+  const p = (id: string, m: number) => positionAt(line.paths.get(id)!, atMin(m), line.ctx);
+
+  // THEN the crate is on the floor while its fruit is being cut, and gone the
+  // moment its LAST fruit (FRUIT-B, minute 25) is created:
+  assertNear(p("CRATE", 10), anchor("cut", "CRATE"), "crate on floor with first fruit");
+  assertNear(p("CRATE", 24), anchor("cut", "CRATE"), "crate on floor before last fruit");
+  assert.equal(p("CRATE", 25), null, "crate gone when last fruit created");
+
+  // AND the can is boxed — off the floor — at its entity_packed instant:
+  assertNear(p("CAN", 20), anchor("canning", "CAN"), "can dwelling at canning");
+  assert.equal(p("CAN", 40), null, "can boxed at entity_packed");
+
+  // AND the fruits are not consumed by this fixture, so they remain:
+  assert.deepEqual(wipAt(line.paths, atMin(50), line.ctx), { cut: 2 });
 });
 
 test("kind comes from entity_created; an entity without one is 'unknown'", () => {
@@ -317,11 +356,12 @@ test("wipAt counts only on-floor entities, target-zone convention", () => {
   assert.deepEqual(wipAt(synth.paths, at(35), synth.ctx), { cut: 7, canning: 2 });
   // AND at minute 45 the counts are unchanged — reinstating erased the exit:
   assert.deepEqual(wipAt(synth.paths, at(45), synth.ctx), { cut: 7, canning: 2 });
-  // AND after the shift's last facts everything has settled:
+  // AND after the shift's last facts everything has settled — STD-D is
+  // boxed (packed) so it left the floor, dropping pack to 2:
   assert.deepEqual(wipAt(synth.paths, at(200), synth.ctx), {
     cut: 3,
     canning: 1,
-    pack: 3,
+    pack: 2,
     ship: 2,
   });
 });

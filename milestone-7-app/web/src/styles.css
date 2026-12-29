@@ -471,6 +471,13 @@ button.tab:hover {
   z-index: 20;
 }
 
+/* Plan-bearing pop-ups (P1 map tab, P2 zone plan) run wider: the mini plan
+   is small and NOT zoomable, so legibility comes from SIZE, not from
+   smaller text (Mike's rule). */
+.popup:has(.plan-svg) {
+  width: min(44rem, 94vw);
+}
+
 .popup-header {
   display: flex;
   align-items: center;

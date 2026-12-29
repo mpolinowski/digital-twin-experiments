@@ -7,10 +7,17 @@
 //   - straight-line interpolation between anchors while in transit,
 //   - transit occupies the last TRAVEL_MIN before the next arrival and
 //     compresses when the gap is shorter (arrivals are ground truth),
-//   - entity_packed moves the CAN to pack (the box_out is already there),
-//   - order_shipped parks every box of the order at ship,
-//   - rejected/disposed take an entity off the floor; reinstated puts it
-//     back (parked at its last stop),
+//   - entity_packed moves the CAN to pack (the box_out is already
+//     there) and then takes it off the floor — a boxed can is no
+//     longer an independent unit,
+//   - order_shipped parks every box of the order at ship (finished
+//     good, never consumed),
+//   - consumption is inferred, never logged: an entity that is the
+//     parent_id of created children (crate -> fruit, fruit -> can)
+//     leaves the floor when its LAST child is created, and a can
+//     leaves when it is packed. Removes entities, never moves them,
+//   - rejected/disposed take an entity off the floor; reinstated puts
+//     it back (parked at its last stop),
 //   - after the last stop the entity parks at its last anchor,
 //   - parking spots are zone anchor + sha256(entity_id) jitter — the same
 //     hash the Python side runs (zones._jitter), so co-located entities
@@ -117,6 +124,12 @@ export async function buildPaths(events: EventRecord[], layout: Layout): Promise
   const kinds = new Map<string, string>();
   const stopsById = new Map<string, Stop[]>();
   const exits = new Map<string, number>();
+  // Inferred consumption (mirror of motion.py): the log records creation
+  // and passage but not transformation, so "when did this entity stop
+  // being an independent floor unit" is derived here, never logged. Both
+  // maps only ever REMOVE entities; they never move them.
+  const consumedByParent = new Map<string, number>(); // parent -> last child created
+  const packedAt = new Map<string, number>();         // can -> entity_packed ts
   let t0Ms = Number.POSITIVE_INFINITY;
 
   for (const ev of events) {
@@ -125,6 +138,14 @@ export async function buildPaths(events: EventRecord[], layout: Layout): Promise
     const p = ev.payload;
     if (ev.type === "entity_created") {
       kinds.set(field(ev, "entity_id"), typeof p.kind === "string" ? p.kind : "unknown");
+      const parent = p.parent_id;
+      if (typeof parent === "string" && parent.length > 0) {
+        const prev = consumedByParent.get(parent);
+        if (prev === undefined || atMs > prev) consumedByParent.set(parent, atMs);
+      }
+    } else if (ev.type === "entity_packed") {
+      const canId = p.can_id;
+      if (typeof canId === "string" && canId.length > 0) packedAt.set(canId, atMs);
     }
     for (const { id, zone } of stopsFrom(ev, layout)) {
       const stops = stopsById.get(id);
@@ -146,11 +167,14 @@ export async function buildPaths(events: EventRecord[], layout: Layout): Promise
   const paths = new Map<string, EntityPath>();
   for (const [id, stops] of stopsById) {
     stops.sort((a, b) => a.atMs - b.atMs);
+    // Exit precedence: explicit reject/dispose (popped by reinstate) wins;
+    // otherwise inferred consumption — last-child-created for a parent,
+    // packed-at for a can (mirror of motion.py).
     paths.set(id, {
       id,
       kind: kinds.get(id) ?? "unknown",
       stops,
-      floorExitMs: exits.get(id) ?? null,
+      floorExitMs: exits.get(id) ?? consumedByParent.get(id) ?? packedAt.get(id) ?? null,
     });
   }
 

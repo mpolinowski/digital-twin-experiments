@@ -848,19 +848,29 @@ function lastMentioned(events: EventRecord[], entityId: string, type: string): R
 
 /** The mini plan — layout-as-data drawn as SVG: rooms, labels, and the
  * highlighted zone. The P1 Map tab and P2's plan share it. No Babylon:
- * a pop-up map is a read, not a viewport. */
+ * a pop-up map is a read, not a viewport.
+ *
+ * Orientation: plan +y is north (up), same as the 3D floor. SVG y grows
+ * downward, so every plan y is drawn negated — the first version drew the
+ * plan mirrored (Mike: "the layout is rotated").
+ *
+ * Labels: the font stays 0.55. A pop-up that is small and not zoomable gets
+ * a BIGGER pop-up, not smaller text (Mike's rule) — so a name wider than its
+ * room wraps to two lines at the balanced space instead of bleeding into its
+ * neighbour or clipping the plan edge. */
 function planSvg(layout: Layout, highlightZone: string | null): SVGSVGElement {
   const NS = "http://www.w3.org/2000/svg";
   const rooms = layout.floor.rooms;
   const xs = rooms.flatMap((r) => [r.x0, r.x1]);
   const ys = rooms.flatMap((r) => [r.y0, r.y1]);
-  const minX = Math.min(...xs) - 0.5;
-  const minY = Math.min(...ys) - 0.5;
-  const w = Math.max(...xs) - Math.min(...xs) + 1;
-  const h = Math.max(...ys) - Math.min(...ys) + 1;
+  const PAD = 0.8; // margin for wrapped labels and the zone marker
+  const minX = Math.min(...xs) - PAD;
+  const w = Math.max(...xs) - Math.min(...xs) + 2 * PAD;
+  const h = Math.max(...ys) - Math.min(...ys) + 2 * PAD;
 
   const svg = document.createElementNS(NS, "svg") as SVGSVGElement;
-  svg.setAttribute("viewBox", `${minX} ${minY} ${w} ${h}`);
+  // viewBox y negated: plan north lands at the top of the SVG.
+  svg.setAttribute("viewBox", `${minX} ${-(Math.max(...ys) + PAD)} ${w} ${h}`);
   svg.setAttribute("class", "plan-svg");
   svg.setAttribute("role", "img");
 
@@ -872,25 +882,80 @@ function planSvg(layout: Layout, highlightZone: string | null): SVGSVGElement {
     return node;
   };
 
+  // Estimate a label's rendered width. Measured against bold system-sans
+  // uppercase: ≈ 0.78em per char (the old 0.58 under-measured by ~25%,
+  // which let 7-char names overflow narrow rooms unflagged).
+  const estWidth = (label: string, fontSize: number): number =>
+    label.length * fontSize * 0.78;
+  // A name too wide for its room wraps at the space that balances the lines.
+  // An unsplittable single word (CANNING in a 2.5-unit room) is hyphen-split
+  // near the middle instead. If a wrapped line STILL overflows a narrow room
+  // (QUALITY alone is wider than the ~2.3-unit Quality Lab), the font shrinks
+  // to fit — text that collides with the neighbour's label is worse than text
+  // that gives a little (the halos that couldn't separate overlapping words
+  // proved that the hard way).
+  const labelLines = (label: string, roomW: number, fontSize: number): string[] => {
+    if (estWidth(label, fontSize) <= roomW * 0.92) return [label];
+    if (label.includes(" ")) {
+      const words = label.split(" ");
+      let best = 1;
+      let bestCost = Infinity;
+      for (let i = 1; i < words.length; i++) {
+        const cost = Math.max(
+          words.slice(0, i).join(" ").length,
+          words.slice(i).join(" ").length,
+        );
+        if (cost < bestCost) { bestCost = cost; best = i; }
+      }
+      return [words.slice(0, best).join(" "), words.slice(best).join(" ")];
+    }
+    const mid = Math.ceil(label.length / 2);
+    return [label.slice(0, mid) + "-", label.slice(mid)];
+  };
+
   for (const room of rooms) {
     add("rect", {
-      x: room.x0, y: room.y0,
+      x: room.x0, y: -room.y1, // north edge on top — SVG y grows downward
       width: room.x1 - room.x0, height: room.y1 - room.y0,
       fill: room.color, "fill-opacity": 0.18,
       stroke: "#3a4150", "stroke-width": 0.06,
     });
-    add("text", {
-      x: (room.x0 + room.x1) / 2, y: (room.y0 + room.y1) / 2,
-      "text-anchor": "middle", fill: "#aab2c0", "font-size": 0.55,
-    }, room.label);
+    const cx = (room.x0 + room.x1) / 2;
+    const roomW = room.x1 - room.x0;
+    // Wrap first, then shrink the font only as much as the room demands, so a
+    // narrow room's over-wide word fits instead of colliding (see labelLines).
+    const BASE = 0.55;
+    let fontSize = BASE;
+    let lines = labelLines(room.label, roomW, fontSize);
+    const widest = () => Math.max(...lines.map((l) => estWidth(l, fontSize)));
+    for (let guard = 0; widest() > roomW * 0.92 && fontSize > 0.3 && guard < 12; guard++) {
+      fontSize *= (roomW * 0.92) / widest();
+      lines = labelLines(room.label, roomW, fontSize);
+    }
+    const text = add("text", {
+      x: cx, y: -(room.y0 + room.y1) / 2,
+      "text-anchor": "middle", fill: "#aab2c0", "font-size": fontSize,
+      "dominant-baseline": "central",
+    });
+    if (lines.length === 1) {
+      text.textContent = lines[0];
+    } else {
+      lines.forEach((line, i) => {
+        const tspan = document.createElementNS(NS, "tspan");
+        tspan.setAttribute("x", String(cx));
+        tspan.setAttribute("dy", i === 0 ? "-0.31" : "0.62");
+        tspan.textContent = line;
+        text.appendChild(tspan);
+      });
+    }
   }
 
   if (highlightZone !== null) {
     const zone = layout.zones.find((z) => z.id === highlightZone);
     if (zone !== undefined) {
-      add("circle", { cx: zone.x, cy: zone.y, r: 0.45, fill: zone.color, stroke: "#e6e9f0", "stroke-width": 0.08 });
+      add("circle", { cx: zone.x, cy: -zone.y, r: 0.45, fill: zone.color, stroke: "#e6e9f0", "stroke-width": 0.08 });
       add("text", {
-        x: zone.x, y: zone.y - 0.75,
+        x: zone.x, y: -zone.y - 0.75, // above the marker on screen = north of it
         "text-anchor": "middle", fill: "#e6e9f0", "font-size": 0.6, "font-weight": "bold",
       }, zone.id.toUpperCase());
     }
@@ -1155,9 +1220,13 @@ const zoneOpener: PopupOpener = (args, ctx) => {
   const tMs = replay.tMs() ?? 0;
   const layout = st.layout;
 
-  // The title is the zone's own id, uppercased — data, never a label
-  // invented here (P3/P4 keep their registry titles when opened bare).
-  ctx.handle.el.querySelector(".popup-title")!.textContent = zoneId.toUpperCase();
+  // Title: the twin's own display label for floor zones; uppercased id as
+  // fallback for zones outside the floor layout (P3/P4 keep their registry
+  // titles when opened bare). Either way it is data, never a label invented
+  // in this layer.
+  const zoneRoom = layout?.floor.rooms.find((r) => r.id === zoneId);
+  ctx.handle.el.querySelector(".popup-title")!.textContent =
+    zoneRoom?.label ?? zoneId.toUpperCase();
 
   if (layout !== null) {
     body.appendChild(el("div", "popup-section-title", t("popup.p2.plan")));
