@@ -18,6 +18,11 @@ run/audit.jsonl
 # m4-devices emit at run time. Derived, local, regenerable — the
 # seed and the fold are in git; the runtime births are not.
 run/discovery.jsonl
+# The live-feed lane (post-gate ruling): appended by m4-live at run
+# time, folded by the twin's --live-log. Same category — derived,
+# local, regenerable; the twin treats a missing lane as an optional
+# default, so nothing here needs to exist in git.
+run/live.jsonl
 # Twin/gateway stdout logs: same category as the audit lane — derived,
 # local, one `git add .` away from history.
 run/*.log
