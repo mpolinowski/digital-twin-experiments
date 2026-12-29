@@ -86,21 +86,25 @@ FLOOR_ROOMS = {
     "pack": (4.75, -1.5, 7.25, 1.5, (150, 200, 120)),
     "load": (7.25, -1.5, 9.75, 1.5, (170, 150, 220)),
     "ship": (9.75, -1.5, 12.2, 1.5, (200, 120, 120)),
-    # north annexes: quality lab (step 7) + ambient cold store. Their x
-    # ranges tile without a gap so the wall builder sees one shared wall.
+    # north annex row — ALL support rooms on the SAME side (north, as in the
+    # actual plant): quality lab (step 7), ambient cold store, and the
+    # paperwork-only order office (steps 1-4, panel layer, N4). The x ranges
+    # tile without a gap so the wall builder sees one shared wall. The dock's
+    # top edge is only 3.7 m — too short for all three annex doors — so the
+    # office (least connected: no entity motion through it) adjoins the cut.
     "quality_lab": (-5.2, 1.5, -2.9, 3.7, (120, 190, 190)),
     "cold_store": (-2.9, 1.5, -0.1, 3.7, (120, 190, 230)),
-    # south annex: paperwork-only steps 1-4 live here (panel layer, N4)
-    "order_office": (-5.2, -3.7, -3.0, -1.5, (190, 190, 150)),
+    "order_office": (-0.1, 1.5, 2.1, 3.7, (190, 190, 150)),
 }
 
 # (room_a, room_b, x, y) — a door is a gap in the shared edge of two rooms,
 # at the given point on that edge. Strip partitions all carry a conveyor
-# door on y=0; annex doors connect to the dock (nothing else adjoins them).
+# door on y=0; annex doors: lab + cold store onto the dock's top edge,
+# office onto the cut's top edge (the office sits above the cut).
 FLOOR_DOORS = [
     ("dock", "quality_lab", -4.05, 1.5),
     ("dock", "cold_store", -2.20, 1.5),
-    ("dock", "order_office", -4.10, -1.5),
+    ("cut", "order_office", 1.00, 1.5),
     ("dock", "cut", -1.50, 0.0),
     ("cut", "canning", 2.25, 0.0),
     ("canning", "pack", 4.75, 0.0),
