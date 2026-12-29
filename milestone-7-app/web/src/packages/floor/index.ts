@@ -17,7 +17,7 @@
 // empty state — the §5 grammar is a vocabulary, not an obligation, and
 // nothing here invents a line to fill space.
 
-import { getJson, ApiError } from "../../api/client.ts";
+import { getJson, postJson, ApiError } from "../../api/client.ts";
 import type { AlarmsResponse } from "../../api/client.ts";
 import { t } from "../../i18n/index.ts";
 import { fmtClock, fmtHhmm, fmtMinutes } from "../../format.ts";
@@ -52,6 +52,15 @@ import { mountClock, type ClockHandle } from "./clock.ts";
 import { mountFloor, type FloorPick, type MountedFloor } from "./renderer.ts";
 import { replay, type BadgeState, type ReplayState } from "./state.ts";
 import { setScope } from "../../scope.ts";
+import {
+  getDevices,
+  getPendingPlacement,
+  onDevicesChange,
+  onPendingPlacementChange,
+  setPendingPlacement,
+  type PendingPlacement,
+} from "../../devices.ts";
+import { snapToGrid } from "../devices/folds.ts";
 
 // --- badge vocabulary ------------------------------------------------------------
 // The store carries CODES; the panel resolves the sentence. m2's badge
@@ -252,6 +261,13 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   const warnings = el("div", "floor-warnings");
   section.appendChild(warnings);
 
+  // Placement banner (O7): the honest surface for the pending-placement
+  // mailbox — armed state, and the edge's own words when a write is
+  // refused. Hidden when there is nothing to say.
+  const placementBanner = el("div", "floor-placement");
+  placementBanner.hidden = true;
+  section.appendChild(placementBanner);
+
   const layoutGrid = el("div", "floor-layout");
   const mainCol = el("div", "floor-main");
   const stage = el("div", "floor-stage");
@@ -373,6 +389,118 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     if (disposed) return;
     syncBadge();
     syncWarnings();
+  });
+
+  // --- placement mode (O7) --------------------------------------------------------
+  //
+  // The pending-placement mailbox is the seam between P12's dialogue
+  // and the floor's pick: P12 arms ("place TMP-01 at the next spot I
+  // click"), the next zone/ground pick consumes it — snap, POST,
+  // refetch. One arming at a time (the mailbox enforces it); the arming
+  // is consumed BEFORE the write, so one click is one write, never two.
+  //
+  // The banner is the honest surface for the whole lane: armed state
+  // while a placement waits, and the edge's own words when a write is
+  // refused (a stale base_version 409 names the current version; a 403
+  // names the missing grant). Nothing timers, nothing auto-dismisses —
+  // the next action clears it, because a refusal that evaporates is a
+  // refusal that never happened.
+
+  let placementError: string | null = null;
+
+  function syncPlacementBanner(): void {
+    const pending = getPendingPlacement();
+    if (pending !== null) {
+      const key =
+        pending.mode === "move"
+          ? "floor.placementArmedMove"
+          : "floor.placementArmed";
+      placementBanner.textContent = t(key, { device: pending.device_id });
+      placementBanner.hidden = false;
+      return;
+    }
+    if (placementError !== null) {
+      placementBanner.textContent = placementError;
+      placementBanner.hidden = false;
+      return;
+    }
+    placementBanner.textContent = "";
+    placementBanner.hidden = true;
+  }
+
+  /** The edge's own words, verbatim — a refusal is a refusal. */
+  function edgeWords(err: unknown): string {
+    if (err instanceof ApiError && err.detail !== null) return err.detail;
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  /** Consume a pick: snap to the doc's raster, POST the write with the
+   * armed base_version, refetch. On success the shell re-renders and
+   * THIS panel remounts carrying the new doc — do not touch this
+   * closure's DOM after a resolved reloadDevices. A failed refetch is
+   * the one case the banner survives: render it honestly. */
+  async function placeAtPick(
+    point: { x: number; z: number },
+    pending: PendingPlacement,
+  ): Promise<void> {
+    const doc = getDevices();
+    // The doc's own raster is the source; the fallback is the seed's
+    // value, reachable only if the doc vanished mid-arm (P12 arms FROM
+    // the doc, so this is defense, not a second source of truth).
+    const grid = doc?.snap_grid_m ?? 0.25;
+    const snapped = snapToGrid(point.x, point.z, grid);
+    setPendingPlacement(null);
+    try {
+      await postJson("/v1/devices", {
+        action: pending.mode,
+        device_id: pending.device_id,
+        base_version: pending.base_version,
+        point: { x: snapped.x, y: snapped.y },
+      });
+    } catch (err) {
+      placementError = edgeWords(err);
+      syncPlacementBanner();
+      return;
+    }
+    placementError = null;
+    try {
+      await ctx.reloadDevices();
+    } catch {
+      placementError = t("floor.placementSavedRefreshFailed");
+      syncPlacementBanner();
+    }
+  }
+
+  const unsubPending = onPendingPlacementChange(() => {
+    if (disposed) return;
+    // A fresh arming supersedes a stale refusal — the error belonged to
+    // the write that just left, not to the next one.
+    placementError = null;
+    syncPlacementBanner();
+  });
+
+  // --- device markers (O7) ------------------------------------------------------------
+  //
+  // The mailbox is the doc's home; the markers are its floor face. One
+  // fold, two faces: setDevices notifies, the markers rebuild. The
+  // renderer keeps knowing no device domain — {id, x, y} is the whole
+  // seam.
+
+  function syncDeviceMarkers(): void {
+    const doc = getDevices();
+    mounted?.renderer.syncDevices(
+      doc === null
+        ? []
+        : doc.placed.map((p) => ({
+            id: p.device_id,
+            x: p.point.x,
+            y: p.point.y,
+          })),
+    );
+  }
+  const unsubDeviceDoc = onDevicesChange(() => {
+    if (disposed) return;
+    syncDeviceMarkers();
   });
 
   // --- side-panel builders (post-layout) ------------------------------------------
@@ -646,15 +774,31 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   // --- boot ---------------------------------------------------------------------------
 
   const onPick = (pick: FloorPick): void => {
+    // Placement mode (O7): an armed placement consumes the next zone or
+    // ground pick — the click MEANS "here", whatever surface it landed
+    // on. A device pick is never a placement target: markers are
+    // devices, and clicking one opens its read-out.
+    const pending = getPendingPlacement();
+    if (
+      pending !== null &&
+      pick.point !== undefined &&
+      (pick.kind === "zone" || pick.kind === "ground")
+    ) {
+      void placeAtPick(pick.point, pending);
+      return;
+    }
     if (pick.kind === "entity") {
       // The scope mailbox (O5): the AI panel scopes to the picked
       // object. The pick is the surface's "current object" fact — one
       // writer here, readers downstream, no coupling between packages.
       setScope(pick.id);
       ctx.openPopup("P1", { entityId: pick.id });
-    } else {
+    } else if (pick.kind === "device") {
+      ctx.openPopup("P10", { deviceId: pick.id });
+    } else if (pick.kind === "zone") {
       ctx.openPopup("P2", { zoneId: pick.id });
     }
+    // kind "ground" with nothing armed: nothing to open — honest silence.
   };
 
   async function boot(): Promise<void> {
@@ -713,6 +857,7 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     mounted.renderer.onFrame(() => {
       if (!disposed && clock !== null) renderMinute(clock.minute());
     });
+    syncDeviceMarkers();
 
     const sim = env.events.length === 0 ? null : await buildPaths(env.events, layout);
     if (disposed) {
@@ -773,6 +918,7 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       if (!disposed && clock !== null) renderMinute(clock.minute());
     });
     if (st.sim !== null) mounted.renderer.syncEntities(st.sim);
+    syncDeviceMarkers();
     clock = mountClock(controls, {
       t0Ms: () => replay.get().sim?.t0Ms ?? Date.now(),
       getTail: () => replay.get().sim?.tailMin ?? 0,
@@ -802,6 +948,8 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       disposed = true;
       unsubBadge();
       unsubLane();
+      unsubPending();
+      unsubDeviceDoc();
       if (pollTimer !== null) window.clearInterval(pollTimer);
       clock?.dispose();
       mounted?.renderer.dispose();

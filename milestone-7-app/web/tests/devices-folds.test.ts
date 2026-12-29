@@ -11,6 +11,7 @@ import {
   newestFirst,
   parseConfigJson,
   siblingsOf,
+  snapToGrid,
   userAddFormValid,
 } from "../src/packages/devices/folds.ts";
 import {
@@ -227,6 +228,23 @@ test("parseConfigJson reports malformed JSON in the parse's own words", () => {
   assert.equal(result.ok, false);
   if (!result.ok) {
     assert.ok(result.error.length > 0);
+  }
+});
+
+// --- snapToGrid ------------------------------------------------------------------------------
+
+test("snapToGrid rounds a point onto the doc's raster", () => {
+  assert.deepEqual(snapToGrid(1.13, 2.87, 0.25), { x: 1.25, y: 2.75 });
+  assert.deepEqual(snapToGrid(-1.13, -0.11, 0.25), { x: -1.25, y: 0.0 });
+});
+
+test("snapToGrid of an on-grid point is the point itself", () => {
+  assert.deepEqual(snapToGrid(3.25, -2.5, 0.25), { x: 3.25, y: -2.5 });
+});
+
+test("snapToGrid with a non-positive grid lets the point ride through — never divides by it", () => {
+  for (const grid of [0, -0.25, Number.NaN]) {
+    assert.deepEqual(snapToGrid(1.23, 4.56, grid), { x: 1.23, y: 4.56 });
   }
 });
 

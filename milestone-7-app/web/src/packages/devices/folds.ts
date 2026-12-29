@@ -102,6 +102,28 @@ export function parseConfigJson(
   return { ok: true, value: parsed as Record<string, unknown> };
 }
 
+// --- the placement snap raster ---------------------------------------------------------------
+
+/** Snap a plan point to the doc's raster (O7: placements land on the
+ * grid, never between pixels). 0.25 is exact in binary floating point,
+ * so the rounded result sits on the raster by construction — the
+ * backend's float-dust tolerance has nothing to forgive. A non-positive
+ * grid is not a raster; the point rides through unchanged rather than
+ * dividing by it. */
+export function snapToGrid(
+  x: number,
+  y: number,
+  grid: number,
+): { x: number; y: number } {
+  if (!(grid > 0)) return { x, y };
+  // The `+ 0` normalizes -0 to +0: Math.round(-0.44) is -0, and neither
+  // the test comparison nor the wire body should carry a signed zero.
+  return {
+    x: Math.round(x / grid) * grid + 0,
+    y: Math.round(y / grid) * grid + 0,
+  };
+}
+
 // --- the users menu's validation ---------------------------------------------------------
 
 /** The add form's own bar: a name, a level, a subject — all non-empty.

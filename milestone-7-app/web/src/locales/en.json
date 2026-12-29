@@ -111,7 +111,10 @@
       "scrub": "Scrub",
       "stale": "Replay stale — log unreadable",
       "error": "Replay error"
-    }
+    },
+    "placementArmed": "Placement armed: {device} — click a spot on the floor (snapped to the raster).",
+    "placementArmedMove": "Move armed: {device} — click its new spot on the floor.",
+    "placementSavedRefreshFailed": "Placed — but the refresh failed. Use ↻ to reload the devices doc."
   },
   "popup": {
     "noSelection": "Nothing selected — click an entity or a zone on the floor.",

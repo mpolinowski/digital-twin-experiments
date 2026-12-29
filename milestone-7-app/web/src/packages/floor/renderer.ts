@@ -42,13 +42,30 @@ const SEAM_W = 0.18;   // conveyor seam ribbon width
 const SEAM_H = 0.04;   // conveyor seam ribbon height
 
 export interface FloorPick {
-  kind: "entity" | "zone";
+  kind: "entity" | "zone" | "device" | "ground";
   id: string;
+  /** Where the pick landed, in plan coords (x east, z = plan y north) —
+   * attached for zone/ground/device picks, the surfaces a placement can
+   * land on or reference. Entity picks carry it too (harmless; no
+   * consumer today). Absent only when the ray hit nothing. */
+  point?: { x: number; z: number };
+}
+
+/** A placed device as the renderer sees it — id + plan coords, nothing
+ * else. The renderer knows no device domain; index.ts folds the doc
+ * down to this seam. */
+export interface FloorDeviceMarker {
+  id: string;
+  x: number;
+  y: number;
 }
 
 export interface FloorRenderer {
   /** (Re)build entity meshes from sim.paths — after a log rebuild. */
   syncEntities(sim: Sim): void;
+  /** (Re)build the placed-device markers (O7) — after a devices-doc
+   * change. The mailbox is the doc's home; this is its floor face. */
+  syncDevices(devices: FloorDeviceMarker[]): void;
   /** Place every entity for tMs — the pure positionAt fold, per frame. */
   renderPositions(sim: Sim, tMs: number): void;
   /** Per-frame hook (the floor index registers clock/WIP/pill updates). */
@@ -231,7 +248,11 @@ export function mountFloor(
     groundMat.diffuseColor = new Color3(0.11, 0.12, 0.14);
     groundMat.specularColor = Color3.Black();
     ground.material = groundMat;
-    ground.isPickable = false;
+    // Ground is a pick target (O7): placement mode consumes ground picks
+    // (a spot outside every room is still a spot). index.ts decides what
+    // a ground pick MEANS — nothing is armed, it means nothing.
+    ground.isPickable = true;
+    ground.metadata = { kind: "ground", id: "ground" };
     return { cx, cy };
   }
 
@@ -263,13 +284,27 @@ export function mountFloor(
   // --- picking: click -> {kind, id} or nothing --------------------------------
 
   canvas.addEventListener("click", () => {
-    // scene.pick against the pickable meshes only (walls/ground/labels
-    // are isPickable=false); metadata carries the contract upward.
+    // scene.pick against the pickable meshes only (walls/labels are
+    // isPickable=false); metadata carries the contract upward. The
+    // picked point rides along for the surfaces a placement can land
+    // on — the renderer computes WHERE, index.ts decides WHAT IT MEANS.
     const hit = scene.pick(scene.pointerX, scene.pointerY);
     const meta = hit?.pickedMesh?.metadata as FloorPick | undefined;
-    if (meta !== undefined && (meta.kind === "entity" || meta.kind === "zone")) {
-      onPick(meta);
+    if (
+      meta === undefined ||
+      (meta.kind !== "entity" &&
+        meta.kind !== "zone" &&
+        meta.kind !== "device" &&
+        meta.kind !== "ground")
+    ) {
+      return;
     }
+    const p = hit?.pickedPoint;
+    onPick(
+      p === null || p === undefined
+        ? meta
+        : { ...meta, point: { x: p.x, z: p.z } },
+    );
   });
 
   // --- entity meshes -----------------------------------------------------------
@@ -322,6 +357,42 @@ export function mountFloor(
     }
   }
 
+  // --- device markers (O7) -----------------------------------------------------
+  //
+  // Placed devices as static markers on the plan: small flat tokens,
+  // clearly not the moving entity boxes. The mailbox is the doc's home;
+  // index.ts folds PlacedDevice[] down to {id, x, y} and hands it over —
+  // the renderer keeps knowing no device domain. Markers are pick
+  // targets: clicking one opens P10's read-out.
+
+  const DEVICE_SIZE = 0.22;
+  const DEVICE_Y = 0.075;
+  const DEVICE_HEX = "#7fd6c2"; // sensor teal — reads on the dark floor, unlike the kind palette
+  const deviceMeshes = new Map<string, Mesh>();
+  let deviceMat: StandardMaterial | null = null;
+
+  function syncDevices(devices: FloorDeviceMarker[]): void {
+    for (const mesh of deviceMeshes.values()) mesh.dispose();
+    deviceMeshes.clear();
+    if (deviceMat === null) {
+      deviceMat = new StandardMaterial("deviceMat", scene);
+      deviceMat.diffuseColor = Color3.FromHexString(DEVICE_HEX);
+      deviceMat.emissiveColor = Color3.FromHexString(DEVICE_HEX).scale(0.3);
+      deviceMat.specularColor = Color3.Black();
+    }
+    for (const d of devices) {
+      const mesh = CreateBox(
+        `dev-${d.id}`,
+        { width: DEVICE_SIZE, height: 0.07, depth: DEVICE_SIZE },
+        scene,
+      );
+      mesh.position.set(d.x, DEVICE_Y, d.y); // plan (x, y) -> Babylon (x, z)
+      mesh.material = deviceMat;
+      mesh.metadata = { kind: "device", id: d.id };
+      deviceMeshes.set(d.id, mesh);
+    }
+  }
+
   const frameCallbacks: (() => void)[] = [];
   engine.runRenderLoop(() => {
     for (const cb of frameCallbacks) cb();
@@ -343,6 +414,7 @@ export function mountFloor(
     scene,
     renderer: {
       syncEntities,
+      syncDevices,
       renderPositions,
       onFrame(cb) {
         frameCallbacks.push(cb);
@@ -354,6 +426,9 @@ export function mountFloor(
         frameCallbacks.length = 0;
         entities.clear();
         entityMats.clear();
+        for (const mesh of deviceMeshes.values()) mesh.dispose();
+        deviceMeshes.clear();
+        deviceMat?.dispose();
         sizeObserver.disconnect();
         engine.stopRenderLoop();
         engine.dispose();
