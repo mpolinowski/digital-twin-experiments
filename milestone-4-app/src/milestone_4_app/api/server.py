@@ -38,7 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .. import alarms, health, hierarchy, kpi, statemachine, zones
+from .. import alarms, devices, health, hierarchy, kpi, statemachine, zones
 from ..statemachine import StateError
 from ..store import iter_jsonl
 
@@ -639,6 +639,15 @@ ROUTES: dict[str, tuple[str, str]] = {
     # does not reach it (floor geometry is derived plant knowledge, not raw
     # log + liveness).
     "/v1/layout": ("read:layout", "layout"),
+    # O7 scope change (Mike-approved): the device lane — discovered
+    # devices (NBIRTH sidecar), placements (derived rooms, folded over
+    # the seed from the audit sidecar), profiles and users as data. Its
+    # own action — read:devices — covered by the ops/analytics/auditor
+    # "read" prefix; the contractor's narrow grant does not reach it
+    # (device roster and user bindings are operator knowledge, not raw
+    # log + liveness). Writes ride the GATEWAY's write:devices /
+    # write:users paths — the twin stays a pure reader, by construction.
+    "/v1/devices": ("read:devices", "devices"),
 }
 
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
@@ -658,7 +667,8 @@ class TwinAPI:
                  findings_path: str | Path | None = None,
                  ingest_path: str | Path | None = None,
                  energy_path: str | Path | None = None,
-                 audit_path: str | Path | None = None):
+                 audit_path: str | Path | None = None,
+                 discovery_path: str | Path | None = None):
         self.events_path = str(events_path)
         self._log_stamp = self._stat_log()
         self.records = self._read_log()
@@ -680,6 +690,12 @@ class TwinAPI:
         # of the signature: every existing positional caller stays valid.
         self.audit_path = Path(audit_path) if audit_path else \
             Path("run") / "audit.jsonl"
+        # The device lane's discovery sidecar (O7): device_discovered
+        # records in NBIRTH shape, appended by the plant-side emitter
+        # (m4-devices emit). None = the discovered lane is honestly
+        # empty, named in the doc's notes — same optional-stream
+        # discipline as --energy-log and --ingest-log.
+        self.discovery_path = str(discovery_path) if discovery_path else None
 
     # -- the log is alive: contract validation + staleness ----------------
     def _stat_log(self) -> tuple[int, int] | None:
@@ -850,6 +866,17 @@ class TwinAPI:
                 # Static geometry from zones.py — no log fold, no evidence
                 # stamp (see read_layout's docstring).
                 payload = read_layout()
+            elif route[1] == "devices":
+                # The device lane (O7): a pure fold of (canonical records,
+                # the discovery sidecar, the audit sidecar, the three repo
+                # seeds). Evidence stamp is the canonical log — the live
+                # readings come from it; the sidecar folds are named in
+                # the doc's own notes, never mixed into the stamp.
+                payload = with_evidence(self.records, self.events_path,
+                                        devices.read_devices(
+                                            self.records, args,
+                                            discovery_path=self.discovery_path,
+                                            audit_path=self.audit_path))
             else:  # telemetry
                 payload = with_evidence(self.records, self.events_path,
                                         read_telemetry(self.records, args))
@@ -868,7 +895,8 @@ class TwinAPI:
         except ApiError as exc:
             return 400, {"error": "bad request", "detail": str(exc)}
         except (kpi.KpiError, StateError,
-                hierarchy.HierarchyError, alarms.AlarmError) as exc:
+                hierarchy.HierarchyError, alarms.AlarmError,
+                devices.DevicesError) as exc:
             # A broken log cannot yield an honest answer: say so loudly,
             # never serve a half-folded number.
             return 500, {"error": "refused", "detail": str(exc)}
@@ -970,6 +998,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="audit lane sidecar to read (default: "
                         "run/audit.jsonl) — the gateway's ack/resolve "
                         "decisions land there; the twin only reads")
+    p.add_argument("--discovery-log", default=None,
+                   help="device discovery sidecar (m4-devices emit's output) "
+                        "for /v1/devices; without it the discovered lane is "
+                        "honestly empty — no births seen is not no devices")
     args = parser.parse_args(argv)
 
     try:
@@ -978,7 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
         app = TwinAPI(args.events, policies, findings_path=args.findings,
                       ingest_path=args.ingest_log,
                       energy_path=args.energy_log,
-                      audit_path=args.audit_log)
+                      audit_path=args.audit_log,
+                      discovery_path=args.discovery_log)
     except (PolicyError, ApiError, kpi.KpiError, StateError,
             hierarchy.HierarchyError) as exc:
         print(f"refused to serve: {exc}", file=sys.stderr)

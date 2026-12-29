@@ -341,8 +341,12 @@ stays read-only; every write terminates at the gateway's audit sidecar.
 - [ ] **Config pop-up on the icon.** Click the placed device's floor icon →
       pop-up: allowed ranges, alert schedule, severity tiers, duration
       debounce — flat JSON in the TB alarm-condition shape, no rule engine.
-      The side-nav copy is **deferred to Mike's UI review**; the side nav
-      stays untouched until that review lands.
+- [ ] **Side-nav rebuild (Mike-approved 2026-12-29).** The freeze is
+      lifted: Mike's review "might only add on top" of the general idea,
+      which is the approved foundation — rooms fold closed → click a room
+      → its sensors with live readouts → click a sensor → read-out
+      visualization. The nav stays data-driven (hierarchy + placements +
+      telemetry); the review may still add on top.
 - [ ] **Profiles as user-authored data.** `profiles.json` in the repo:
       users create their own profiles from the primitive set. Write
       primitives (button/switch/slider) are accepted by the schema but the
@@ -359,7 +363,9 @@ stays read-only; every write terminates at the gateway's audit sidecar.
       **deactivated** (no notifier yet). Alert rules pick a user or group
       from a dropdown. This also **settles O3's open subject-mapping
       question**: users.json is the binding between UI roles and
-      policies.json subjects.
+      policies.json subjects. Read path: users ride the `/v1/devices` doc
+      — no separate `/v1/users` route was added (flagged; the split is
+      trivial if Mike prefers it).
 - [ ] **Room co-membership as a fold.** The "temp sensor reads odd → check
       its siblings in the same room" correlation is a pure fold over
       placements + telemetry, never a second store.
@@ -379,18 +385,26 @@ route (discovered + placed + profiles) — own action, default-deny,
 contractor's narrow grant NOT widened; (2) gateway `write:devices`
 (placement + config), held by the ops subject, appended to the audit
 sidecar like alarm decisions; (3) m4 `alarms.py` rule-doc consumption;
-(4) `users.json` at the repo data tier.
+(4) `users.json` at the repo data tier; (5) gateway `write:users`
+(user add/delete/rename — the users menu's write path, same
+audit-sidecar pattern, held by ops); (6) the NBIRTH discovery emitter —
+a plant-side CLI appending `device_discovered` records to a discovery
+sidecar the twin reads via `--discovery-log` (same optional-stream
+discipline as `--energy-log`; committed logs are never rewritten).
+Users ride the `/v1/devices` doc — no separate `/v1/users` route.
 
-**Deferred / flagged (named so they don't leak in):** side-nav rework
-(Mike's review pending; merge when it lands) · TB-style node-script readout
-engine (unit conversion + cross-station sums ride the pure folds as
-profile-level derived fields; a Grafana/Zabbix datasource is a later seam) ·
-notifications (notifier deactivated) · **write-primitive actuation** — a
-switch that writes a setpoint to a real sensor is the control plane, the
-one place this stack says no by construction; the schema accepts it, the
-write path needs its own explicit approval · ack-lifecycle re-review (Mike
-hasn't reviewed it yet) · `base_version` kept as a one-field ceremony,
-droppable on Mike's word.
+**Deferred / flagged (named so they don't leak in):** TB-style node-script
+readout engine (unit conversion + cross-station sums ride the pure folds
+as profile-level derived fields; a Grafana/Zabbix datasource is a later
+seam) · notifications (notifier deactivated) · **write-primitive
+actuation** — a switch that writes a setpoint to a real sensor is the
+control plane, the one place this stack says no by construction; the
+schema accepts it, the write path needs its own explicit approval ·
+ack-lifecycle re-review (Mike hasn't reviewed it yet) · `base_version`
+kept as a one-field ceremony, droppable on Mike's word · the discovery
+emitter ships synthetic births for the live chain; a real Sparkplug
+bridge (or a sim scenario) is the production source, named here so it
+does not leak in.
 
 ---
 

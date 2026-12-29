@@ -7,9 +7,12 @@ Two disciplines the gate cares about, tested here:
    policies.json. No handler is involved, because the edge's whole point
    is that handlers contain no authorization logic.
 2. **Read-only is structural.** No write tool exists (schema), no write
-   handler exists (code), no write grant exists (policy), non-GET is
-   refused at the edge (405), and a denial is proven to happen BEFORE
-   the handler runs (sentinel patch).
+   handler exists (code), no twin route carries a write action (policy),
+   non-GET is refused at the edge (405), and a denial is proven to
+   happen BEFORE the handler runs (sentinel patch). The writes that DO
+   exist (O4 ack/resolve, O7 device/user lanes) terminate at the m6
+   gateway's own surface — pinned in test_r1 there; the twin never
+   sees them.
 
 No network anywhere: dispatch() and handle_message() are pure functions,
 serve() takes injected stdio streams. The live-server wiring (sockets,
@@ -47,6 +50,13 @@ ACTIONS = [
     # Same spirit as findings: analytics gets the folds, not the verdicts;
     # the contractor's narrow grant does not reach it.
     "read:audit",
+    # O7 scope change (Mike-approved): the device lane — discovered
+    # devices, placements, profiles, users. read:devices is covered by
+    # the ops/analytics/auditor "read" prefix (the contractor's narrow
+    # grant does not reach it — device state is derived plant knowledge,
+    # same spirit as read:layout); the two write actions are the
+    # gateway's O7 lanes, ops-only by policy.
+    "read:devices", "write:devices", "write:users",
 ]
 
 
@@ -60,7 +70,7 @@ def app():
 # policy matrix — the edge's decisions, as data (GIVEN policies.json)
 # ---------------------------------------------------------------------------
 def test_policy_matrix_every_subject_every_action():
-    # ops: full read surface.
+    # ops: full read surface + the three narrow writes.
     for action in ACTIONS:
         allowed, why = edge.authorize(POLICIES, "ops", action)
         assert allowed, why
@@ -73,16 +83,21 @@ def test_policy_matrix_every_subject_every_action():
         allowed, _ = edge.authorize(POLICIES, "contractor", action)
         assert allowed == (action in contractor_allowed), action
 
-    # analytics: deny wins over its broad allow.
+    # analytics: deny wins over its broad allow — the verdict lanes AND
+    # the O7 device/user writes are denied (the writes would fall through
+    # to default-deny anyway; the explicit deny states the intent).
     for action in ACTIONS:
         allowed, _ = edge.authorize(POLICIES, "analytics", action)
-        assert allowed == (action not in ("read:findings", "read:audit")), \
+        assert allowed == (action not in ("read:findings", "read:audit",
+                                          "write:devices", "write:users")), \
             action
 
-    # auditor: deny wins over its broad allow.
+    # auditor: deny wins over its broad allow — same two O7 writes.
     for action in ACTIONS:
         allowed, _ = edge.authorize(POLICIES, "auditor", action)
-        assert allowed == (action != "read:kpis"), action
+        assert allowed == (action not in ("read:kpis",
+                                          "write:devices", "write:users")), \
+            action
 
 
 def test_unknown_subject_is_default_deny():
@@ -92,24 +107,26 @@ def test_unknown_subject_is_default_deny():
         assert "default deny" in why
 
 
-def test_twin_surface_has_no_write_and_the_edge_holds_exactly_one():
-    # O4 scope change (Mike-approved) replaced the old "no write grant
-    # exists anywhere" pin. The honest invariant now, in two parts:
+def test_twin_surface_has_no_write_and_the_edge_holds_all_three():
+    # O4 + O7 scope changes (Mike-approved) replaced the old "no write
+    # grant exists anywhere" pin. The honest invariant now, in two parts:
     #
     # 1. The TWIN's surface is still read-only STRUCTURALLY — every route
     #    it serves is a read action; there is no write route to grant to
     #    anybody, and the HTTP handler still refuses non-GET with 405.
-    # 2. The stack's ONE write terminates at the edge: exactly one write
-    #    action exists in the whole policy file (write:alarms — the alarm
-    #    ack/resolve), and exactly ONE subject holds it (ops). Nobody can
-    #    widen it by prefix: no other grant pattern matches a write.
+    # 2. The stack's writes terminate at the edge: exactly three write
+    #    actions exist in the whole policy file (write:alarms — the O4
+    #    alarm ack/resolve; write:devices and write:users — the O7 device
+    #    lane), and exactly ONE subject holds all of them (ops). Nobody
+    #    can widen them by prefix: no other grant pattern matches a write.
     for path, (action, _) in edge.ROUTES.items():
         assert action.startswith("read:"), f"{path} is not a read route"
     write_grants = {name: [g for g in subj.get("allow", [])
                            if g.startswith("write")]
                     for name, subj in POLICIES["subjects"].items()}
     write_grants = {n: gs for n, gs in write_grants.items() if gs}
-    assert write_grants == {"ops": ["write:alarms"]}
+    assert write_grants == {"ops": ["write:alarms", "write:devices",
+                                    "write:users"]}
     assert "write_note" in POLICIES
 
 

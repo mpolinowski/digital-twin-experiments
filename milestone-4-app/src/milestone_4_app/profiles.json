@@ -1,0 +1,54 @@
+{
+  "schema": "profiles/1",
+  "version": 1,
+  "primitives": {
+    "read": {
+      "float": {"label": "Float", "value_type": "number", "note": "decimal readout — temperature, pressure, level"},
+      "int": {"label": "Integer", "value_type": "number", "note": "counting readout — triggers, pulses, cycle counts"},
+      "str": {"label": "Text", "value_type": "string", "note": "discrete state — alarm state, mode, status words"},
+      "bool": {"label": "Boolean", "value_type": "boolean", "note": "two-state readout — armed, running, door open"},
+      "snapshot": {"label": "Snapshot", "value_type": "base64_jpeg", "note": "base64 JPEG frame — the camera's own vocabulary"}
+    },
+    "write": {
+      "button": {"label": "Button", "note": "fire-and-forget command"},
+      "switch": {"label": "Switch", "note": "two-state setpoint"},
+      "slider": {"label": "Slider", "note": "continuous setpoint"}
+    },
+    "write_note": "GATED, NOT BUILT: write primitives are accepted by the schema and render inert in the UI, but the actuation path is the control plane — a switch that writes a setpoint to a real sensor needs its own explicit approval (O7 scope note). Nothing here writes to any device, ever."
+  },
+  "metric_binding_note": "Topics are NEVER typed. A profile binds NBIRTH METRIC NAMES to primitives; when a device's birth arrives, its metrics auto-match the profile by name and the topic rides the birth record. Metric with no profile match stays unbound — named in the dialogue, not guessed.",
+  "alarm_note": "A readout's 'alarm' block is the ALLOWED RANGE as data (ThingBoard alarm-condition shape): the config pop-up shows it, the thresholds list reads it, a device's own config override (written via write:devices, folded over this seed) replaces it. Profiles ship ranges the domain already knows; operators tighten or widen per device.",
+  "profiles": [
+    {
+      "id": "cold-store-temp",
+      "name": "Cold store temperature",
+      "readouts": [
+        {"metric": "temp_c", "primitive": "float", "unit": "degC", "min": -20.0, "max": 60.0,
+         "alarm": {"min": 2.0, "max": 6.0,
+                   "note": "the cold chain window the m1/m3 legs already gate on (2.0-6.0 degC) — declared here so the range is data, not code"}}
+      ],
+      "controls": []
+    },
+    {
+      "id": "vision-cam",
+      "name": "Vision camera",
+      "readouts": [
+        {"metric": "snapshot", "primitive": "snapshot"},
+        {"metric": "alarm_state", "primitive": "str"},
+        {"metric": "trigger_count", "primitive": "int", "min": 0, "max": 4095}
+      ],
+      "controls": [],
+      "note": "The m3 wire's own vocabulary: base64-JPEG frames, mute/state words, detection bitmask counts. A camera birth binds these by name."
+    },
+    {
+      "id": "work-center-vibration",
+      "name": "Work-center vibration",
+      "readouts": [
+        {"metric": "vibration", "primitive": "float", "unit": "mm/s", "min": 0.0, "max": 50.0},
+        {"metric": "status", "primitive": "int", "min": 0, "max": 3}
+      ],
+      "controls": [],
+      "note": "NO CURRENT WIRE SOURCE — named so it cannot pretend otherwise. The emitter can declare a vibration device (synthetic birth, live-chain evidence); a real sensor on a work center is a follow-up, flagged here, not leaked in."
+    }
+  ]
+}
