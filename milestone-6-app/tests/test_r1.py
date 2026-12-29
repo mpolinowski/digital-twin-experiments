@@ -319,8 +319,8 @@ def test_narrow_write_decision_matrix_is_pure(policies, tokens):
 
 
 def test_the_stack_write_paths_terminate_at_the_edge(policies, tokens):
-    # O4 widened the surface by one path; O7 widened it by two more. The
-    # write map holds exactly those three, deliberately NOT in ACTION_MAP
+    # O4 widened the surface by one path; O7 widened it by three more. The
+    # write map holds exactly those four, deliberately NOT in ACTION_MAP
     # (the edge's own surface — never forwarded to the twin), and every
     # OTHER path still refuses writes before they can reach the
     # read-only twin.
@@ -328,6 +328,7 @@ def test_the_stack_write_paths_terminate_at_the_edge(policies, tokens):
         "/v1/alarms/decisions": "write:alarms",
         "/v1/devices/placements": "write:devices",
         "/v1/users": "write:users",
+        "/v1/names": "write:names",
     }
     for path in gateway.WRITE_PATHS:
         assert path not in gateway.ACTION_MAP
@@ -362,7 +363,7 @@ DEVICE_PLACE_BODY = json.dumps({
 USER_ADD_BODY = json.dumps({
     "action": "add", "username": "mia", "level": "operator",
     "subject": "ops", "base_version": 1})
-FRESH_VERSIONS = {"devices": {}, "users": 1}
+FRESH_VERSIONS = {"devices": {}, "users": 1, "names": 1}
 
 
 def test_device_write_decision_matrix_is_pure(policies, tokens):
@@ -612,13 +613,163 @@ def test_user_write_decision_matrix_is_pure(policies, tokens):
     assert record["origin"] == "ui"
 
 
+NAME_SET_BODY = json.dumps({
+    "action": "set", "target": {"kind": "room", "id": "kitchen"},
+    "name": "Kitchen A", "base_version": 1})
+
+
+def test_name_write_decision_matrix_is_pure(policies, tokens):
+    # WHEN a stranger posts to the names lane:
+    assert gateway.decide("POST", "Bearer no-such-token", "/v1/names",
+                          policies, tokens, NAME_SET_BODY)["status"] == 401
+
+    # WHEN a non-ops subject posts:
+    for token, subject in [("tok-con", "contractor"),
+                           ("tok-analytics", "analytics"),
+                           ("tok-auditor", "auditor")]:
+        d = gateway.decide("POST", f"Bearer {token}", "/v1/names",
+                           policies, tokens, NAME_SET_BODY)
+        assert d["status"] == 403, subject
+        assert "write:names" in d["payload"]["detail"]
+
+    # WHEN the wrong verb targets the path:
+    wrong_verb = gateway.decide("DELETE", "Bearer tok-ops", "/v1/names",
+                                policies, tokens, NAME_SET_BODY)
+    assert wrong_verb["status"] == 405
+    assert "display-names endpoint is POST-only" \
+        in wrong_verb["payload"]["detail"]
+
+    # WHEN the body is garbage — each case 400 naming the problem:
+    pid = str(uuid.uuid4())
+    for bad, why in [
+            (None, "needs a JSON body"),
+            ("not json", "not valid JSON"),
+            ('[1,2]', "must be a JSON object"),
+            (json.dumps({"action": "rename", "target": {"kind": "room",
+                                                        "id": "kitchen"},
+                         "base_version": 1}),
+             "'action' must be one of"),
+            # The target names WHAT gets named — no target, no name:
+            (json.dumps({"action": "set", "name": "x",
+                         "base_version": 1}),
+             "'target' must be an object"),
+            (json.dumps({"action": "set",
+                         "target": {"kind": "machine", "id": "m1"},
+                         "name": "x", "base_version": 1}),
+             "'target.kind' must be one of"),
+            (json.dumps({"action": "set", "target": {"kind": "room"},
+                         "name": "x", "base_version": 1}),
+             "'target.id' must be a non-empty string"),
+            (json.dumps({"action": "set",
+                         "target": {"kind": "room", "id": "  "},
+                         "name": "x", "base_version": 1}),
+             "'target.id' must be a non-empty string"),
+            # A device is named by its PLACEMENT UUID (Mike's ruling) —
+            # a device_id or a hand-rolled string keys nothing:
+            (json.dumps({"action": "set",
+                         "target": {"kind": "device", "id": "wc-01"},
+                         "name": "x", "base_version": 1}),
+             "placement UUID"),
+            (json.dumps({"action": "set",
+                         "target": {"kind": "device", "id": "not-a-uuid"},
+                         "name": "x", "base_version": 1}),
+             "placement UUID"),
+            # A 'set' without a usable name is no override at all:
+            (json.dumps({"action": "set", "target": {"kind": "room",
+                                                     "id": "kitchen"},
+                         "base_version": 1}),
+             "a 'set' needs 'name'"),
+            (json.dumps({"action": "set", "target": {"kind": "room",
+                                                     "id": "kitchen"},
+                         "name": "   ", "base_version": 1}),
+             "a 'set' needs 'name'"),
+            # The base is always required — the doc moves, the write
+            # must say which version of it it read:
+            (json.dumps({"action": "set", "target": {"kind": "room",
+                                                     "id": "kitchen"},
+                         "name": "x"}),
+             "'base_version' must be a non-negative integer"),
+            (json.dumps({"action": "set", "target": {"kind": "room",
+                                                     "id": "kitchen"},
+                         "name": "x", "base_version": True}),
+             "'base_version' must be a non-negative integer"),
+    ]:
+        got = gateway.decide("POST", "Bearer tok-ops", "/v1/names",
+                             policies, tokens, bad, versions=FRESH_VERSIONS)
+        assert got["status"] == 400, bad
+        assert why in got["payload"]["detail"]
+
+    # WHEN there is no lane to verify against:
+    no_lane = gateway.decide("POST", "Bearer tok-ops", "/v1/names",
+                             policies, tokens, NAME_SET_BODY, versions=None)
+    assert no_lane["status"] == 503
+    assert "audit sidecar" in no_lane["payload"]["detail"]
+
+    # WHEN the doc moved on since the client read it:
+    stale = gateway.decide("POST", "Bearer tok-ops", "/v1/names",
+                           policies, tokens, NAME_SET_BODY,
+                           versions={"devices": {}, "users": 1, "names": 4})
+    # THEN 409 naming THE DOC's current version — ONE counter over the
+    # whole names doc, never per-target (a name write on any room or
+    # device advances the same counter):
+    assert stale["status"] == 409
+    assert stale["log"]["decision"] == "conflict"
+    assert "stale base_version" in stale["payload"]["detail"]
+    assert "the names doc is at version 4" in stale["payload"]["detail"]
+
+    # WHEN ops sets a room's name against the seed's version:
+    granted = gateway.decide("POST", "Bearer tok-ops", "/v1/names",
+                             policies, tokens, NAME_SET_BODY,
+                             versions=FRESH_VERSIONS)
+    # THEN 201 carrying the record — actor and clock stamped by the
+    # edge, the target kept as provenance, version = base + 1:
+    assert granted["status"] == 201
+    record = granted["payload"]
+    assert record["actor"] == "ops"
+    assert record["action"] == "set"
+    assert record["target"] == {"kind": "room", "id": "kitchen"}
+    assert record["name"] == "Kitchen A"
+    assert record["base_version"] == 1 and record["version"] == 2
+    assert record["origin"] == "ui"
+    assert record["at"], "the edge stamps the clock, not the client"
+    assert granted["log"]["decision"] == "allow"
+    assert granted["log"]["action"] == "write:names"
+
+    # AND a device is named by its placement UUID, and a clear carries
+    # no name field — action + target + base_version is the whole
+    # record (the fold resolves what exists; the edge records what a
+    # human decided):
+    dev = gateway.decide("POST", "Bearer tok-ops", "/v1/names",
+                         policies, tokens,
+                         json.dumps({"action": "set",
+                                     "target": {"kind": "device",
+                                                "id": pid},
+                                     "name": "Cold-store sensor",
+                                     "base_version": 2}),
+                         versions={"devices": {}, "users": 1, "names": 2})
+    assert dev["status"] == 201 and dev["payload"]["version"] == 3
+    cleared = gateway.decide("POST", "Bearer tok-ops", "/v1/names",
+                             policies, tokens,
+                             json.dumps({"action": "clear",
+                                         "target": {"kind": "room",
+                                                    "id": "kitchen"},
+                                         "base_version": 3}),
+                             versions={"devices": {}, "users": 1,
+                                       "names": 3})
+    assert cleared["status"] == 201
+    assert "name" not in cleared["payload"]
+    assert cleared["payload"]["version"] == 4
+
+
 def test_the_shared_sidecar_leaks_no_write_journal_into_the_audit_lane(
         tmp_path):
     # Mirror of m4's pin, over the m6 twin: the O7 write lanes append
-    # records without a `target` to the SAME sidecar the decision lane
-    # reads. /v1/audit serves decision-shaped rows only — the write
-    # journal's readers are the gateway's version fold and the evidence
-    # chain, never the bell's badge math.
+    # records to the SAME sidecar the decision lane reads — devices and
+    # users WITHOUT a `target`, names WITH one (a room id or a
+    # placement UUID) — but none of them is a decision. /v1/audit
+    # serves decision-shaped rows only — the write journal's readers
+    # are the gateway's version fold and the evidence chain, never the
+    # bell's badge math.
     lane = tmp_path / "audit.jsonl"
     rows = [
         {"at": "2026-05-01T09:00:00+00:00", "actor": "ops",
@@ -628,6 +779,10 @@ def test_the_shared_sidecar_leaks_no_write_journal_into_the_audit_lane(
          "action": "config", "device_id": "TMP-01", "base_version": 4,
          "version": 5, "origin": "ui",
          "config": {"conditions": [{"metric": "temp_c", "max": 5.5}]}},
+        {"at": "2026-05-01T09:10:00+00:00", "actor": "ops",
+         "action": "set", "base_version": 1, "version": 2,
+         "name": "Canning Hall", "origin": "ui",
+         "target": {"kind": "room", "id": "canning"}},
     ]
     lane.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     app = server.TwinAPI(M1_LOG, audit_path=lane)
@@ -649,8 +804,10 @@ def test_sidecar_versions_fold_is_honest(tmp_path, capsys):
     assert gateway._sidecar_versions(None) is None
 
     # Missing file -> empty state: legitimate — no write has ever
-    # landed; every device sits at 0, the users doc at the seed's 1:
-    assert gateway._sidecar_versions(lane) == {"devices": {}, "users": 1}
+    # landed; every device sits at 0, the users doc and the names doc
+    # at the seeds' 1:
+    assert gateway._sidecar_versions(lane) == {"devices": {}, "users": 1,
+                                               "names": 1}
 
     def line(**rec):
         return json.dumps(rec) + "\n"
@@ -676,14 +833,23 @@ def test_sidecar_versions_fold_is_honest(tmp_path, capsys):
         # counts:
         + line(action="place", device_id="ghost", version=9)
         + line(action="add", username="mia", version=2)
-        + line(action="rename", username="mia", version=3),
+        + line(action="rename", username="mia", version=3)
+        # The names lane: ONE counter over the whole doc — the room
+        # write and the device write both advance it; the clear counts
+        # too (the journal IS the version history):
+        + line(action="set", target={"kind": "room", "id": "kitchen"},
+               name="Kitchen A", version=1)
+        + line(action="set", target={"kind": "device", "id": pid_a},
+               name="Cold-store sensor", version=2)
+        + line(action="clear", target={"kind": "room", "id": "kitchen"},
+               version=3),
         encoding="utf-8")
     # THEN the MAX per ITEM across ALL records — including the removed
     # one (the journal IS the version history; a re-place mints a NEW
     # UUID, so its old counter can never collide) — and the doc-level
-    # users counter:
+    # users and names counters:
     assert gateway._sidecar_versions(lane) == {
-        "devices": {pid_a: 4, pid_b: 3}, "users": 3}
+        "devices": {pid_a: 4, pid_b: 3}, "users": 3, "names": 3}
 
     # Malformed shapes contribute nothing — the twin's fold names them
     # in the doc's notes; this fold only counts versions:
@@ -697,10 +863,16 @@ def test_sidecar_versions_fold_is_honest(tmp_path, capsys):
                version=2)          # empty id
         + '[1,2]\n'                                              # not dict
         + line(action="place", device_id="ok-01", placement_id=pid_ok,
-               version=1),
+               version=1)
+        # Names records with foreign-shaped targets (no id, unknown
+        # kind): malformed to the twin's fold — counted nowhere here:
+        + line(action="set", target={"kind": "room"}, name="x",
+               version=5)
+        + line(action="set", target={"kind": "machine", "id": "m1"},
+               name="x", version=6),
         encoding="utf-8")
     assert gateway._sidecar_versions(lane) == {
-        "devices": {pid_ok: 1}, "users": 1}
+        "devices": {pid_ok: 1}, "users": 1, "names": 1}
 
     # A torn LAST line (mid-write flush remnant): dropped with a
     # warning, the fold still answers from what committed:
@@ -708,7 +880,7 @@ def test_sidecar_versions_fold_is_honest(tmp_path, capsys):
                          placement_id=pid_a, version=1)
                     + '{"action": "place", "devi', encoding="utf-8")
     assert gateway._sidecar_versions(lane) == {
-        "devices": {pid_a: 1}, "users": 1}
+        "devices": {pid_a: 1}, "users": 1, "names": 1}
     assert "torn last line" in capsys.readouterr().err
 
     # Corruption ANYWHERE ELSE is a real hole — the lane refuses:
@@ -731,10 +903,14 @@ def test_gateway_write_vocabularies_match_the_twin_devices_module():
     from milestone_6_app import devices
     assert gateway.DEVICE_WRITE_ACTIONS == devices.DEVICE_WRITE_ACTIONS
     assert gateway.USER_WRITE_ACTIONS == devices.USER_WRITE_ACTIONS
+    assert gateway.NAME_WRITE_ACTIONS == devices.NAME_WRITE_ACTIONS
+    assert gateway.NAME_TARGET_KINDS == devices.NAME_TARGET_KINDS
     # The version defaults match the seeds too: placements start empty
-    # (per-device 0), the users doc IS its seed (version 1).
+    # (per-device 0), the users doc IS its seed (version 1), and the
+    # names doc IS its seed (version 1 — one counter over the whole doc).
     assert gateway.DEVICE_VERSION_DEFAULT == 0
     assert gateway.USER_VERSION_DEFAULT == 1
+    assert gateway.NAMES_VERSION_DEFAULT == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1074,6 +1250,143 @@ def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
         assert status == 403
         # THEN the lane did NOT grow — five records (place, move,
         # remove, re-place, user), nothing more:
+        assert len(lane.read_text(encoding="utf-8").splitlines()) == 5
+
+        # AND the canonical log is untouched — the sha256 proof:
+        assert hashlib.sha256(M1_LOG.read_bytes()).hexdigest() \
+            == canonical_before
+    finally:
+        for s in (gw_server, twin_server):
+            s.shutdown()
+            s.server_close()
+
+
+def test_names_lane_end_to_end_overrides_fold_and_the_sacred_log(
+        policies, tokens, tmp_path):
+    # The names lane's hard proof, over real sockets: a room's and a
+    # placed item's display names land in the audit sidecar, the twin
+    # folds them back through /v1/devices as OVERRIDES (the wire
+    # carries the overrides — the UI resolves display_name ?? layout
+    # label ?? id), a stale base is a 409 naming THE DOC's current
+    # version, a clear of something never named lands in the journal
+    # but is NAMED in the doc's notes — and the canonical log's sha256
+    # is IDENTICAL before and after all of it.
+    import hashlib
+    canonical_before = hashlib.sha256(M1_LOG.read_bytes()).hexdigest()
+
+    # GIVEN a twin reading the same lane the gateway writes:
+    lane = tmp_path / "audit.jsonl"
+    twin_app = server.TwinAPI(M1_LOG, audit_path=lane)
+    twin_server = server.serve(twin_app, host="127.0.0.1", port=0)
+    twin_port = twin_server.server_address[1]
+    gw_server = gateway.serve(policies, tokens,
+                              f"http://127.0.0.1:{twin_port}",
+                              host="127.0.0.1", port=0, audit_path=lane)
+    gw_port = gw_server.server_address[1]
+    threads = [threading.Thread(target=s.serve_forever, daemon=True)
+               for s in (twin_server, gw_server)]
+    for t in threads:
+        t.start()
+    base = f"http://127.0.0.1:{gw_port}"
+    try:
+        # GIVEN a placed item to name by its UUID:
+        status, record = _post(f"{base}/v1/devices/placements", "tok-ops",
+                               DEVICE_PLACE_BODY)
+        assert status == 201
+        pid = record["placement_id"]
+
+        # WHEN ops names the room (the names doc's counter starts at
+        # the seed's 1):
+        status, record = _post(f"{base}/v1/names", "tok-ops",
+                               json.dumps({"action": "set",
+                                           "target": {"kind": "room",
+                                                      "id": "canning"},
+                                           "name": "Canning Hall",
+                                           "base_version": 1}))
+        # THEN the 201 IS the audit row — ONE counter over the whole
+        # doc, promised only once on disk:
+        assert status == 201
+        assert record["version"] == 2 and record["base_version"] == 1
+        assert record["target"] == {"kind": "room", "id": "canning"}
+        assert record["name"] == "Canning Hall"
+        assert record["origin"] == "ui" and record["actor"] == "ops"
+
+        # AND the twin serves the override back, names_version grown —
+        # the overrides ride the doc, nothing is re-derived:
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        assert status == 200
+        assert doc["devices"]["names"] == {
+            "rooms": {"canning": "Canning Hall"}, "devices": {}}
+        assert doc["devices"]["names_version"] == 2
+
+        # WHEN ops names the placed item by its UUID (base 2 — the
+        # room set advanced the shared counter):
+        status, record = _post(f"{base}/v1/names", "tok-ops",
+                               json.dumps({"action": "set",
+                                           "target": {"kind": "device",
+                                                      "id": pid},
+                                           "name": "Cold-store sensor",
+                                           "base_version": 2}))
+        assert status == 201 and record["version"] == 3
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        assert doc["devices"]["names"]["devices"] == {
+            pid: "Cold-store sensor"}
+        assert doc["devices"]["names_version"] == 3
+
+        # WHEN a client writes against a STALE base:
+        status, payload = _post(f"{base}/v1/names", "tok-ops",
+                                json.dumps({"action": "set",
+                                            "target": {"kind": "room",
+                                                       "id": "canning"},
+                                            "name": "Stale",
+                                            "base_version": 1}))
+        # THEN 409 naming THE DOC's current version — no stale write
+        # lands (one counter, not per-target):
+        assert status == 409
+        assert "the names doc is at version 3" in payload["detail"]
+
+        # WHEN a contractor tries the lane:
+        status, _ = _post(f"{base}/v1/names", "tok-con",
+                          json.dumps({"action": "set",
+                                      "target": {"kind": "room",
+                                                 "id": "canning"},
+                                      "name": "Nope",
+                                      "base_version": 3}))
+        assert status == 403
+
+        # WHEN ops clears the room name (base 3):
+        status, record = _post(f"{base}/v1/names", "tok-ops",
+                               json.dumps({"action": "clear",
+                                           "target": {"kind": "room",
+                                                      "id": "canning"},
+                                           "base_version": 3}))
+        # THEN 201 — clear carries NO name field, and the fallback
+        # returns: the fold drops the override, the journal keeps the
+        # record (the journal IS the history):
+        assert status == 201 and record["version"] == 4
+        assert "name" not in record
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        assert doc["devices"]["names"] == {
+            "rooms": {}, "devices": {pid: "Cold-store sensor"}}
+        assert doc["devices"]["names_version"] == 4
+
+        # WHEN ops clears something that was NEVER named:
+        status, record = _post(f"{base}/v1/names", "tok-ops",
+                               json.dumps({"action": "clear",
+                                           "target": {"kind": "room",
+                                                      "id": "storage"},
+                                           "base_version": 4}))
+        # THEN the write LANDS (the edge recorded what a human decided)
+        # but the fold NAMES it in the doc's notes — never applied
+        # blind, never silent (O4 discipline):
+        assert status == 201 and record["version"] == 5
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        assert doc["devices"]["notes"]["names_unapplied"] == [
+            "clear of room 'storage': no display name to clear"]
+
+        # AND the lane holds exactly five records (place, room set,
+        # device set, room clear, storage clear) — the stale and the
+        # contractor writes never entered it:
         assert len(lane.read_text(encoding="utf-8").splitlines()) == 5
 
         # AND the canonical log is untouched — the sha256 proof:

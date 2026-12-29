@@ -19,9 +19,12 @@ Decision order per request — fail-closed at every step:
    it. ``/v1/alarms/decisions`` (O4: alarm ack/resolve, action
    write:alarms), ``/v1/devices/placements`` and ``/v1/users`` (O7:
    the device lane's placements and user roster, actions write:devices
-   / write:users). Authz, then body validation, then append to the
+   / write:users), ``/v1/names`` (O7's display-names lane — set/clear
+   a room's or a placed item's display name, action write:names; a
+   name is an OVERRIDE, surfaces fall back to the layout label or the
+   device id). Authz, then body validation, then append to the
    audit lane (``--audit-log``); the 201 is promised only once the
-   record is on disk. O7's two lanes ALSO carry optimistic concurrency:
+   record is on disk. The O7 lanes ALSO carry optimistic concurrency:
    the write's ``base_version`` must still match the audit sidecar's
    current version (folded BEFORE decide() runs — the brain stays
    file-free) or the write is a 409 naming the current one. No lock,
@@ -110,15 +113,17 @@ ENTITY_PREFIX = "/v1/entities/"
 
 # The write paths — the edge's OWN surface, never forwarded to the twin
 # (which stays read-only by construction): O4's alarm ack/resolve, and
-# O7's device placements and user roster (Mike-approved scope changes).
-# Deliberately NOT in ACTION_MAP — those are READ actions the twin
-# serves; separate by design, so the ROUTES<->ACTION_MAP drift test can
-# never conflate the two. All three terminate HERE and land in the
-# audit sidecar; the 201 is promised only once the record is on disk.
+# O7's device placements, user roster, and display names (Mike-approved
+# scope changes). Deliberately NOT in ACTION_MAP — those are READ
+# actions the twin serves; separate by design, so the ROUTES<->ACTION_MAP
+# drift test can never conflate the two. All four terminate HERE and
+# land in the audit sidecar; the 201 is promised only once the record is
+# on disk.
 WRITE_PATHS: dict[str, str] = {
     "/v1/alarms/decisions": "write:alarms",
     "/v1/devices/placements": "write:devices",
     "/v1/users": "write:users",
+    "/v1/names": "write:names",
 }
 
 # The POST-only answers, by path — a 405 names the endpoint it refused,
@@ -127,26 +132,35 @@ WRITE_PATH_NOTES = {
     "/v1/alarms/decisions": "the alarm decision endpoint is POST-only",
     "/v1/devices/placements": "the device placement endpoint is POST-only",
     "/v1/users": "the users endpoint is POST-only",
+    "/v1/names": "the display-names endpoint is POST-only",
 }
 
 # O7: the write vocabularies, mirrored in the twin's devices module
 # (milestone-6 mirror of m4's devices.py — the gateway is standalone by
-# discipline and cannot import it); tests/test_r1.py pins the two. The
+# discipline and cannot import it); tests/test_r1.py pins the three. The
 # audit sidecar classifies records by these actions and the twin's fold
 # applies them — the edge only ever validates SHAPE and records what a
 # human decided (O4 discipline, kept).
 DEVICE_WRITE_ACTIONS = ("place", "move", "remove", "config")
 USER_WRITE_ACTIONS = ("add", "rename", "remove")
+# The display-names lane: set/clear a 'room' or a 'device'. No collision
+# with the other lanes' vocabularies — a name record also carries
+# 'target', which only the O4 decision lane and this one do (and their
+# actions never overlap).
+NAME_WRITE_ACTIONS = ("set", "clear")
+NAME_TARGET_KINDS = ("room", "device")
 
-# O7 optimistic concurrency (Mike's ruling): every device/user write
-# carries a base_version; the handler folds the audit sidecar into the
-# CURRENT versions before decide() runs, and a stale base is a 409
+# O7 optimistic concurrency (Mike's ruling): every device/user/name
+# write carries a base_version; the handler folds the audit sidecar into
+# the CURRENT versions before decide() runs, and a stale base is a 409
 # naming the current version — no lock, no queue. The per-device
 # placement counter starts at 0 (a device no record has touched); the
 # users doc starts at 1, mirroring the seed's users.json — the seed IS
-# version 1.
+# version 1. The names doc follows the users doc: ONE counter over the
+# whole doc (a name is a doc, not a per-item record), seed IS version 1.
 DEVICE_VERSION_DEFAULT = 0
 USER_VERSION_DEFAULT = 1
+NAMES_VERSION_DEFAULT = 1
 
 # The narrow write's whole vocabulary. Q7 default (O4): ack + resolve —
 # nothing else for alarms/findings. O5 (Mike-approved, gate-mandated):
@@ -567,23 +581,84 @@ def _validate_user_write(
     return fields, None
 
 
+def _validate_name_write(
+        body: str | bytes | None) -> tuple[dict | None, str | None]:
+    """Parse and validate a display-name write. (record fields, error).
+
+    set/clear against a 'room' or a 'device'. A device is named by its
+    PLACEMENT UUID — the floor item's identity (Mike's ruling): a name
+    dies with its item (a re-place mints a NEW UUID, so the old name
+    never follows), and two items announcing the same device carry two
+    names. The edge validates SHAPE only; the fold resolves what
+    exists — a clear of something never named is named in the doc's
+    notes, never applied blind (O4 discipline). A name is an OVERRIDE,
+    never a rename: surfaces fall back to the layout's room label or
+    the device's id when no name exists, and 'clear' restores that
+    fallback.
+    """
+    if body is None:
+        return None, "a names write needs a JSON body"
+    try:
+        doc = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return None, f"body is not valid JSON: {exc}"
+    if not isinstance(doc, dict):
+        return None, "body must be a JSON object"
+    action = doc.get("action")
+    if action not in NAME_WRITE_ACTIONS:
+        return None, ("'action' must be one of "
+                      + ", ".join(repr(a) for a in NAME_WRITE_ACTIONS)
+                      + f" — got {action!r}")
+    target = doc.get("target")
+    if not isinstance(target, dict):
+        return None, "'target' must be an object: {kind, id}"
+    kind = target.get("kind")
+    if kind not in NAME_TARGET_KINDS:
+        return None, ("'target.kind' must be one of "
+                      + ", ".join(repr(k) for k in NAME_TARGET_KINDS)
+                      + f" — got {kind!r}")
+    target_id = target.get("id")
+    if not isinstance(target_id, str) or not target_id.strip():
+        return None, "'target.id' must be a non-empty string"
+    if kind == "device" and not _is_uuid(target_id):
+        return None, ("a device is named by its placement UUID (the "
+                      "floor item's identity, from the devices doc) — "
+                      f"got {target_id!r}")
+    err = _validate_base_version(doc)
+    if err is not None:
+        return None, err
+    fields = {"action": action,
+              "target": {"kind": kind, "id": target_id},
+              "base_version": doc["base_version"]}
+    if action == "set":
+        name = doc.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None, ("a 'set' needs 'name' to be a non-empty "
+                          "string — a name is an override, and an empty "
+                          "override is no override at all")
+        fields["name"] = name
+    # clear: action + target + base_version is the whole record.
+    return fields, None
+
+
 def _sidecar_versions(audit_path: Path | None) -> dict | None:
     """The audit sidecar folded into CURRENT versions. (fold, or None).
 
     The O7 lanes' optimistic concurrency needs ONE fact from the lane:
     what version is each floor item's placement doc — and the users
-    doc — at, right now? The handler folds the sidecar BEFORE decide()
-    runs (the brain stays file-free) and this is that fold: self-contained
-    stdlib parsing under the SAME discipline as the twin's store —
-    torn LAST line is a crash remnant, dropped loudly; corruption
-    ANYWHERE ELSE is a real hole.
+    doc — and the names doc — at, right now? The handler folds the
+    sidecar BEFORE decide() runs (the brain stays file-free) and this
+    is that fold: self-contained stdlib parsing under the SAME
+    discipline as the twin's store — torn LAST line is a crash remnant,
+    dropped loudly; corruption ANYWHERE ELSE is a real hole.
 
     - No lane configured (audit_path None) -> None: the edge refuses a
       write it cannot verify (decide() answers 503), never verifies
       blind.
     - Missing file -> empty state: legitimate — no write has ever
-      landed; every device sits at DEVICE_VERSION_DEFAULT and the
-      users doc at USER_VERSION_DEFAULT (the seed IS version 1).
+      landed; every device sits at DEVICE_VERSION_DEFAULT, the users
+      doc at USER_VERSION_DEFAULT and the names doc at
+      NAMES_VERSION_DEFAULT (the seeds ARE version 1).
     - Torn LAST line -> dropped with a warning, exactly like the
       store's iter_jsonl.
     - Corruption anywhere else, or an unreadable file -> None: a hole
@@ -597,29 +672,35 @@ def _sidecar_versions(audit_path: Path | None) -> dict | None:
     removed item itself, and a re-place mints a NEW UUID, so the old
     counter can never collide with the fresh one). The max never goes
     backwards, which is what makes the 409 token sound even if the
-    sidecar was hand-tampered. A record that is not a device/user
-    write shape (O4 decisions carry 'target', foreign records carry
-    anything — and device writes missing a device_id or a
-    placement_id: pre-UUID legacy, or malformed) contributes no
-    version; the twin's fold names those records in the doc's notes —
-    this fold only counts.
+    sidecar was hand-tampered. The users and names docs count the same
+    way at DOC level (one counter each — the lanes advance the whole
+    doc per write). A record that is not a device/user/name write
+    shape contributes no version: foreign records carry anything (O4
+    decisions' actions never overlap the write vocabularies — and
+    names records DO carry 'target', but the action decides the lane),
+    device writes missing a device_id or a placement_id are pre-UUID
+    legacy or malformed, and name writes whose target is foreign shape
+    are malformed too. The twin's fold names those records in the
+    doc's notes — this fold only counts.
     """
     if audit_path is None:
         return None
     if not audit_path.exists():
-        return {"devices": {}, "users": USER_VERSION_DEFAULT}
+        return {"devices": {}, "users": USER_VERSION_DEFAULT,
+                "names": NAMES_VERSION_DEFAULT}
     try:
         text = audit_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"warning: gateway: cannot read the audit lane {audit_path}: "
-              f"{exc} — device/user writes refuse until it is readable",
-              file=sys.stderr)
+              f"{exc} — device/user/name writes refuse until it is "
+              f"readable", file=sys.stderr)
         return None
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()  # trailing newline — end of file, not a record
     devices: dict[str, int] = {}
     users = USER_VERSION_DEFAULT
+    names = NAMES_VERSION_DEFAULT
     for i, line in enumerate(lines):
         line = line.strip()
         if not line:
@@ -633,8 +714,8 @@ def _sidecar_versions(audit_path: Path | None) -> dict | None:
                       file=sys.stderr)
                 break
             print(f"warning: gateway: audit lane {audit_path} is corrupt at "
-                  f"line {i + 1} — device/user writes refuse until it is "
-                  f"repaired", file=sys.stderr)
+                  f"line {i + 1} — device/user/name writes refuse until "
+                  f"it is repaired", file=sys.stderr)
             return None
         if not isinstance(rec, dict):
             continue
@@ -664,7 +745,19 @@ def _sidecar_versions(audit_path: Path | None) -> dict | None:
             username = rec.get("username")
             if isinstance(username, str) and username.strip():
                 users = max(users, version)
-    return {"devices": devices, "users": users}
+        elif action in NAME_WRITE_ACTIONS:
+            target = rec.get("target")
+            # The names counter tracks exactly what the twin's fold
+            # applies: a target of shape {kind: room|device, id:
+            # non-empty}. A foreign-shaped target is malformed to the
+            # twin — counting it here would make the 409 name a
+            # version the doc never reached.
+            if isinstance(target, dict) \
+                    and target.get("kind") in NAME_TARGET_KINDS \
+                    and isinstance(target.get("id"), str) \
+                    and target["id"].strip():
+                names = max(names, version)
+    return {"devices": devices, "users": users, "names": names}
 
 
 # ---------------------------------------------------------------------------
@@ -1361,34 +1454,44 @@ def decide(method: str, auth_header: str | None, path: str,
                 # 0 and the old item's masked history can never
                 # collide with the fresh one.
                 fields["placement_id"] = str(uuid.uuid4())
-        else:  # "/v1/users"
+        elif path == "/v1/users":
             fields, err = _validate_user_write(body, policies)
+        else:  # "/v1/names" — the display-names lane
+            fields, err = _validate_name_write(body)
         if err is not None:
             return row(subject, action, "bad_request", 400,
                        {"error": "bad request", "detail": err,
                         "subject": subject, "action": action}, err)
         if versions is None:
-            detail = ("the device/user write lanes verify base versions "
-                      "against the audit sidecar — the lane is absent or "
-                      "unreadable, and the edge refuses a write it "
-                      "cannot verify")
+            detail = ("the device/user/name write lanes verify base "
+                      "versions against the audit sidecar — the lane is "
+                      "absent or unreadable, and the edge refuses a "
+                      "write it cannot verify")
             return row(subject, action, "refused", 503,
                        {"error": "unavailable", "detail": detail,
                         "subject": subject, "action": action}, detail)
         if "username" in fields:
             kind, ident = "user", fields["username"]
             current = versions["users"]
+        elif "target" in fields:
+            # The names lane: the counter is ONE over the whole doc — a
+            # name write on any room or device advances it (a name is a
+            # doc, not a per-item record). The target still names what
+            # the write touched, for the log line's sake.
+            kind, ident = "the names doc", None
+            current = versions["names"]
         else:
             # The device lane's identity is the ITEM's UUID — the
             # counter lives per placement_id, never per device_id:
             # two items announcing the same device never collide.
             kind, ident = "item", fields["placement_id"]
             current = versions["devices"].get(ident, DEVICE_VERSION_DEFAULT)
+        touched = f"{kind} {ident!r}" if ident is not None else kind
         if fields["base_version"] != current:
             detail = (f"stale base_version: the write names "
-                      f"{fields['base_version']}, but {kind} {ident!r} is "
-                      f"at version {current} — re-read the doc and retry; "
-                      "the edge records no stale write")
+                      f"{fields['base_version']}, but {touched} is "
+                      f"at version {current} — re-read the doc and "
+                      "retry; the edge records no stale write")
             return row(subject, action, "conflict", 409,
                        {"error": "conflict", "detail": detail,
                         "subject": subject, "action": action}, detail)
@@ -1396,7 +1499,7 @@ def decide(method: str, auth_header: str | None, path: str,
                   "version": fields["base_version"] + 1, "origin": "ui"}
         return row(subject, action, "allow", 201, record,
                    f"allowed: {fields['action']!r} by {subject!r} on "
-                   f"{kind} {ident!r}")
+                   f"{touched}")
 
     # 3. method discipline — every OTHER write is refused before forwarding.
     if method in WRITE_METHODS:

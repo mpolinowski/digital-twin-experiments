@@ -10,9 +10,9 @@ Two disciplines the gate cares about, tested here:
    handler exists (code), no twin route carries a write action (policy),
    non-GET is refused at the edge (405), and a denial is proven to
    happen BEFORE the handler runs (sentinel patch). The writes that DO
-   exist (O4 ack/resolve, O7 device/user lanes) terminate at the m6
-   gateway's own surface — pinned in test_r1 there; the twin never
-   sees them.
+   exist (O4 ack/resolve, O7 device/user/names lanes) terminate at
+   the m6 gateway's own surface — pinned in test_r1 there; the twin
+   never sees them.
 
 No network anywhere: dispatch() and handle_message() are pure functions,
 serve() takes injected stdio streams. The live-server wiring (sockets,
@@ -55,8 +55,10 @@ ACTIONS = [
     # the ops/analytics/auditor "read" prefix (the contractor's narrow
     # grant does not reach it — device state is derived plant knowledge,
     # same spirit as read:layout); the two write actions are the
-    # gateway's O7 lanes, ops-only by policy.
-    "read:devices", "write:devices", "write:users",
+    # gateway's O7 lanes, ops-only by policy. The display-names lane
+    # (Mike-approved): set/clear a room or a placed item's display name —
+    # an override, never a rename.
+    "read:devices", "write:devices", "write:users", "write:names",
 ]
 
 
@@ -70,7 +72,7 @@ def app():
 # policy matrix — the edge's decisions, as data (GIVEN policies.json)
 # ---------------------------------------------------------------------------
 def test_policy_matrix_every_subject_every_action():
-    # ops: full read surface + the three narrow writes.
+    # ops: full read surface + the four narrow writes.
     for action in ACTIONS:
         allowed, why = edge.authorize(POLICIES, "ops", action)
         assert allowed, why
@@ -84,19 +86,21 @@ def test_policy_matrix_every_subject_every_action():
         assert allowed == (action in contractor_allowed), action
 
     # analytics: deny wins over its broad allow — the verdict lanes AND
-    # the O7 device/user writes are denied (the writes would fall through
-    # to default-deny anyway; the explicit deny states the intent).
+    # the O7 device/user/name writes are denied (the writes would fall
+    # through to default-deny anyway; the explicit deny states the intent).
     for action in ACTIONS:
         allowed, _ = edge.authorize(POLICIES, "analytics", action)
         assert allowed == (action not in ("read:findings", "read:audit",
-                                          "write:devices", "write:users")), \
+                                          "write:devices", "write:users",
+                                          "write:names")), \
             action
 
-    # auditor: deny wins over its broad allow — same two O7 writes.
+    # auditor: deny wins over its broad allow — same three O7 writes.
     for action in ACTIONS:
         allowed, _ = edge.authorize(POLICIES, "auditor", action)
         assert allowed == (action not in ("read:kpis",
-                                          "write:devices", "write:users")), \
+                                          "write:devices", "write:users",
+                                          "write:names")), \
             action
 
 
@@ -107,18 +111,19 @@ def test_unknown_subject_is_default_deny():
         assert "default deny" in why
 
 
-def test_twin_surface_has_no_write_and_the_edge_holds_all_three():
+def test_twin_surface_has_no_write_and_the_edge_holds_all_four():
     # O4 + O7 scope changes (Mike-approved) replaced the old "no write
     # grant exists anywhere" pin. The honest invariant now, in two parts:
     #
     # 1. The TWIN's surface is still read-only STRUCTURALLY — every route
     #    it serves is a read action; there is no write route to grant to
     #    anybody, and the HTTP handler still refuses non-GET with 405.
-    # 2. The stack's writes terminate at the edge: exactly three write
+    # 2. The stack's writes terminate at the edge: exactly four write
     #    actions exist in the whole policy file (write:alarms — the O4
-    #    alarm ack/resolve; write:devices and write:users — the O7 device
-    #    lane), and exactly ONE subject holds all of them (ops). Nobody
-    #    can widen them by prefix: no other grant pattern matches a write.
+    #    alarm ack/resolve; write:devices, write:users and write:names —
+    #    the O7 device/user/names lanes), and exactly ONE subject holds
+    #    all of them (ops). Nobody can widen them by prefix: no other
+    #    grant pattern matches a write.
     for path, (action, _) in edge.ROUTES.items():
         assert action.startswith("read:"), f"{path} is not a read route"
     write_grants = {name: [g for g in subj.get("allow", [])
@@ -126,7 +131,7 @@ def test_twin_surface_has_no_write_and_the_edge_holds_all_three():
                     for name, subj in POLICIES["subjects"].items()}
     write_grants = {n: gs for n, gs in write_grants.items() if gs}
     assert write_grants == {"ops": ["write:alarms", "write:devices",
-                                    "write:users"]}
+                                    "write:users", "write:names"]}
     assert "write_note" in POLICIES
 
 
@@ -273,9 +278,11 @@ def test_audit_route_reads_the_sidecar(tmp_path):
 def test_audit_route_serves_only_decision_shaped_rows(tmp_path):
     # The sidecar is a SHARED journal: the O7 device/user write lanes
     # append records without a `target` (device_id / username plus a
-    # version, not a decision). This lane is the DECISION lane — those
-    # rows must not leak into it: every client's AuditEntry contract
-    # says target is there, and the bell's badge math indexes by it.
+    # version, not a decision), and the O7 names lane appends records
+    # WITH a `target` — but a name write is not a decision either. This
+    # lane is the DECISION lane — those rows must not leak into it:
+    # every client's AuditEntry contract says target is there, and the
+    # bell's badge math indexes by it.
     lane = tmp_path / "audit.jsonl"
     rows = [
         {"at": "2026-05-01T09:00:00+00:00", "actor": "ops",
@@ -288,6 +295,10 @@ def test_audit_route_serves_only_decision_shaped_rows(tmp_path):
          "action": "add", "username": "mia", "base_version": 1,
          "version": 2, "level": "engineer", "subject": "ops",
          "origin": "ui"},
+        {"at": "2026-05-01T09:15:00+00:00", "actor": "ops",
+         "action": "set", "base_version": 1, "version": 3,
+         "name": "Canning Hall", "origin": "ui",
+         "target": {"kind": "room", "id": "canning"}},
     ]
     lane.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     app = edge.TwinAPI(M1_LOG, POLICIES, audit_path=lane)

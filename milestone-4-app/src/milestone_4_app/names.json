@@ -1,0 +1,9 @@
+{
+  "schema": "names/1",
+  "version": 1,
+  "names": {
+    "rooms": {},
+    "devices": {}
+  },
+  "names_note": "Seed empty on purpose: names are the operator's, not ours. Display names are the gateway's write:names lane (POST /v1/names: set/clear a 'room' or a 'device' — a device is named by its placement UUID); those events land in the audit sidecar and fold over this file; this file stays the repo's seed, never rewritten at runtime. A name is an OVERRIDE, never a rename: surfaces fall back to the layout's room label or the device's id when no name exists, and the fallback is what everyone else sees."
+}

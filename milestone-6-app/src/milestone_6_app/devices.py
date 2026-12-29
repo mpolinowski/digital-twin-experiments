@@ -1,6 +1,6 @@
 """The device lane (O7): discovery, placement, profiles, users — as data.
 
-Four sources, one honest document, folded read-only:
+Five sources, one honest document, folded read-only:
 
 1. ``profiles.json`` — the repo's seed vocabulary (primitives + metric
    bindings + allowed ranges). Read-only here: profile CREATION is a
@@ -13,7 +13,12 @@ Four sources, one honest document, folded read-only:
 3. ``users.json`` — the repo's seed roster (empty by design: names are
    the operator's). Runtime state folds over the seed from the audit
    sidecar (``write:users`` records), same discipline.
-4. The discovery sidecar (``--discovery-log``) — ``device_discovered``
+4. ``names.json`` — the repo's seed display names (empty by design:
+   names are the operator's). Runtime state folds over the seed from
+   the audit sidecar (``write:names`` records: set/clear a room or a
+   placed item), same discipline. A name is an OVERRIDE, never a
+   rename — surfaces fall back to the layout label or the device id.
+5. The discovery sidecar (``--discovery-log``) — ``device_discovered``
    records in NBIRTH shape, appended by the plant-side emitter below.
    None configured = the discovered lane is honestly empty, named in
    notes — same discipline as ``--energy-log`` and ``--ingest-log``.
@@ -21,7 +26,8 @@ Four sources, one honest document, folded read-only:
 The canonical log contributes exactly one thing: live READINGS
 (``telemetry_read``), joined to a placed device by room/zone. It is
 never written — its sha256 is identical before and after every
-placement, user, and config change in the history of this stack.
+placement, user, config, or display-name change in the history of
+this stack.
 
 Identity (Mike's ruling, 2026-12-29): a floor item is a placement UUID
 (``placement_id``), not a ``device_id`` — NBIRTH announces the device,
@@ -52,13 +58,19 @@ DATA_DIR = Path(__file__).resolve().parent
 PROFILES_PATH = DATA_DIR / "profiles.json"
 PLACEMENTS_PATH = DATA_DIR / "placements.json"
 USERS_PATH = DATA_DIR / "users.json"
+NAMES_PATH = DATA_DIR / "names.json"
 
 # The audit sidecar's write records, classified by their own 'action'
 # field. Mirrored in the gateway (milestone-6 deploy artifact — it
 # cannot import this module, standalone by discipline); the drift test
-# pins both vocabularies.
+# pins all three vocabularies.
 DEVICE_WRITE_ACTIONS = ("place", "move", "remove", "config")
 USER_WRITE_ACTIONS = ("add", "rename", "remove")
+# The display-names lane (set/clear a room or a placed item). No
+# collision with the other lanes' vocabularies — a name record also
+# carries 'target', which the other lanes never do.
+NAME_WRITE_ACTIONS = ("set", "clear")
+NAME_TARGET_KINDS = ("room", "device")
 
 # The users doc's version floor (O7): the seed IS version 1, and every
 # user write advances it. Mirrors the gateway's USER_VERSION_DEFAULT —
@@ -66,6 +78,12 @@ USER_WRITE_ACTIONS = ("add", "rename", "remove")
 # honest base_version writes start failing with 409s that name numbers
 # that were never true.
 USER_VERSION_DEFAULT = 1
+
+# The names doc's version floor — same discipline as the users doc:
+# the seed IS version 1, every name write advances the WHOLE doc (one
+# counter, rooms and devices alike — a name is a doc, not a per-item
+# record). Mirrors the gateway's NAMES_VERSION_DEFAULT.
+NAMES_VERSION_DEFAULT = 1
 
 
 class DevicesError(ValueError):
@@ -150,11 +168,39 @@ def load_users(path: str | Path | None = None) -> dict:
     return doc
 
 
+def load_names(path: str | Path | None = None) -> dict:
+    """The display-names seed, structurally validated (empty by design).
+
+    The seed's ``names`` block carries the SAME shape the fold produces
+    — ``{"rooms": {...}, "devices": {...}}``, ids mapped to non-empty
+    strings — so seed and fold speak one vocabulary and a hand-seeded
+    name folds exactly like a written one.
+    """
+    doc = _load_seed(Path(path) if path else NAMES_PATH)
+    for field in ("schema", "names"):
+        if field not in doc:
+            raise DevicesError(f"names doc missing {field!r}")
+    if doc["schema"] != "names/1":
+        raise DevicesError(f"unknown names schema: {doc['schema']!r}")
+    names = doc["names"]
+    if not isinstance(names, dict):
+        raise DevicesError("'names' must be an object")
+    for lane in ("rooms", "devices"):
+        block = names.get(lane, {})
+        if not isinstance(block, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) and v.strip()
+                for k, v in block.items()):
+            raise DevicesError(
+                f"names '{lane}' must map ids to non-empty strings")
+    return doc
+
+
 # ---------------------------------------------------------------------------
 # sidecar folds — the audit lane's write records over the repo seeds
 # ---------------------------------------------------------------------------
-def _fold_writes(audit_path: str | Path | None) -> tuple[list, list, dict]:
-    """Fold the audit sidecar into (device writes, user writes, skipped).
+def _fold_writes(audit_path: str | Path | None
+                 ) -> tuple[list, list, list, dict]:
+    """Fold the audit sidecar into (device, user, name writes, skipped).
 
     ``skipped`` counts records the lane could not apply, by kind — a
     foreign record SHAPE degrades the lane honestly (named in the doc's
@@ -168,16 +214,18 @@ def _fold_writes(audit_path: str | Path | None) -> tuple[list, list, dict]:
     Every device write carries ``_line`` — its 1-based position in the
     sidecar — because each floor item's ``inputs_used`` points at the
     journal lines it was folded from (the gate: every derived event
-    states its inputs beside its outputs).
+    states its inputs beside its outputs). Name writes carry it too —
+    one lane's discipline is every lane's.
     """
     device_writes: list[dict] = []
     user_writes: list[dict] = []
-    skipped = {"placements": 0, "users": 0, "discovered": 0}
+    name_writes: list[dict] = []
+    skipped = {"placements": 0, "users": 0, "names": 0, "discovered": 0}
     if audit_path is None:
-        return device_writes, user_writes, skipped
+        return device_writes, user_writes, name_writes, skipped
     path = Path(audit_path)
     if not path.exists():
-        return device_writes, user_writes, skipped
+        return device_writes, user_writes, name_writes, skipped
     for line, rec in iter_jsonl(path):
         if not isinstance(rec, dict):
             skipped["placements"] += 1
@@ -199,13 +247,29 @@ def _fold_writes(audit_path: str | Path | None) -> tuple[list, list, dict]:
         elif action in USER_WRITE_ACTIONS and isinstance(rec.get("username"), str) \
                 and rec["username"].strip() and known_version:
             user_writes.append(rec)
-        elif action in DEVICE_WRITE_ACTIONS or action in USER_WRITE_ACTIONS:
+        elif action in NAME_WRITE_ACTIONS \
+                and isinstance(rec.get("target"), dict) \
+                and rec["target"].get("kind") in NAME_TARGET_KINDS \
+                and isinstance(rec["target"].get("id"), str) \
+                and rec["target"]["id"].strip() and known_version:
+            # The names lane keys on 'target' — the one lane that does.
+            # A 'set'/'clear' record whose target is foreign shape (or
+            # missing) is malformed to the lane: counted below, never
+            # guessed onto a room or an item.
+            rec["_line"] = line
+            name_writes.append(rec)
+        elif action in DEVICE_WRITE_ACTIONS or action in USER_WRITE_ACTIONS \
+                or action in NAME_WRITE_ACTIONS:
             # A write record with a shape the lane cannot apply: named,
-            # not folded. (O4 decision records carry 'target', not these
-            # actions — they never reach here.)
-            skipped["placements" if action in DEVICE_WRITE_ACTIONS
-                    else "users"] += 1
-    return device_writes, user_writes, skipped
+            # not folded. (O4 decision records carry 'target' with
+            # ack/resolve actions — they never reach here.)
+            if action in DEVICE_WRITE_ACTIONS:
+                skipped["placements"] += 1
+            elif action in USER_WRITE_ACTIONS:
+                skipped["users"] += 1
+            else:
+                skipped["names"] += 1
+    return device_writes, user_writes, name_writes, skipped
 
 
 def room_for(point: dict, rooms: dict) -> str | None:
@@ -350,6 +414,49 @@ def fold_users(seed: dict, writes: list[dict]) -> tuple[list[dict], list[str]]:
     return list(roster.values()), unapplied
 
 
+def fold_names(seed: dict, writes: list[dict]) -> tuple[dict, list[str]]:
+    """Apply display-name writes over the seed, in sidecar order.
+
+    Returns ``(names, unapplied)``. ``names`` carries the seed's own
+    shape — ``{"rooms": {...}, "devices": {...}}`` — so the wire, the
+    seed and the fold are one vocabulary. A ``set`` places or replaces
+    the override (later writes win); a ``clear`` removes it. A write
+    the fold cannot carry — a ``set`` with no usable name, a ``clear``
+    of something that was never named — is named in ``unapplied``,
+    never applied blind (the edge validated SHAPE and records what a
+    human decided; the fold resolves, O4 discipline).
+
+    A name is an OVERRIDE, never a rename: clearing restores the
+    fallback (the layout's room label, the device's id) — the record
+    stays in the journal either way, the fold just stops speaking it.
+    """
+    seed_names = seed.get("names")
+    seed_names = seed_names if isinstance(seed_names, dict) else {}
+    rooms = {k: v for k, v in (seed_names.get("rooms") or {}).items()
+             if isinstance(k, str) and isinstance(v, str) and v.strip()}
+    devices = {k: v for k, v in (seed_names.get("devices") or {}).items()
+               if isinstance(k, str) and isinstance(v, str) and v.strip()}
+    unapplied: list[str] = []
+    for w in writes:
+        target = w["target"]
+        kind, target_id = target["kind"], target["id"]
+        table = rooms if kind == "room" else devices
+        label = f"{kind} {target_id!r}"
+        if w["action"] == "set":
+            name = w.get("name")
+            if not isinstance(name, str) or not name.strip():
+                unapplied.append(f"set of {label}: no name")
+                continue
+            table[target_id] = name.strip()
+        else:  # clear
+            if target_id in table:
+                del table[target_id]
+            else:
+                unapplied.append(
+                    f"clear of {label}: no display name to clear")
+    return {"rooms": rooms, "devices": devices}, unapplied
+
+
 def _fold_discovered(discovery_path: str | Path | None) -> tuple[list[dict], int]:
     """Fold the discovery sidecar: latest record per device wins.
 
@@ -472,16 +579,24 @@ def read_devices(records: list, args: dict, *,
     never from a hand-copied seed) and ``users_version`` — the doc's
     count of user writes, mirroring the gateway's version fold so the
     UI's ``base_version`` and the edge's agree on every number.
+
+    Display names ride along the same way: ``names`` (the fold's
+    rooms/devices overrides) and ``names_version`` — one counter over
+    the whole doc, mirroring the gateway's count. A name is an
+    override: the wire carries the overrides, the UI resolves
+    ``display_name ?? fallback`` and never re-derives anything else.
     """
     profiles_doc = load_profiles(args.get("profiles_path"))
     placements_doc = load_placements(args.get("placements_path"))
     users_doc = load_users(args.get("users_path"))
+    names_doc = load_names(args.get("names_path"))
 
-    device_writes, user_writes, skipped = _fold_writes(audit_path)
+    device_writes, user_writes, name_writes, skipped = _fold_writes(audit_path)
     placed = fold_placements(placements_doc, device_writes,
                              placements_doc["rooms"],
                              placements_doc["snap_grid_m"])
     roster, unapplied_users = fold_users(users_doc, user_writes)
+    names, unapplied_names = fold_names(names_doc, name_writes)
 
     discovered_raw, malformed = _fold_discovered(discovery_path)
     profile_list = profiles_doc["profiles"]
@@ -519,9 +634,9 @@ def read_devices(records: list, args: dict, *,
         record["readings"] = readings
 
     notes = {
-        "writes": "placements and users fold over the repo seeds from the "
-                  "gateway's audit sidecar; the twin never writes, and the "
-                  "canonical log is untouched by any of it",
+        "writes": "placements, users and display names fold over the repo "
+                  "seeds from the gateway's audit sidecar; the twin never "
+                  "writes, and the canonical log is untouched by any of it",
     }
     if discovery_path is None:
         notes["discovered"] = ("no discovery log configured — start m6-api "
@@ -534,6 +649,8 @@ def read_devices(records: list, args: dict, *,
         notes["discovered_skipped"] = malformed
     if unapplied_users:
         notes["users_unapplied"] = unapplied_users
+    if unapplied_names:
+        notes["names_unapplied"] = unapplied_names
     if any(skipped.values()):
         notes["sidecar_skipped"] = {k: v for k, v in skipped.items() if v}
 
@@ -545,9 +662,13 @@ def read_devices(records: list, args: dict, *,
     # (the max of USER_VERSION_DEFAULT and every folded user record's
     # version — the same shape filter _fold_writes already applied), so
     # the write body's base_version comes from the doc and the edge
-    # agrees on every number.
+    # agrees on every number. names_version does the same for the
+    # display-names doc — ONE counter over the whole doc (a name write
+    # on any room or device advances it), same mirror discipline.
     users_version = max([USER_VERSION_DEFAULT]
                         + [w["version"] for w in user_writes])
+    names_version = max([NAMES_VERSION_DEFAULT]
+                        + [w["version"] for w in name_writes])
     return {
         "devices": {
             "discovered": discovered,
@@ -558,6 +679,8 @@ def read_devices(records: list, args: dict, *,
             "levels": users_doc["levels"],
             "bindable_subjects": users_doc.get("bindable_subjects"),
             "users_version": users_version,
+            "names": names,
+            "names_version": names_version,
             "snap_grid_m": placements_doc["snap_grid_m"],
             "notes": notes,
         },
@@ -655,7 +778,8 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "DevicesError", "DEVICE_WRITE_ACTIONS", "USER_WRITE_ACTIONS",
-    "load_profiles", "load_placements", "load_users",
-    "room_for", "fold_placements", "fold_users", "bind_metrics",
-    "read_devices", "emit_birth", "main",
+    "NAME_WRITE_ACTIONS", "NAME_TARGET_KINDS",
+    "load_profiles", "load_placements", "load_users", "load_names",
+    "room_for", "fold_placements", "fold_users", "fold_names",
+    "bind_metrics", "read_devices", "emit_birth", "main",
 ]

@@ -342,7 +342,7 @@ def test_inputs_used_points_at_real_sidecar_lines(tmp_path, placements_seed):
     ]
     sidecar.write_text("".join(json.dumps(r) + "\n" for r in recs),
                        encoding="utf-8")
-    device_writes, _, _ = devices._fold_writes(sidecar)
+    device_writes, _, _, _ = devices._fold_writes(sidecar)
     placed = {p["placement_id"]: p
               for p in devices.fold_placements(
                   placements_seed, device_writes,
@@ -369,7 +369,8 @@ def test_fold_writes_masks_legacy_records_without_placement_id(tmp_path):
         + json.dumps({"action": "move", "device_id": "TMP-01",
                       "point": {"x": 2.0, "y": 0.5}, "version": 2}) + "\n",
         encoding="utf-8")
-    device_writes, user_writes, skipped = devices._fold_writes(sidecar)
+    device_writes, user_writes, _name_writes, skipped = \
+        devices._fold_writes(sidecar)
     assert device_writes == []
     assert user_writes == []
     assert skipped["placements"] == 2
@@ -415,15 +416,65 @@ def test_fold_writes_counts_malformed_shape_records(tmp_path):
         + json.dumps({"action": "place", "device_id": "TMP-01",
                       "version": "not-an-int"}) + "\n"
         + json.dumps({"action": "add", "username": "mia", "version": 1}) + "\n"
+        # A names-lane record whose target is foreign shape (no id) —
+        # counted by kind, never guessed onto a room or an item:
+        + json.dumps({"action": "set", "target": {"kind": "room"},
+                      "name": "Ghost Room", "version": 1}) + "\n"
         + "torn tail {\"trunc\n",
         encoding="utf-8")
-    device_writes, user_writes, skipped = devices._fold_writes(sidecar)
+    device_writes, user_writes, name_writes, skipped = \
+        devices._fold_writes(sidecar)
     # The well-shaped records fold; the malformed-shape ones are counted
     # by kind, never fabricated; the torn tail was already dropped by
     # iter_jsonl (a crash remnant, never committed):
     assert device_writes == []
     assert [w["action"] for w in user_writes] == ["add"]
+    assert name_writes == []
     assert skipped["placements"] == 2
+    assert skipped["names"] == 1
+
+
+def test_fold_names_set_clear_over_seed_and_name_the_unapplied():
+    # The fold's own discipline: set places/replaces (later wins), clear
+    # removes, a clear of nothing and a set with no name are NAMED in
+    # unapplied — never applied blind (O4: the edge records what a human
+    # decided, the fold resolves).
+    seed = {"names": {"rooms": {"kitchen": "Kitchen (seed)"},
+                      "devices": {}}}
+    writes = [
+        {"action": "set", "target": {"kind": "room", "id": "kitchen"},
+         "name": "  Kitchen A  ", "version": 1, "_line": 1},
+        {"action": "set", "target": {"kind": "room", "id": "kitchen"},
+         "name": "Kitchen B", "version": 2, "_line": 2},   # replaces
+        {"action": "clear", "target": {"kind": "room", "id": "kitchen"},
+         "version": 3, "_line": 3},                          # back to fallback
+        {"action": "clear", "target": {"kind": "room", "id": "pantry"},
+         "version": 4, "_line": 4},                          # never named
+        {"action": "set", "target": {"kind": "device",
+                                     "id": "00000000-0000-4000-8000-"
+                                             "000000000001"},
+         "name": "   ", "version": 5, "_line": 5},           # no usable name
+        {"action": "set", "target": {"kind": "device",
+                                     "id": "00000000-0000-4000-8000-"
+                                             "000000000002"},
+         "name": "Hallway sensor", "version": 6, "_line": 6},
+    ]
+    names, unapplied = devices.fold_names(seed, writes)
+    assert names == {"rooms": {},
+                     "devices": {"00000000-0000-4000-8000-000000000002":
+                                 "Hallway sensor"}}
+    assert len(unapplied) == 2
+    assert any("no display name to clear" in n for n in unapplied)
+    assert any("no name" in n for n in unapplied)
+
+
+def test_fold_names_seeds_fold_like_writes():
+    # A hand-seeded name folds exactly like a written one — the seed's
+    # names block carries the fold's own shape (one vocabulary).
+    seed = devices.load_names()
+    names, unapplied = devices.fold_names(seed, [])
+    assert unapplied == []
+    assert names == {"rooms": {}, "devices": {}}   # the seed starts empty
 
 
 def test_fold_writes_refuses_mid_file_corruption(tmp_path):
@@ -524,6 +575,10 @@ def test_read_devices_without_any_stream_is_honest(tmp_path):
     assert lane["levels"] == devices.load_users()["levels"]
     assert lane["bindable_subjects"] == devices.load_users()["bindable_subjects"]
     assert lane["users_version"] == devices.USER_VERSION_DEFAULT == 1
+    # Display names ride the same way: the seed starts empty (names are
+    # the operator's), and the version floor mirrors the gateway's.
+    assert lane["names"] == {"rooms": {}, "devices": {}}
+    assert lane["names_version"] == devices.NAMES_VERSION_DEFAULT == 1
 
 
 def test_read_devices_folds_placements_and_users(tmp_path):
@@ -532,7 +587,10 @@ def test_read_devices_folds_placements_and_users(tmp_path):
         json.dumps(_place_record("TMP-01", {"x": -2.0, "y": 2.5}, 1,
                                  profile_id="cold-store-temp")) + "\n"
         + json.dumps({"action": "add", "username": "mia", "level": "operator",
-                      "subject": "ops", "version": 2}) + "\n",
+                      "subject": "ops", "version": 2}) + "\n"
+        + json.dumps({"action": "set",
+                      "target": {"kind": "room", "id": "cold_store"},
+                      "name": "Cold store A", "version": 1}) + "\n",
         encoding="utf-8")
     disc = tmp_path / "discovery.jsonl"
     disc.write_text(_birth_line("TMP-01", ["temp_c"],
@@ -550,6 +608,11 @@ def test_read_devices_folds_placements_and_users(tmp_path):
     # users_version mirrors the gateway's fold — max of the version
     # floor and every folded user record:
     assert lane["users_version"] == 2
+    # The display name folded over the seed (one counter over the whole
+    # names doc — the room write IS the doc's version 1):
+    assert lane["names"] == {"rooms": {"cold_store": "Cold store A"},
+                             "devices": {}}
+    assert lane["names_version"] == 1
     # The discovered lane bound temp_c to the cold-store profile:
     assert lane["discovered"][0]["profile"] == "cold-store-temp"
     assert len(lane["discovered"]) == 1

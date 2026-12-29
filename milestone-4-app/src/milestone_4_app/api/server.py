@@ -566,11 +566,16 @@ def read_audit(audit_path: Path, args: dict) -> dict:
     for line, rec in iter_jsonl(audit_path):
         # The sidecar is a SHARED journal: the O7 device/user write lanes
         # append records without a `target` (they name a device_id /
-        # username plus a version, not a decision). This lane is the
-        # DECISION lane — only decision-shaped rows belong here; the
-        # write journal's own readers are the gateway's version fold and
-        # the evidence chain. Filtering here keeps every client's
-        # AuditEntry contract (target required) honest, in one place.
+        # username plus a version, not a decision), and the O7 names
+        # lane appends records WITH a `target` (a room id or a
+        # placement UUID) — but a name write is not a decision either.
+        # This lane is the DECISION lane — only decision-shaped rows
+        # belong here; the write journal's own readers are the gateway's
+        # version fold and the evidence chain. Filtering here keeps
+        # every client's AuditEntry contract (target required) honest,
+        # in one place.
+        if rec.get("action") in devices.NAME_WRITE_ACTIONS:
+            continue  # a name write rides the journal, not the bell
         target = rec.get("target")
         if not isinstance(target, dict) or not isinstance(target.get("id"), str):
             continue
@@ -878,7 +883,7 @@ class TwinAPI:
                 payload = read_layout()
             elif route[1] == "devices":
                 # The device lane (O7): a pure fold of (canonical records,
-                # the discovery sidecar, the audit sidecar, the three repo
+                # the discovery sidecar, the audit sidecar, the four repo
                 # seeds). Evidence stamp is the canonical log — the live
                 # readings come from it; the sidecar folds are named in
                 # the doc's own notes, never mixed into the stamp.
