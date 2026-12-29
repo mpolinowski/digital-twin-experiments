@@ -19,12 +19,19 @@ import type { PlacedDevice } from "../src/api/client.ts";
 
 // --- fixtures ---------------------------------------------------------------------------
 
+// Deterministic, unique item identities — the nav fold only carries them
+// through; the UUID shape keeps the fixtures honest about what the edge
+// mints (Mike's ruling: identity is the placement, not the device).
+let nextItem = 0;
+
 function placed(
   device_id: string,
   room: string | null,
   readings: PlacedDevice["readings"] = {},
 ): PlacedDevice {
+  nextItem += 1;
   return {
+    placement_id: `00000000-0000-4000-8000-${String(nextItem).padStart(12, "0")}`,
     device_id,
     point: { x: 1, y: 1 },
     profile_id: null,

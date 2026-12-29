@@ -435,7 +435,11 @@
       "historyNoRoom": "No room, no zone telemetry to chart — this device has no placement to fold.",
       "siblings": "Sensors in the same room",
       "noSiblings": "No other sensors in this room.",
-      "configure": "Configure…"
+      "configure": "Configure…",
+      "remove": "Remove…",
+      "removeConfirm": "Confirm remove",
+      "removeWarning": "Remove deletes this floor item AND its write history — the item vanishes from every surface, and the journal is never rewritten (the history is masked, not edited). Re-placing the same device creates a NEW item with a fresh version counter.",
+      "savedRefreshFailed": "Removed — but the refresh failed. Use ↻ to reload the devices doc."
     },
     "p11": {
       "title": "Device configuration",

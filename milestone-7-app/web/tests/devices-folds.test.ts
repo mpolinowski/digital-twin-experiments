@@ -28,11 +28,20 @@ import type {
 
 // --- fixtures ---------------------------------------------------------------------------
 
+// Deterministic, unique item identities — the folds only COMPARE
+// placement_id, never parse it; the UUID shape keeps the fixtures honest
+// about what the edge mints. A counter, not a name-derived id, so two
+// fixtures of the same device_id still name two items (Mike's ruling:
+// identity is the placement, not the device).
+let nextItem = 0;
+
 function placed(
   device_id: string,
   room: string | null,
 ): PlacedDevice {
+  nextItem += 1;
   return {
+    placement_id: `00000000-0000-4000-8000-${String(nextItem).padStart(12, "0")}`,
     device_id,
     point: { x: 1, y: 1 },
     profile_id: null,
@@ -124,6 +133,25 @@ test("siblingsOf of an unplaced-room device is honestly empty", () => {
   const all = [placed("TMP-01", null), placed("TMP-02", null)];
 
   assert.deepEqual(siblingsOf(all[0], all), []);
+});
+
+test("siblingsOf excludes by item UUID — a second item of the same device is a sibling, never itself", () => {
+  // Mike's ruling (2026-12-29): a floor item is a placement, not a
+  // device. Re-placing a device mints a NEW item with the same
+  // device_id — the exclusion must not swallow it as "the same thing".
+  const all = [
+    placed("TMP-01", "cold_store"),
+    placed("TMP-01", "cold_store"),
+    placed("TMP-02", "cold_store"),
+  ];
+
+  const sibs = siblingsOf(all[0], all);
+
+  // Sorted by device id: the second TMP-01 item, then TMP-02.
+  assert.deepEqual(
+    sibs.map((s) => s.placement_id),
+    [all[1].placement_id, all[2].placement_id],
+  );
 });
 
 // --- buildConfigSkeleton ------------------------------------------------------------------
@@ -280,8 +308,14 @@ test("the pending-placement mailbox starts unarmed and round-trips one arming", 
     assert.deepEqual(getPendingPlacement(), armed);
     assert.equal(notified, 1);
 
-    // Arming replaces: one at a time, by design.
-    setPendingPlacement({ device_id: "TMP-02", base_version: 2, mode: "move" });
+    // Arming replaces: one at a time, by design. A move carries the
+    // item's UUID (server-minted); a place carries none.
+    setPendingPlacement({
+      device_id: "TMP-02",
+      placement_id: "00000000-0000-4000-8000-000000000001",
+      base_version: 2,
+      mode: "move",
+    });
     assert.equal(getPendingPlacement()?.device_id, "TMP-02");
     assert.equal(notified, 2);
 

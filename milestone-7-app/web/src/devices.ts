@@ -109,8 +109,12 @@ export function onDevicesChange(fn: () => void): () => void {
 
 export interface PendingPlacement {
   device_id: string;
+  /** The ITEM's UUID (Mike's ruling, 2026-12-29) — a move NAMES the
+   * item it moves; absent on place, because the edge MINTS the
+   * identity of a new item and ignores anything the client invents. */
+  placement_id?: string;
   /** The optimistic-concurrency token the place/move POST carries: 0
-   * for a first placement, the device's current version for a move. */
+   * for a first placement, the item's current version for a move. */
   base_version: number;
   mode: "place" | "move";
   /** The profile the placement carries — ONLY a place write takes one

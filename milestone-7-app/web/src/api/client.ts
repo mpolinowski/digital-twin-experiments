@@ -337,12 +337,17 @@ export interface DiscoveredDevice {
   unbound: string[];
 }
 
-/** A placed device. ``room`` is DERIVED from point containment (never
- * stored twice); ``readings`` joins the room's telemetry zone against
- * the profile's metric names — a missing reading is not a zero, so its
- * key is simply absent. ``version`` is the optimistic-concurrency
+/** A placed device. ``placement_id`` is the ITEM's UUID — Mike's ruling
+ * (2026-12-29): a floor item is a placement, not a device; the edge
+ * mints it at place time and every move/config/remove names it.
+ * ``device_id`` is what NBIRTH announced — it rides along for the
+ * record's self-description. ``room`` is DERIVED from point containment
+ * (never stored twice); ``readings`` joins the room's telemetry zone
+ * against the profile's metric names — a missing reading is not a zero,
+ * so its key is simply absent. ``version`` is the optimistic-concurrency
  * counter: the ``base_version`` the next write must carry. */
 export interface PlacedDevice {
+  placement_id: string;
   device_id: string;
   point: { x: number; y: number };
   profile_id: string | null;
@@ -396,11 +401,15 @@ export interface DevicesResponse {
 /** The device write body (O7) — the gateway's write:devices contract.
  * ``base_version`` is the optimistic-concurrency token: the version the
  * client last saw; a stale base is refused with 409 naming the current
- * one. ``point`` rides place/move, ``config`` is required for config,
- * ``profile_id`` is optional at place. */
+ * one. ``placement_id`` is the ITEM's UUID (Mike's ruling, 2026-12-29):
+ * move/config/remove NAME it; place never carries one — the edge mints
+ * the item's identity and ignores anything a client invents. ``point``
+ * rides place/move, ``config`` is required for config, ``profile_id``
+ * is optional at place. */
 export interface DeviceWriteBody {
   action: "place" | "move" | "remove" | "config";
   device_id: string;
+  placement_id?: string;
   base_version: number;
   point?: { x: number; y: number };
   profile_id?: string;

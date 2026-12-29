@@ -32,16 +32,18 @@ export function newestFirst(
 
 /** Room co-membership (O7): the sensors that share this device's DERIVED
  * room — "temp sensor reads odd, check its siblings in the same room" is
- * a fold over placements, never a second store. A device with no room
- * has no co-members: the honest empty. Sorted by device id: a stable
- * list, not a fold-order accident. */
+ * a fold over placements, never a second store. Identity is the ITEM's
+ * UUID (Mike's ruling, 2026-12-29): the exclusion is by placement_id, so
+ * a second item announcing the same device is a sibling of the first,
+ * never itself. A device with no room has no co-members: the honest
+ * empty. Sorted by device id: a stable list, not a fold-order accident. */
 export function siblingsOf(
   device: PlacedDevice,
   all: PlacedDevice[],
 ): PlacedDevice[] {
   if (device.room === null) return [];
   return all
-    .filter((p) => p.room === device.room && p.device_id !== device.device_id)
+    .filter((p) => p.room === device.room && p.placement_id !== device.placement_id)
     .sort((a, b) =>
       a.device_id < b.device_id ? -1 : a.device_id > b.device_id ? 1 : 0,
     );

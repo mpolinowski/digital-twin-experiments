@@ -460,6 +460,12 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
         base_version: pending.base_version,
         point: { x: snapped.x, y: snapped.y },
       };
+      // A move NAMES the item it moves (Mike's ruling, 2026-12-29:
+      // every floor item is a UUID). A place never carries one — the
+      // edge mints the new item's identity itself.
+      if (pending.placement_id !== undefined) {
+        body.placement_id = pending.placement_id;
+      }
       // A place write carries the profile the arm selected — the twin's
       // readings fold joins telemetry through it (devices.py:
       // profile_metrics). Without it the placed record has no profile,

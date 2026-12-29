@@ -320,8 +320,10 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
     body.appendChild(row);
   }
 
-  // --- actions: configure, gated (absent-not-greyed) ---------------------------------
+  // --- actions: configure + remove, gated (absent-not-greyed) -------------------------
   if (can(currentRole(), "device:write")) {
+    const status = el("div", "devices-status");
+
     const actions = el("div", "devices-actions");
     const configBtn = el("button", "devices-btn", t("devices.p10.configure"));
     configBtn.type = "button";
@@ -329,7 +331,60 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
       ctx.openPopup("P11", { deviceId: device.device_id });
     });
     actions.appendChild(configBtn);
+
+    // Remove (Mike's ruling, 2026-12-29): deletes the floor item AND
+    // its write history. Two-step, the roster's own discipline — a
+    // destructive write without a moment of doubt is how floors get
+    // erased by accident. The warning rides BELOW the buttons, always
+    // visible: the operator knows what remove means before arming it.
+    const removeBtn = el("button", "devices-btn danger", t("devices.p10.remove"));
+    removeBtn.type = "button";
+    let removeArmed = false;
+    const paintRemove = (): void => {
+      removeBtn.classList.toggle("armed", removeArmed);
+      removeBtn.textContent = removeArmed
+        ? t("devices.p10.removeConfirm")
+        : t("devices.p10.remove");
+    };
+    removeBtn.addEventListener("click", () => {
+      if (!removeArmed) {
+        removeArmed = true;
+        paintRemove();
+        return;
+      }
+      removeBtn.disabled = true;
+      void (async () => {
+        try {
+          // The item is NAMED by its UUID (server-minted identity) —
+          // the edge masks the item and its history at fold time; the
+          // journal stays append-only, nothing is rewritten.
+          await postJson("/v1/devices/placements", {
+            action: "remove",
+            device_id: device.device_id,
+            placement_id: device.placement_id,
+            base_version: device.version,
+          });
+        } catch (err) {
+          // 409: the edge names the current version. Verbatim.
+          status.textContent = writeErrorText(err);
+          removeBtn.disabled = false;
+          return;
+        }
+        // The write landed: refetch and re-render from the new fold —
+        // teardown closes this pop-up; do NOT touch the handle or the
+        // status after a resolved reloadDevices.
+        try {
+          await ctx.reloadDevices();
+        } catch {
+          status.textContent = t("devices.p10.savedRefreshFailed");
+          removeBtn.disabled = false;
+        }
+      })();
+    });
+    actions.appendChild(removeBtn);
     body.appendChild(actions);
+    body.appendChild(status);
+    honestNote(body, t("devices.p10.removeWarning"));
   }
 };
 
@@ -420,6 +475,7 @@ const configOpener: PopupOpener = (args, ctx) => {
         await postJson("/v1/devices/placements", {
           action: "config",
           device_id: device.device_id,
+          placement_id: device.placement_id,
           base_version: device.version,
           config: parsed.value,
         });
@@ -613,6 +669,12 @@ const addDeviceOpener: PopupOpener = (_args, ctx) => {
           // pick, snaps it to the grid, and POSTs the write.
           setPendingPlacement({
             device_id: dev.device_id,
+            // A move NAMES the item (the edge mints place's identity);
+            // a place carries none — the new item's UUID is server
+            // authority, never client-invented.
+            placement_id: alreadyPlaced && placed !== null
+              ? placed.placement_id
+              : undefined,
             base_version: alreadyPlaced && placed !== null ? placed.version : 0,
             mode: alreadyPlaced ? "move" : "place",
             // The selected profile rides the place write so the fold can
@@ -664,12 +726,14 @@ const addDeviceOpener: PopupOpener = (_args, ctx) => {
       actions.appendChild(viewBtn);
       if (can(currentRole(), "device:write")) {
         const moveId = p.device_id;
+        const placementId = p.placement_id;
         const baseVersion = p.version;
         const moveBtn = el("button", "devices-btn small", t("devices.p12.move"));
         moveBtn.type = "button";
         moveBtn.addEventListener("click", () => {
           setPendingPlacement({
             device_id: moveId,
+            placement_id: placementId,
             base_version: baseVersion,
             mode: "move",
           });
