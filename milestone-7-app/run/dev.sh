@@ -25,6 +25,10 @@ M6_PY="$M6_DIR/.venv/bin/python"
 M6_POLICY="$M6_DIR/src/milestone_6_app/api/policies.json"
 ENERGY="$M4_DIR/run/energy.jsonl"
 AUDIT_LANE="$REPO_ROOT/milestone-7-app/run/audit.jsonl"
+# The device-discovery sidecar (O7): m4-devices emit appends device_discovered
+# records here; the twin's /v1/devices fold reads them via --discovery-log.
+# Same family as the audit lane — a run artifact, never the canonical log.
+DISCOVERY_LANE="$REPO_ROOT/milestone-7-app/run/discovery.jsonl"
 TWIN_PORT="${M7_TWIN_PORT:-8799}"
 GATEWAY_PORT="${M7_GATEWAY_PORT:-8798}"
 export M7_DEV_TOKEN="${M7_DEV_TOKEN:-local-dev-token}"
@@ -61,6 +65,7 @@ fi
   --events "$EVENTS" \
   --ingest-log "$INGEST" \
   --energy-log "$ENERGY" \
+  --discovery-log "$DISCOVERY_LANE" \
   --port "$TWIN_PORT" \
   --tokens "ops:${M7_DEV_TOKEN}" \
   --audit-log "$AUDIT_LANE" &
