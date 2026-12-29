@@ -251,13 +251,14 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
       );
     }
     if (reading !== undefined) {
-      // Provenance: when and from which log line the reading came. The
-      // twin states the source; it never renders an unbacked number.
+      // Provenance: when and from which canonical log line the reading
+      // came. The twin states the source; it never renders an unbacked
+      // number (the gate: derived readouts carry inputs_used).
       row.appendChild(
         el(
           "div",
           "devices-reading-prov",
-          `${fmtClock(reading.ts)} · ${t("devices.p10.line")} ${reading.line}`,
+          `${fmtClock(reading.ts)} · ${t("devices.p10.line")} ${reading.inputs_used[0].line}`,
         ),
       );
     }

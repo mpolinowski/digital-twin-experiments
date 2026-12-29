@@ -354,9 +354,20 @@ export interface PlacedDevice {
   config: Record<string, unknown> | null;
   version: number;
   room: string | null;
+  /** Whether ``point`` sits on the doc's snap raster — a hand-edited
+   * point is FLAGGED, never silently corrected. */
+  grid_aligned: boolean;
+  /** The journal lines this item was folded from — the gate's
+   * provenance (opentwins pattern), {line, action, version} in sidecar
+   * order. ``line`` is null only for a write that bypassed the
+   * journal's line-stamped reader (never in production): unknown,
+   * stated as such, never guessed. A seed-only item is []. */
+  inputs_used: { line: number | null; action: string; version: number }[];
+  /** Each reading states ITS input the same way — the canonical log
+   * line it was folded from. */
   readings: Record<
     string,
-    { value: unknown; ts: string; line: number }
+    { value: unknown; ts: string; inputs_used: { line: number }[] }
   >;
 }
 

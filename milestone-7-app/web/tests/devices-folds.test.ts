@@ -48,6 +48,8 @@ function placed(
     config: null,
     version: 1,
     room,
+    grid_aligned: true,
+    inputs_used: [],
     readings: {},
   };
 }
