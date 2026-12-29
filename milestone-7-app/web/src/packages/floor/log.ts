@@ -32,10 +32,11 @@ export type EventRecord = {
 };
 
 /** The /v1/events envelope, verified against the live route. MAX_LIMIT
- * is 1000; the twin's cap keeps the HEAD of the log, so a log longer
- * than the limit would truncate the TAIL — the truncated flag is the
- * honest warning, and the floor surface renders it instead of pretending
- * a complete replay. */
+ * is 1000; the twin's cap keeps the NEWEST window of the log (tail
+ * retention — a growing log must not starve the LIVE tail), so a log
+ * longer than the limit truncates its OLDER head — the truncated flag
+ * is the honest warning, and the floor surface renders it instead of
+ * pretending a complete replay. */
 export interface EventsEnvelope {
   events: EventRecord[];
   evidence: { as_of: string; events: number; log: string };

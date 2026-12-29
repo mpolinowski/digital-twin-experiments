@@ -108,7 +108,7 @@
     "scoreLabel": "score",
     "reasonsLabel": "reasons",
     "resolvedBy": "resolved by",
-    "truncatedWarn": "The event log is longer than the twin's limit — the tail was truncated. This replay may be missing recent events.",
+    "truncatedWarn": "The event log is longer than the twin's limit — older events were truncated. This replay starts at the twin's limit; earlier history is not shown.",
     "bootFailed": "Could not start the floor replay — the twin's event log could not be read.",
     "badge": {
       "booting": "Starting up…",
@@ -329,7 +329,7 @@
     "logs": {
       "allActions": "All actions",
       "searchPlaceholder": "Search the lane…",
-      "truncatedWarn": "The lane is truncated — only the oldest rows are served; newer decisions may be missing.",
+      "truncatedWarn": "The lane is truncated — only the newest rows are served; older decisions may be missing.",
       "empty": "The audit lane is empty — no decisions yet.",
       "emptyWithNote": "The audit lane has no rows.",
       "noMatches": "No lane rows match the filters."

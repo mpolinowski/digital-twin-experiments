@@ -376,9 +376,10 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       return;
     }
     if (st.eventsTruncated) {
-      // The /v1/events cap keeps the HEAD — a >limit log truncates the
-      // TAIL. The flag renders as a warning instead of pretending a
-      // complete replay (flagged to Mike at O2).
+      // The /v1/events cap keeps the NEWEST window (tail retention) —
+      // a >limit log truncates its OLDER head. The flag renders as a
+      // warning instead of pretending a complete replay (flagged to
+      // Mike at O2).
       warnings.appendChild(el("p", "panel-warning", t("floor.truncatedWarn")));
     }
     if (st.findingsNote !== null) {

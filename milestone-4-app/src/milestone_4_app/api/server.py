@@ -172,8 +172,19 @@ def _limit(args: dict) -> int:
 
 
 def _cap(rows: list, limit: int) -> tuple[list, bool]:
+    """Keep the NEWEST ``limit`` rows (tail retention).
+
+    Every capped surface is a replay/read view over a growing append-only
+    log: the tail is what a caller asks for next (LIVE rides it, the alarm
+    scan ends there, the audit lane shows the latest decisions). Keeping
+    the HEAD instead would let a long log starve every new event — the
+    window would fill with history that never changes while the present
+    stayed invisible. The truncated flag says the window is partial; with
+    tail retention it means OLDER history fell off, and the surfaces warn
+    accordingly.
+    """
     if len(rows) > limit:
-        return rows[:limit], True
+        return rows[-limit:], True
     return rows, False
 
 
