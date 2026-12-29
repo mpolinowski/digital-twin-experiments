@@ -2249,6 +2249,15 @@ button.lane-badge.lane-sim {
   color: var(--warn);
 }
 
+/* The fold's inferred primitive — a fact the birth carried, stated
+   plainly. Dim like the topic: context, not a verdict. */
+.devices-metric-inferred {
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  flex-shrink: 0;
+  font-style: italic;
+}
+
 .devices-control-row {
   display: flex;
   gap: 0.6rem;

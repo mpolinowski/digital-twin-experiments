@@ -313,7 +313,11 @@ export interface DeviceProfile {
 }
 
 /** One metric of a discovered device after auto-binding. ``binding`` is
- * null for a metric no profile declares — named, never guessed. */
+ * null for a metric no profile declares — named, never guessed.
+ * ``inferred`` is the primitive the fold inferred from the birth's
+ * declared datatype (Mike's 2026-12-29 ruling: the datatype rides the
+ * discovery, nobody assigns a type by hand) — null for legacy births
+ * that carried no datatype. */
 export interface DiscoveredMetric {
   name: string;
   topic: string;
@@ -324,6 +328,7 @@ export interface DiscoveredMetric {
     min?: number;
     max?: number;
   } | null;
+  inferred?: string | null;
 }
 
 export interface DiscoveredDevice {

@@ -671,6 +671,70 @@ def test_emit_birth_appends_one_record_with_derived_topics(tmp_path):
     assert len(lines) == 2
 
 
+def test_emit_birth_carries_the_datatype_when_declared(tmp_path):
+    # Mike's 2026-12-29 ruling: datatype rides the discovery. The topic
+    # derives from the NAME alone — a datatype is payload knowledge,
+    # not topic material (Sparkplug's own convention).
+    sidecar = tmp_path / "discovery.jsonl"
+    rec = devices.emit_birth(sidecar, "TMP-01",
+                             ["temp_c:float", "vibration:float", "label:str"],
+                             at="2026-12-29T08:00:00+00:00")
+    metrics = rec["payload"]["metrics"]
+    assert metrics == [
+        {"name": "temp_c", "topic": "nbirth/tmp-01/temp_c", "datatype": "float"},
+        {"name": "vibration", "topic": "nbirth/tmp-01/vibration", "datatype": "float"},
+        {"name": "label", "topic": "nbirth/tmp-01/label", "datatype": "str"},
+    ]
+
+
+def test_emit_birth_refuses_a_type_nobody_infers_from(tmp_path):
+    # An unknown datatype is a refusal, never a silent drop — the
+    # operator sees WHY their birth did not land. Nothing written.
+    sidecar = tmp_path / "discovery.jsonl"
+    with pytest.raises(devices.DevicesError, match="not a primitive read"):
+        devices.emit_birth(sidecar, "TMP-01", ["temp_c:decimal"])
+    assert not sidecar.exists()
+
+
+def test_bind_metrics_infers_the_primitive_the_datatype_declares():
+    # GIVEN a birth carrying datatypes and a metric the profile does NOT
+    # declare:
+    profiles = devices.load_profiles()["profiles"]
+    result = devices.bind_metrics(
+        [{"name": "temp_c", "datatype": "float"},
+         {"name": "vibes", "datatype": "float"},
+         {"name": "legacy", "datatype": "snapshot"}],
+        profiles)
+    by_name = {m["name"]: m for m in result["metrics"]}
+    # THEN the fold INFERRED the primitive from the datatype:
+    assert by_name["temp_c"]["inferred"] == "float"
+    assert by_name["vibes"]["inferred"] == "float"      # unbound, typed
+    assert by_name["legacy"]["inferred"] == "snapshot"
+    # AND inference did NOT create a binding — the profile's vocabulary
+    # still declares it, the wire just stops leaving the operator
+    # guessing what the metric is:
+    assert result["unbound"] == ["vibes", "legacy"]
+
+
+def test_bind_metrics_legacy_births_stay_untyped_and_unretrofitted():
+    # A birth without a datatype folds EXACTLY as before — inferred
+    # null, named. No retro-fitting types nobody declared.
+    profiles = devices.load_profiles()["profiles"]
+    result = devices.bind_metrics([{"name": "temp_c"}], profiles)
+    bound = result["metrics"][0]
+    assert bound["inferred"] is None
+    assert bound["binding"] is not None          # name-match still binds
+
+
+def test_bind_metrics_unknown_datatype_infers_nothing():
+    # The map is the seam: a datatype outside the vocabulary infers
+    # null (named), never a guessed primitive.
+    profiles = devices.load_profiles()["profiles"]
+    result = devices.bind_metrics(
+        [{"name": "temp_c", "datatype": "Float8"}], profiles)
+    assert result["metrics"][0]["inferred"] is None
+
+
 def test_emit_birth_refuses_bad_input(tmp_path):
     sidecar = tmp_path / "discovery.jsonl"
     with pytest.raises(devices.DevicesError, match="device_id"):

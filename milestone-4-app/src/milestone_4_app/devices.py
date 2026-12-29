@@ -496,6 +496,17 @@ def _fold_discovered(discovery_path: str | Path | None) -> tuple[list[dict], int
     return list(devices.values()), malformed
 
 
+# Discovery's datatype vocabulary -> the profile vocabulary's primitives
+# (Mike's 2026-12-29 ruling: datatype rides the discovery, the fold
+# INFERVES the primitive — nobody assigns a type by hand). In the PoC
+# the two vocabularies coincide; this map is the seam a real Sparkplug
+# bridge's datatype vocabulary (Float8, Int32, ...) maps through, and
+# the only place the two can ever diverge. Mirrors the seed's
+# primitives.read keys — the emitter validates against this tuple.
+READ_PRIMITIVES = ("float", "int", "str", "bool", "snapshot")
+INFERRED_PRIMITIVE = {p: p for p in READ_PRIMITIVES}
+
+
 def bind_metrics(metrics: list[dict], profiles: list[dict]) -> dict:
     """Auto-match a device's metric names against the profile vocabulary.
 
@@ -505,6 +516,15 @@ def bind_metrics(metrics: list[dict], profiles: list[dict]) -> dict:
     'profile' is the best match: most bound metrics; ties go to the
     earlier profile, so the same birth folds to the same binding every
     time.
+
+    Datatypes ride the birth (Mike's ruling): a metric carrying
+    ``datatype`` also carries ``inferred`` — the primitive the fold
+    infers from it, or null when the datatype is absent/unknown. The
+    inference does NOT create a binding: a profile still declares its
+    own vocabulary, and an undeclared metric stays unbound — the wire
+    just no longer leaves the operator guessing WHAT the metric is.
+    Legacy births without a datatype fold exactly as before (inferred
+    null, named), never retro-fitted.
     """
     by_name: dict[str, dict] = {}
     best: dict[str, int] = {}
@@ -520,13 +540,16 @@ def bind_metrics(metrics: list[dict], profiles: list[dict]) -> dict:
     unbound: list[str] = []
     for metric in metrics:
         name = metric["name"]
+        datatype = metric.get("datatype")
+        inferred = (INFERRED_PRIMITIVE.get(datatype)
+                    if isinstance(datatype, str) else None)
         hit = by_name.get(name)
         if hit is None:
             unbound.append(name)
-            bound.append({**metric, "binding": None})
+            bound.append({**metric, "binding": None, "inferred": inferred})
             continue
         best[hit["profile"]] = best.get(hit["profile"], 0) + 1
-        bound.append({**metric, "binding": hit})
+        bound.append({**metric, "binding": hit, "inferred": inferred})
     # The device-level binding is the best match: most bound metrics;
     # ties go to the earlier profile in the repo's order, so the same
     # birth folds to the same binding every time.
@@ -705,6 +728,31 @@ def _next_birth_id(path: Path) -> str:
     return f"NBIRTH-{best + 1:06d}"
 
 
+def _parse_metric_spec(spec: str) -> tuple[str, str | None]:
+    """One --metric argument: 'temp_c' or 'temp_c:float'.
+
+    The datatype is optional (legacy births carry names only) and must
+    be a primitive read type — the vocabulary the fold infers from.
+    The topic derives from the NAME alone: a datatype is payload
+    knowledge, not topic material (Sparkplug's own convention).
+    """
+    name, sep, datatype = spec.partition(":")
+    name = name.strip()
+    if not name:
+        raise DevicesError(f"metric names must be non-empty strings — "
+                           f"got {spec!r}")
+    if not sep:
+        return name, None
+    datatype = datatype.strip()
+    if datatype not in READ_PRIMITIVES:
+        raise DevicesError(
+            f"--metric datatype {datatype!r} is not a primitive read "
+            f"type — one of: {', '.join(READ_PRIMITIVES)} (the datatype "
+            f"rides the birth so the fold can infer the primitive; a "
+            f"type nobody infers from is not a datatype)")
+    return name, datatype
+
+
 def emit_birth(out: str | Path, device_id: str, metrics: list[str], *,
                at: str | None = None,
                emitter: str = "m4-devices") -> dict:
@@ -716,31 +764,40 @@ def emit_birth(out: str | Path, device_id: str, metrics: list[str], *,
     real spBv1.0/... topics, and this doc's consumer binds by metric
     NAME, never by topic, so the convention can be replaced without
     touching the fold.
+
+    A metric may carry its datatype ('temp_c:float', Mike's 2026-12-29
+    ruling): the birth records it, the fold infers the primitive from
+    it — the type is the discovery's to state, never a user's to
+    assign. Bare names fold as before (no datatype, inferred null).
     """
     path = Path(out)
     if not device_id or not device_id.strip():
         raise DevicesError("device_id must be a non-empty string")
     if not metrics:
         raise DevicesError("a birth needs at least one metric name")
-    for name in metrics:
-        if not isinstance(name, str) or not name.strip():
+    parsed: list[tuple[str, str | None]] = []
+    for m in metrics:
+        if not isinstance(m, str):
             raise DevicesError(f"metric names must be non-empty strings — "
-                               f"got {name!r}")
+                               f"got {m!r}")
+        parsed.append(_parse_metric_spec(m))
     stamp = at or datetime.now(timezone.utc).isoformat()
     try:
         datetime.fromisoformat(stamp)
     except (TypeError, ValueError) as exc:
         raise DevicesError(f"--at is not a parseable ISO-8601 timestamp: "
                            f"{stamp!r}") from exc
+    device = device_id.strip()
     record = {
         "event_id": _next_birth_id(path),
         "type": "device_discovered",
         "at": stamp,
         "payload": {
-            "device_id": device_id.strip(),
-            "metrics": [{"name": m.strip(),
-                         "topic": f"nbirth/{device_id.strip().lower()}/{m.strip()}"}
-                        for m in metrics],
+            "device_id": device,
+            "metrics": [{"name": name,
+                         "topic": f"nbirth/{device.lower()}/{name}",
+                         **({"datatype": datatype} if datatype else {})}
+                        for name, datatype in parsed],
             "emitter": emitter,
         },
     }
@@ -762,7 +819,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True, help="discovery sidecar to append to")
     p.add_argument("--device", required=True, help="device id (e.g. TMP-01)")
     p.add_argument("--metric", action="append", required=True,
-                   help="metric name (repeatable) — topics derive from it")
+                   help="metric name, optionally with its datatype "
+                        "(temp_c:float — repeatable). Topics derive from "
+                        "the name; the datatype rides the birth so the "
+                        "fold infers the primitive — nobody assigns one "
+                        "by hand.")
     p.add_argument("--at", default=None,
                    help="ISO-8601 stamp (default: now; pinned in tests)")
     args = parser.parse_args(argv)
@@ -779,6 +840,7 @@ def main(argv: list[str] | None = None) -> int:
 __all__ = [
     "DevicesError", "DEVICE_WRITE_ACTIONS", "USER_WRITE_ACTIONS",
     "NAME_WRITE_ACTIONS", "NAME_TARGET_KINDS",
+    "READ_PRIMITIVES", "INFERRED_PRIMITIVE",
     "load_profiles", "load_placements", "load_users", "load_names",
     "room_for", "fold_placements", "fold_users", "fold_names",
     "bind_metrics", "read_devices", "emit_birth", "main",

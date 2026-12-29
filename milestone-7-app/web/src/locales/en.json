@@ -478,6 +478,7 @@
       "bindingFor": "Metric → primitive binding",
       "chooseProfileFirst": "— choose a profile to preview the binding",
       "unboundByProfile": "unbound by this profile",
+      "inferredType": "inferred {type}",
       "profile": "Profile",
       "chooseProfile": "choose a profile…",
       "noProfiles": "No profiles are seeded — authoring stays repo-side.",

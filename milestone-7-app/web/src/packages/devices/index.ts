@@ -623,6 +623,19 @@ const addDeviceOpener: PopupOpener = (_args, ctx) => {
               ),
             );
           }
+          // The fold's INFERRED type (Mike's 2026-12-29 ruling: the
+          // datatype rides the discovery) shows on every row it rides —
+          // bound or not, profile chosen or not. The wire value, never
+          // a guess; absent on legacy births, honestly absent here too.
+          if (m.inferred !== undefined && m.inferred !== null) {
+            row.appendChild(
+              el(
+                "span",
+                "devices-metric-inferred",
+                t("devices.p12.inferredType", { type: m.inferred }),
+              ),
+            );
+          }
           body.appendChild(row);
         }
 
