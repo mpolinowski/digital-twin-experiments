@@ -17,8 +17,8 @@
 // refreshes the KPI strip and health panel without restarting the floor.
 //
 // Placeholders that are inert ON PURPOSE (wired in later gates):
-//   - lane badge        → O6 (lane naming, SIM badge)
-// They render, they are labeled, they do nothing. Present, not fake.
+//   (none — the lane badge went live at O6: the header pill toggles the
+//    lane mailbox, src/lane.ts, and the edge decides what each lane serves)
 //
 // The alert bell is LIVE (O4): it renders the registry's bell() hook —
 // packages say what they know (a count, a severity word, an error flag);
@@ -48,10 +48,12 @@ import {
   ROLES,
   ROLE_RUNG,
   RUNG_TONE,
+  can,
   currentRole,
   setRole,
   type Role,
 } from "../registry/roles.ts";
+import { getLane, getScenario, setLane, onLaneChange } from "../lane.ts";
 import { openPopup as openPopupPrimitive, type PopupHandle } from "./popup.ts";
 import { mergeBell, mountBell, type BellHandle } from "./bell.ts";
 import type {
@@ -91,6 +93,9 @@ let badgeSpans = new Map<string, HTMLElement>(); // doorway id -> badge span
 let activePopup: PopupHandle | null = null;
 let popupHost: HTMLElement | null = null;
 let bellHandle: BellHandle | null = null;
+// Lane mailbox subscriptions (O6): the header pill repaints itself on a
+// lane/scenario change. Torn down with the render, like the badge watchers.
+let laneUnsubscribers: (() => void)[] = [];
 
 /** Tear the previous render down: panels, watchers, pop-ups. Safe to call
  * when nothing is mounted (boot failure path). */
@@ -99,6 +104,8 @@ export function destroyShell(): void {
   panelHandles = [];
   for (const unsub of badgeUnsubscribers) unsub();
   badgeUnsubscribers = [];
+  for (const unsub of laneUnsubscribers) unsub();
+  laneUnsubscribers = [];
   badgeSpans = new Map();
   activePopup?.close();
   activePopup = null;
@@ -353,6 +360,29 @@ function sidebar(nav: NavModel, hierarchy: HierarchyResponse): HTMLElement {
   }
   list.appendChild(askItem);
 
+  // Simulator (O6): the sim lane's scenario menu — the simulator package
+  // owns the surface, the shell only knows the item. ENGINEER-GATED: the
+  // rung carries "sim:run" (CAPABILITY_RUNG), and a capability the
+  // current role does not carry is ABSENT, never greyed (DESIGN #4). The
+  // edge still decides FOR REAL (read:sim in policies.json); this gate
+  // keeps the offered surface honest. Same inert-until-registered
+  // discipline as Logs and Ask.
+  if (can(currentRole(), "sim:run")) {
+    const simFound = findPopup("sim");
+    const simLive = simFound !== null && simFound.opener !== null;
+    const simItem = simLive
+      ? el("li", "nav-item nav-sim")
+      : el("li", "nav-item nav-sim inert");
+    simItem.appendChild(document.createTextNode(t("nav.sim")));
+    if (simLive) {
+      simItem.title = t("nav.simHint");
+      simItem.addEventListener("click", () => openRegisteredPopup("sim"));
+    } else {
+      simItem.title = t("nav.simInert");
+    }
+    list.appendChild(simItem);
+  }
+
   aside.appendChild(list);
 
   // Version badges — data, named not guessed (m6 R5 discipline). The
@@ -387,9 +417,32 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
 
   const right = el("div", "topbar-right");
 
-  // Lane badge — placeholder. LIVE is honest today (we read the real log);
-  // O4/O6 name the lane formally and grow the SIM badge.
-  right.appendChild(el("span", "lane-badge", t("shell.lane")));
+  // Lane pill (O6) — LIVE. The surface's lane switch: LIVE = the physical
+  // fold, SIM = the sim lane (the scenario names itself after the pill
+  // when one is on). Every role sees it (Q4): the lane is a fact about
+  // ATTENTION, not a capability — the edge still decides FOR REAL what
+  // each lane may serve (read:sim in policies.json), and a denial renders
+  // by name, never as a silent fallback to the other lane.
+  const pill = el("button", "lane-badge");
+  pill.type = "button";
+  const paintPill = (): void => {
+    const sim = getLane() === "sim";
+    const scenario = getScenario();
+    pill.textContent = sim
+      ? scenario !== null
+        ? `${t("shell.laneSim")} · ${scenario}`
+        : t("shell.laneSim")
+      : t("shell.lanePhysical");
+    pill.classList.toggle("lane-sim", sim);
+    pill.title = t("shell.laneToggleHint");
+    pill.setAttribute("aria-pressed", sim ? "true" : "false");
+  };
+  paintPill();
+  pill.addEventListener("click", () => {
+    setLane(getLane() === "physical" ? "sim" : "physical");
+  });
+  laneUnsubscribers.push(onLaneChange(paintPill));
+  right.appendChild(pill);
 
   // Alert bell — LIVE (O4). Chrome, not domain: the shell merges every
   // package's bell() voice in recomputeBadges() and renders what comes

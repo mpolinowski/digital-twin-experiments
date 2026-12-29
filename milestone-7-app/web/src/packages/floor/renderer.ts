@@ -301,6 +301,15 @@ export function mountFloor(
   });
   window.addEventListener("resize", () => engine.resize());
 
+  // The stage can change size WITHOUT a window resize firing (panel growth,
+  // font swap, sidebar toggle). A stale backing buffer gets stretched to fit
+  // the CSS box by the browser, while scene.pick casts its ray from the CSS
+  // pointer coords — the two drift apart and picks land off-target (big zone
+  // pads absorb the error, small entity tokens don't). Keep the buffer glued
+  // to the element's actual box.
+  const sizeObserver = new ResizeObserver(() => engine.resize());
+  sizeObserver.observe(canvas);
+
   return {
     engine,
     scene,
@@ -317,6 +326,7 @@ export function mountFloor(
         frameCallbacks.length = 0;
         entities.clear();
         entityMats.clear();
+        sizeObserver.disconnect();
         engine.stopRenderLoop();
         engine.dispose();
         canvas.remove();

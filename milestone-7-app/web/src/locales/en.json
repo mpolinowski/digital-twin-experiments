@@ -4,7 +4,9 @@
     "subtitle": "Operator Surface"
   },
   "shell": {
-    "lane": "LIVE",
+    "lanePhysical": "LIVE",
+    "laneSim": "SIM",
+    "laneToggleHint": "Switch the surface between the physical fold and the sim lane — the edge decides what each lane serves",
     "roleViewer": "Viewer",
     "roleOperator": "Operator",
     "roleEngineer": "Engineer",
@@ -51,7 +53,10 @@
     "logsInert": "Logs surface not registered yet",
     "ask": "Ask",
     "askHint": "Ask the factory — every answer cites events that resolve",
-    "askInert": "Ask surface not registered yet"
+    "askInert": "Ask surface not registered yet",
+    "sim": "Simulator",
+    "simHint": "The sim lane's scenario menu — what-if runs over the served artifacts",
+    "simInert": "Simulator surface not registered yet"
   },
   "doorway": {
     "orders": "Orders",
@@ -79,6 +84,7 @@
     "noFindings": "No findings",
     "noOrders": "No orders yet",
     "findingsUnavailable": "The findings route could not be reached — the sidecar is unavailable.",
+    "findingsSimLane": "Findings are physical-lane only — the sim lane serves no findings sidecar.",
     "onFloor": "On floor",
     "orderTraceHint": "Open the traceability view for this order",
     "stepLabel": "step",
@@ -112,8 +118,18 @@
       "stepsPassed": "Steps passed",
       "lastInspection": "Last inspection",
       "schedule": "Schedule",
-      "timeseries": "Time series",
-      "noSeries": "No time series for this unit in the twin.",
+      "planCurve": "Plan vs actual",
+      "planLegend": "Plan",
+      "actualLegend": "Actual",
+      "unitSteps": "Unit steps",
+      "planHeld": "Plan held — the fold's findings and deltas are both empty.",
+      "scenarioNoDeviation": "The what-if report carries no deviation section — the fold served on the sim lane is the baseline run's, not this scenario's.",
+      "simIndexLoading": "Sim index loading…",
+      "simIndexFailed": "The sim index could not be loaded",
+      "foldMissing": "No deviation fold on this lane",
+      "foldEmpty": "The deviation fold is empty — nothing to place on the axis.",
+      "boundariesSkipped": "Boundaries the report could not place: {list}",
+      "noEventsNoDots": "No events in the fold — no step markers to place.",
       "noPath": "No motion path for this unit yet.",
       "travel": "Travel per stop",
       "jitter": "Jitter extent"
@@ -172,6 +188,37 @@
     },
     "logs": {
       "title": "Logs — audit lane"
+    },
+    "sim": {
+      "title": "Simulator",
+      "whatifTitle": "What-if report",
+      "baseline": "Baseline sim run",
+      "baselineHint": "The clean sim lane — the served sim log with no fault injected",
+      "loading": "Sim index loading…",
+      "fetchFailed": "The sim index could not be loaded",
+      "thScenario": "Scenario",
+      "thGroup": "Problem group",
+      "thQuestion": "Question",
+      "thEvents": "Events",
+      "thState": "State",
+      "toggleOn": "ON",
+      "toggleOff": "OFF",
+      "skipped": "Directories the scan refused: {list}",
+      "qScenario": "Scenario",
+      "qQuestion": "Question",
+      "qFaults": "Injected fault",
+      "qNoFaults": "The report names no injected fault.",
+      "qStation": "Station",
+      "qMode": "Mode",
+      "qFactor": "Factor",
+      "qWindow": "Window (min)",
+      "qSummary": "Run summary",
+      "qEventsLogged": "Events logged",
+      "qCycleClosed": "Cycle closed at",
+      "qNoSummary": "The report carries no summary section.",
+      "qCitations": "Citations",
+      "qNoCitations": "The report cites no events.",
+      "whatifMissing": "No scenario named {slug} in the sim index."
     }
   },
   "orders": {
@@ -219,6 +266,7 @@
     "needRole": "Needs the Control rung — switch to Operator or Engineer",
     "scanFailed": "Alarm scan unreachable",
     "laneFailed": "Audit lane unreachable",
+    "simLaneGap": "The sim lane has no alarm or audit surface — the edge serves those routes on the physical lane alone.",
     "laneLine": "lane line",
     "status": {
       "new": "New",

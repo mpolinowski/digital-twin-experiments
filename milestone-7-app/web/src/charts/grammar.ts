@@ -23,7 +23,11 @@ export interface Series {
    * caller; this module never touches i18n. */
   name: string;
   points: Point[];
-  style: "solid" | "dashed";
+  /** solid = actual, dashed = plan (§5), dots = scattered facts (the P1
+   * plan curve's per-unit step markers, O6). Dots draw circles, never a
+   * line: a path through them would invent a trajectory the data
+   * doesn't carry. Additive — charts without dots render as before. */
+  style: "solid" | "dashed" | "dots";
   color: string;
 }
 
@@ -128,9 +132,13 @@ export function chartGeometry(spec: ChartSpec, width: number, height: number): C
   const yScale = (v: number): number => PAD.top + (1 - (v - yMin) / (yMax - yMin)) * plotH;
 
   const paths = spec.series.map((s) =>
-    s.points
-      .map((p, i) => `${i === 0 ? "M" : "L"}${xScale(p.x).toFixed(2)},${yScale(p.y).toFixed(2)}`)
-      .join(" "),
+    // Dots series carry no path — buildChart draws circles instead (a
+    // line through scattered facts would invent a trajectory).
+    s.style === "dots"
+      ? ""
+      : s.points
+          .map((p, i) => `${i === 0 ? "M" : "L"}${xScale(p.x).toFixed(2)},${yScale(p.y).toFixed(2)}`)
+          .join(" "),
   );
 
   const limitLines =
@@ -180,7 +188,18 @@ function hourLabel(h: number): string {
  */
 export function buildChart(
   spec: ChartSpec,
-  opts: { width?: number; height?: number; xTicks?: number[]; title?: string } = {},
+  opts: {
+    width?: number;
+    height?: number;
+    xTicks?: number[];
+    /** Per-tick labels, index-aligned to ``xTicks`` (O6): for charts
+     * whose x axis names ORDERED CATEGORIES instead of clock hours —
+     * the P1 plan-vs-actual curve's flow boundaries. Absent = hour
+     * labels, byte-identical to before (the ChartLimits.labels
+     * precedent: additive, never a rewrite). */
+    xLabels?: string[];
+    title?: string;
+  } = {},
 ): SVGSVGElement {
   const width = opts.width ?? 560;
   const height = opts.height ?? 180;
@@ -207,8 +226,11 @@ export function buildChart(
     }),
   );
 
-  // Shift axis 00–24 h (§5): one clock, one axis.
-  for (const h of xTicks) {
+  // Shift axis 00–24 h (§5): one clock, one axis. A chart whose x axis
+  // names ORDERED CATEGORIES instead of clock hours (O6's plan curve)
+  // passes xLabels — same ticks, same geometry, named differently; the
+  // labels are data (boundary keys), resolved by the caller, never here.
+  xTicks.forEach((h, i) => {
     const x = g.xScale(h);
     svg.appendChild(
       svgEl("line", {
@@ -220,9 +242,9 @@ export function buildChart(
       svgEl("text", {
         x, y: plotBottom + 15, "text-anchor": "middle",
         fill: "#8a94a3", "font-size": 9,
-      }, hourLabel(h)),
+      }, opts.xLabels?.[i] ?? hourLabel(h)),
     );
-  }
+  });
 
   // Zero line (signed quantities only).
   if (g.zeroY !== null) {
@@ -250,8 +272,25 @@ export function buildChart(
     );
   }
 
-  // Series: solid = actual, dashed = plan.
+  // Series: solid = actual, dashed = plan, dots = scattered facts (O6).
   spec.series.forEach((s, i) => {
+    if (s.style === "dots") {
+      for (const p of s.points) {
+        const dot = svgEl("circle", {
+          cx: g.xScale(p.x),
+          cy: g.yScale(p.y),
+          r: 2.5,
+          fill: s.color,
+        });
+        // The tooltip names the category, not the index — the index is
+        // geometry, the label is data.
+        dot.appendChild(
+          svgEl("title", {}, `${s.name} · ${opts.xLabels?.[p.x] ?? p.x}`),
+        );
+        svg.appendChild(dot);
+      }
+      return;
+    }
     if (g.paths[i] === "") return;
     const path = svgEl("path", {
       d: g.paths[i],
@@ -276,11 +315,16 @@ export function buildChart(
   // Legend — always visible (§5), plain-language names.
   let lx = PAD.left;
   for (const s of spec.series) {
-    const swatch = svgEl("line", {
-      x1: lx, y1: 6, x2: lx + 16, y2: 6,
-      stroke: s.color, "stroke-width": 2,
-    });
-    if (s.style === "dashed") swatch.setAttribute("stroke-dasharray", "6 4");
+    let swatch: SVGElement;
+    if (s.style === "dots") {
+      swatch = svgEl("circle", { cx: lx + 8, cy: 6, r: 2.5, fill: s.color });
+    } else {
+      swatch = svgEl("line", {
+        x1: lx, y1: 6, x2: lx + 16, y2: 6,
+        stroke: s.color, "stroke-width": 2,
+      });
+      if (s.style === "dashed") swatch.setAttribute("stroke-dasharray", "6 4");
+    }
     svg.appendChild(swatch);
     const label = svgEl("text", {
       x: lx + 20, y: 9, fill: "#d7dde6", "font-size": 9,

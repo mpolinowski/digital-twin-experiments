@@ -69,6 +69,7 @@ function state(over: Partial<AlarmsState> = {}): AlarmsState {
     lastOkAt: null,
     errorDetail: null,
     failures: 0,
+    simGap: false,
     ...over,
   };
 }

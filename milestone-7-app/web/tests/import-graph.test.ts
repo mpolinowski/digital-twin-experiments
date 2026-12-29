@@ -139,6 +139,14 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // shell module (the header's alert bell), not a domain: merge/class/
   // title are pure over BellState, mount is chrome. The shell merges
   // packages' bell() voices and renders; it never learns WHAT alarms.
+  //
+  // O6 review: ../lane.ts joins the set — the lane mailbox is shell
+  // chrome by the same test as roles.ts: no DOM, no fetching, no plant
+  // knowledge. It is a pure state mailbox (lane + scenario, subscribe/
+  // notify); the header's pill is its most visible reader and one of its
+  // writers. The packages (floor, alarms, simulator) read and write it
+  // from inside their own modules — the shell never learns WHAT a
+  // scenario contains, only WHICH lane the surface is on.
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -159,6 +167,7 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "./styles.css",
     "../styles.css",
     "../doorways.ts",
+    "../lane.ts",
     "../registry/registry.ts",
     "../registry/roles.ts",
   ]);

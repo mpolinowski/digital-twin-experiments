@@ -24,6 +24,11 @@ export type EventRecord = {
   event_id: string;
   type: string;
   payload: Record<string, unknown>;
+  /** O6: the sim fold passes the m5 records through verbatim, and they
+   * carry a top-level ``source: "sim"`` — typed here so a surface can
+   * NAME the tag (P7's chip) instead of discovering it by accident.
+   * The physical log carries no such field; absent is absent. */
+  source?: string;
 };
 
 /** The /v1/events envelope, verified against the live route. MAX_LIMIT
@@ -38,8 +43,24 @@ export interface EventsEnvelope {
   truncated: boolean;
 }
 
-export async function fetchEvents(): Promise<EventsEnvelope> {
-  return getJson<EventsEnvelope>("/v1/events?limit=1000");
+/** The sim lane's ask (O6): the SAME endpoint, one query param. The
+ * gateway folds the m5 artifacts at the edge and answers in the twin's
+ * exact envelope — the adapter cannot tell the lanes apart, and neither
+ * can the fold. Physical lane: no param at all, byte-identical to
+ * before (the twin's own default; an explicit lane=physical would only
+ * re-state it). The edge validates every param and refuses malformed
+ * asks by name — those errors propagate, never get smoothed over. */
+export async function fetchEvents(
+  params?: { lane?: "physical" | "sim"; scenario?: string | null },
+): Promise<EventsEnvelope> {
+  let url = "/v1/events?limit=1000";
+  if (params?.lane === "sim") {
+    url += "&lane=sim";
+    if (params.scenario !== null && params.scenario !== undefined) {
+      url += `&scenario=${encodeURIComponent(params.scenario)}`;
+    }
+  }
+  return getJson<EventsEnvelope>(url);
 }
 
 /** The /v1/findings envelope — the watchdog sidecar as a route. The

@@ -20,6 +20,7 @@ import { ordersPackage } from "./packages/orders/index.ts";
 import { alarmsPackage } from "./packages/alarms/index.ts";
 import { qualityPackage } from "./packages/quality/index.ts";
 import { insightsPackage } from "./packages/insights/index.ts";
+import { simulatorPackage } from "./packages/simulator/index.ts";
 import { t } from "./i18n/index.ts";
 
 // The role is chrome, not data (O3): switching re-renders the shell from
@@ -122,6 +123,10 @@ function boot(): void {
   register(alarmsPackage());
   register(qualityPackage());
   register(insightsPackage());
+  // Simulator (O6): pop-ups only — the scenario menu and the what-if
+  // report. Registered last: it reads the lane mailbox that the shell's
+  // pill and its own toggles write, and the floor's poll is its reader.
+  register(simulatorPackage());
   // One subscription for the shell's whole life: role change -> re-render
   // from the last good data (O3). The unsubscribe is never needed — the
   // subscription dies with the page.

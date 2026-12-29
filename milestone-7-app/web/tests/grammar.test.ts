@@ -161,3 +161,53 @@ test("the domain follows the data: x spans the points, not the tick list", () =>
   assert.equal(g.xMin, 0);
   assert.equal(g.xMax, 8);
 });
+
+// --- O6: the dots style (the P1 plan curve's unit markers) ----------------
+
+const DOTS_SPEC: ChartSpec = {
+  series: [
+    {
+      name: "Plan",
+      style: "dashed",
+      color: "#8a94a3",
+      points: [
+        { x: 0, y: 0 },
+        { x: 1, y: 10 },
+      ],
+    },
+    {
+      name: "Unit steps",
+      style: "dots",
+      color: "#e0b458",
+      points: [
+        { x: 0, y: 5 },
+        { x: 1, y: 15 },
+      ],
+    },
+  ],
+};
+
+test("dots series carry no path — circles, never an invented trajectory", () => {
+  // A line through scattered facts would draw a motion the data doesn't
+  // carry. The line series still draws; the dots series draws nothing.
+  const g = chartGeometry(DOTS_SPEC, 480, 170);
+  assert.equal(g.paths.length, 2);
+  assert.notEqual(g.paths[0], ""); // dashed plan still draws its path
+  assert.equal(g.paths[1], ""); // dots draw no path at all
+});
+
+test("dots double-render: same spec in, deep-equal geometry out (twice)", () => {
+  // The O2 criterion, extended to the O6 style: a dots chart scrubs as
+  // honestly as any other — same inputs, same geometry, twice.
+  const a = comparable(chartGeometry(DOTS_SPEC, 480, 170));
+  const b = comparable(chartGeometry(DOTS_SPEC, 480, 170));
+  assert.deepEqual(a, b);
+});
+
+test("the dots style does not bend the domain — the axes stay the data's", () => {
+  // Adding a dots series widens nothing the points don't already span:
+  // plan and dots share the same x range here, so the domain is 0..1.
+  const g = chartGeometry(DOTS_SPEC, 480, 170);
+  assert.equal(g.xMin, 0);
+  assert.equal(g.xMax, 1);
+});

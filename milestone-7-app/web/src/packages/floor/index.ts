@@ -17,12 +17,24 @@
 // empty state — the §5 grammar is a vocabulary, not an obligation, and
 // nothing here invents a line to fill space.
 
-import { getJson } from "../../api/client.ts";
+import { getJson, ApiError } from "../../api/client.ts";
 import type { AlarmsResponse } from "../../api/client.ts";
 import { t } from "../../i18n/index.ts";
 import { fmtClock, fmtHhmm, fmtMinutes } from "../../format.ts";
 import type { Package, PanelCtx, PanelHandle, PanelMount, PopupCtx, PopupOpener } from "../../registry/registry.ts";
 import { buildChart, shiftHour, shiftStart, type Series } from "../../charts/grammar.ts";
+import { getLane, getScenario, isSim, onLaneChange } from "../../lane.ts";
+import {
+  fetchSimIndex,
+  deviationKeyForLane,
+  type SimIndex,
+} from "../../api/sim.ts";
+import {
+  deviationCurve,
+  isCleanReport,
+  unitDotPoints,
+  foldEpochMs,
+} from "./curve.ts";
 
 import { fetchLayout, type Layout } from "./layout.ts";
 import { fetchEvents, fetchFindings, type EventRecord, type EventsEnvelope } from "./log.ts";
@@ -38,7 +50,7 @@ import {
 } from "./panels.ts";
 import { mountClock, type ClockHandle } from "./clock.ts";
 import { mountFloor, type FloorPick, type MountedFloor } from "./renderer.ts";
-import { replay, type BadgeState } from "./state.ts";
+import { replay, type BadgeState, type ReplayState } from "./state.ts";
 import { setScope } from "../../scope.ts";
 
 // --- badge vocabulary ------------------------------------------------------------
@@ -200,6 +212,32 @@ function drawSparkline(canvas: HTMLCanvasElement, series: { at: number; value: n
   ctx.fill();
 }
 
+// --- the sim-lane deviation index (O6) ----------------------------------------
+//
+// /v1/sim serves STATIC artifacts — both deviation folds and the scenario
+// menu, folded read-only at the edge. Nothing on the sim lane changes
+// underneath it, so ONE fetch per app lifetime feeds the P1 plan curve
+// (the simulator pop-up fetches its own copy: it needs the scenario
+// reports and renders its own named error state — two readers, one
+// route, no drift possible between them).
+//
+// A failure is a STATE, not a silence: the P1 curve renders the edge's
+// own detail (403 = read:sim denied, 503 = --sim-root unconfigured),
+// never a blank chart slot dressed as data.
+
+let simIndex: SimIndex | null = null;
+let simIndexError: string | null = null;
+
+async function loadSimIndex(): Promise<void> {
+  if (simIndex !== null) return; // static artifacts: one fetch per lifetime
+  try {
+    simIndex = await fetchSimIndex();
+    simIndexError = null;
+  } catch (err) {
+    simIndexError = err instanceof ApiError ? err.message : String(err);
+  }
+}
+
 // --- the panel --------------------------------------------------------------------
 
 function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
@@ -285,6 +323,31 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   let mounted: MountedFloor | null = null;
   let lastPanelMin = Number.NaN;
   let lastColdSig = "";
+
+  // Lane mailbox (O6): a lane switch is NEW FACTS. Clear the fold being
+  // left — events, sidecar, paths — so no lane's data ever renders
+  // against another's, then refetch on the new lane. The layout and the
+  // health stream are lane-agnostic (the gateway serves both without a
+  // lane param): they stay. The badge says "booting" until the new
+  // fold lands — the old lane's data is gone, not frozen.
+  const onLaneSwitch = (): void => {
+    if (disposed) return;
+    replay.mutate((s) => {
+      s.events = [];
+      s.sim = null;
+      s.sidecar = [];
+      s.findingsNote = null;
+      s.eventsTruncated = false;
+      s.badge = "booting";
+      s.mode = "live"; // scrubbing a lane just left is not a thing
+    });
+    clock?.setTail(0);
+    lastPanelMin = Number.NaN;
+    lastColdSig = "";
+    void loadSimIndex(); // retry only if the first attempt failed
+    void poll();
+  };
+  const unsubLane = onLaneChange(onLaneSwitch);
 
   const syncBadge = (): void => {
     badgeEl.textContent = t(BADGE_KEY[replay.get().badge]);
@@ -497,10 +560,24 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     if (pollInFlight || disposed) return; // a slow server must not stack polls
     pollInFlight = true;
     try {
-      const [env, findingsEnv] = await Promise.all([fetchEvents(), fetchFindings()]);
+      // The lane threads through the wire param (O6): the gateway folds
+      // the m5 log at the edge in the twin's exact envelope, so the
+      // adapter below cannot tell the lanes apart — and neither can the
+      // fold. Physical lane: no param at all, byte-identical to before.
+      const simLane = isSim();
+      const [env, findingsEnv] = await Promise.all([
+        fetchEvents(simLane ? { lane: "sim", scenario: getScenario() } : undefined),
+        // Findings are PHYSICAL-ONLY (O6): the gateway refuses
+        // /v1/findings on the sim lane by name, and a 400 storm would
+        // stamp the badge stale on a lane that is working as designed.
+        // The named state replaces the sidecar — never an empty list
+        // dressed up as "clean".
+        simLane ? Promise.resolve(null) : fetchFindings(),
+      ]);
       if (disposed) return;
       const st = replay.get();
       const sidecarChanged =
+        findingsEnv !== null &&
         JSON.stringify(findingsEnv.findings) !== JSON.stringify(st.sidecar);
       const eventsChanged = JSON.stringify(env.events) !== JSON.stringify(st.events);
 
@@ -510,8 +587,13 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
         replay.mutate((s) => {
           s.events = env.events;
           s.sim = sim;
-          s.sidecar = findingsEnv.findings;
-          s.findingsNote = findingsEnv.note;
+          if (findingsEnv !== null) {
+            s.sidecar = findingsEnv.findings;
+            s.findingsNote = findingsEnv.note;
+          } else {
+            s.sidecar = [];
+            s.findingsNote = t("floor.findingsSimLane");
+          }
           s.eventsTruncated = env.truncated;
           if (s.badge === "booting" || s.badge === "stale") {
             s.badge = env.events.length === 0 ? "waiting" : "live";
@@ -526,7 +608,7 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
           updatePanels(tMs);
           updateWip(tMs);
         }
-      } else if (sidecarChanged) {
+      } else if (findingsEnv !== null && sidecarChanged) {
         // The sidecar can change without a new event (the agent's
         // report_finding write path) — the findings list follows both.
         replay.mutate((s) => {
@@ -578,8 +660,15 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   async function boot(): Promise<void> {
     let layout: Layout;
     let env: EventsEnvelope;
+    // Boot respects the lane mailbox like the poll does (O6): the app
+    // boots on the physical lane by default, but the fold asks the same
+    // question either way — no special case for "first load".
+    const simLane = isSim();
     try {
-      [layout, env] = await Promise.all([fetchLayout(), fetchEvents()]);
+      [layout, env] = await Promise.all([
+        fetchLayout(),
+        fetchEvents(simLane ? { lane: "sim", scenario: getScenario() } : undefined),
+      ]);
     } catch (err) {
       // The shell stays alive: a floor that cannot boot renders its
       // error state, not a dead dashboard (the perception-panel rule).
@@ -592,16 +681,21 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     if (disposed) return;
 
     // Findings is a sidecar, not a lifeline: its route failing leaves
-    // the replay intact and says so honestly.
+    // the replay intact and says so honestly. On the sim lane the route
+    // is refused by name (O6) — the named state replaces the fetch.
     let findings: SidecarFinding[] = [];
     let findingsNote: string | null = null;
-    try {
-      const fe = await fetchFindings();
-      findings = fe.findings;
-      findingsNote = fe.note;
-    } catch (err) {
-      console.warn("findings route failed:", err);
-      findingsNote = t("floor.findingsUnavailable");
+    if (simLane) {
+      findingsNote = t("floor.findingsSimLane");
+    } else {
+      try {
+        const fe = await fetchFindings();
+        findings = fe.findings;
+        findingsNote = fe.note;
+      } catch (err) {
+        console.warn("findings route failed:", err);
+        findingsNote = t("floor.findingsUnavailable");
+      }
     }
     if (disposed) return;
 
@@ -655,6 +749,11 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     pollTimer = window.setInterval(() => void poll(), POLL_MS);
   }
 
+  // The sim-lane deviation index (O6): one fetch per app lifetime, fed
+  // to the P1 plan curve. Failed fetches retry on the next mount (the
+  // loader is idempotent — a good index is never refetched).
+  void loadSimIndex();
+
   if (replay.get().layout !== null) {
     // A shell re-render remounts the panel; the store already holds the
     // facts — rebuild the scene from them instead of refetching.
@@ -702,6 +801,7 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     destroy(): void {
       disposed = true;
       unsubBadge();
+      unsubLane();
       if (pollTimer !== null) window.clearInterval(pollTimer);
       clock?.dispose();
       mounted?.renderer.dispose();
@@ -798,6 +898,119 @@ function planSvg(layout: Layout, highlightZone: string | null): SVGSVGElement {
   return svg;
 }
 
+// --- the P1 plan curve (O6) ---------------------------------------------------
+//
+// The deviation fold's plan-vs-actual, over the flow-boundary axis (the
+// O6 decision, recorded in curve.ts: the served report carries one
+// cumulative minute per boundary and NO per-boundary timestamp — a clock
+// axis would force the y axis into an unnamed ordinal). Every failure is
+// a NAMED state: a missing index, a missing fold, unplaceable boundaries,
+// an empty fold — never a blank chart slot dressed as data.
+
+function renderPlanCurve(
+  body: HTMLElement,
+  st: ReplayState,
+  passed: EventRecord[],
+): void {
+  const scenario = getScenario();
+  if (scenario !== null) {
+    // The what-if report carries no deviation section — the fold served
+    // on the sim lane is the BASELINE run's. Naming that beats drawing
+    // it as if it described this scenario.
+    body.appendChild(el("p", "panel-note", t("popup.p1.scenarioNoDeviation")));
+    return;
+  }
+  if (simIndexError !== null) {
+    body.appendChild(
+      el("p", "panel-warning", `${t("popup.p1.simIndexFailed")}: ${simIndexError}`),
+    );
+    return;
+  }
+  if (simIndex === null) {
+    body.appendChild(el("p", "panel-note", t("popup.p1.simIndexLoading")));
+    return;
+  }
+
+  const key = deviationKeyForLane(getLane());
+  const report = simIndex.deviation[key];
+  if (report === null) {
+    // The edge's own words (deviation_notes), never ours.
+    const note = simIndex.deviation_notes[key];
+    body.appendChild(
+      el(
+        "p",
+        "panel-warning",
+        note !== undefined && note !== ""
+          ? `${t("popup.p1.foldMissing")}: ${note}`
+          : t("popup.p1.foldMissing"),
+      ),
+    );
+    return;
+  }
+
+  const curve = deviationCurve(report);
+  if (curve.boundaries.length === 0) {
+    body.appendChild(el("p", "panel-note", t("popup.p1.foldEmpty")));
+    return;
+  }
+  if (curve.skipped.length > 0) {
+    // Motion honesty: a boundary the report cannot place is named, never
+    // drawn on a guessed axis position.
+    body.appendChild(
+      el("p", "panel-warning",
+         t("popup.p1.boundariesSkipped", { list: curve.skipped.join(", ") })),
+    );
+  }
+
+  // Plan dashed, actual solid (§5), the unit's own step markers as dots
+  // on the same minute scale. x = boundary index, labelled by the
+  // flow order the PLAN's own minutes define (data, not invention).
+  const series: Series[] = [
+    {
+      name: t("popup.p1.planLegend"),
+      style: "dashed",
+      color: "#8a94a3",
+      points: curve.boundaries.map((_, i) => ({ x: i, y: curve.plan[i] ?? 0 })),
+    },
+    {
+      name: t("popup.p1.actualLegend"),
+      style: "solid",
+      color: "#8fb0d9",
+      points: curve.boundaries.map((_, i) => ({ x: i, y: curve.actuals[i] ?? 0 })),
+    },
+  ];
+  const epoch = foldEpochMs(st.events);
+  const dots = unitDotPoints(passed, curve, epoch);
+  if (dots.length > 0) {
+    series.push({
+      name: t("popup.p1.unitSteps"),
+      style: "dots",
+      color: "#e0b458",
+      points: dots,
+    });
+  } else if (st.events.length === 0) {
+    // Empty fold: no epoch, no markers — named, never a fabricated zero.
+    body.appendChild(el("p", "panel-note", t("popup.p1.noEventsNoDots")));
+  }
+
+  body.appendChild(
+    buildChart(
+      { series },
+      {
+        width: 480,
+        height: 170,
+        xTicks: curve.boundaries.map((_, i) => i),
+        xLabels: curve.boundaries,
+      },
+    ),
+  );
+  if (isCleanReport(report)) {
+    // The fold's own verdict: findings [] AND deltas {} — the chart still
+    // draws both series (they coincide; that IS the evidence).
+    body.appendChild(el("p", "panel-note", t("popup.p1.planHeld")));
+  }
+}
+
 const unitOpener: PopupOpener = (args, ctx) => {
   const entityId = argString(args, "entityId");
   const body = ctx.handle.body();
@@ -808,12 +1021,16 @@ const unitOpener: PopupOpener = (args, ctx) => {
     return;
   }
 
+  // The store is a mailbox — the SAME object across renders — but the
+  // cursor, the motion path and the zone are read FRESH per render (O6):
+  // a lane switch replaces the fold underneath an open pop-up, and a
+  // unit's detail must never show the old lane's facts.
   const st = replay.get();
-  const tMs = replay.tMs() ?? 0;
-  const path = st.sim?.paths.get(entityId) ?? null;
-  const zone = path !== null && st.sim !== null ? zoneAt(path, tMs, st.sim.ctx) : null;
 
   const renderStatus = (): void => {
+    const tMs = replay.tMs() ?? 0;
+    const path = st.sim?.paths.get(entityId) ?? null;
+    const zone = path !== null && st.sim !== null ? zoneAt(path, tMs, st.sim.ctx) : null;
     body.replaceChildren();
     const created = lastMentioned(st.events, entityId, "entity_created");
     const passed = st.events.filter(
@@ -840,15 +1057,16 @@ const unitOpener: PopupOpener = (args, ctx) => {
         ],
       ]),
     );
-    body.appendChild(el("div", "popup-section-title", t("popup.p1.timeseries")));
-    // The honest empty state: the twin has no per-unit series (telemetry
-    // covers the cold store only). The §5 chart slot stays empty rather
-    // than inventing a line — motion-honesty over decoration.
-    body.appendChild(el("p", "panel-note", t("popup.p1.noSeries")));
+    body.appendChild(el("div", "popup-section-title", t("popup.p1.planCurve")));
+    // The deviation fold's plan-vs-actual curve (O6) — every failure a
+    // named state, the clean world a named "plan held" note. The §5 slot
+    // is never blank-dressed-as-data.
+    renderPlanCurve(body, st, passed);
   };
 
   const renderModel = (): void => {
     body.replaceChildren();
+    const path = st.sim?.paths.get(entityId) ?? null; // fresh: a lane switch may have replaced the fold
     if (path === null || st.layout === null) {
       body.appendChild(el("p", "panel-note", t("popup.p1.noPath")));
       return;
@@ -877,6 +1095,11 @@ const unitOpener: PopupOpener = (args, ctx) => {
       body.appendChild(el("p", "panel-note", t("popup.p1.noPath")));
       return;
     }
+    const path = st.sim?.paths.get(entityId) ?? null;
+    const zone =
+      path !== null && st.sim !== null
+        ? zoneAt(path, replay.tMs() ?? 0, st.sim.ctx)
+        : null;
     body.appendChild(planSvg(st.layout, zone));
   };
 
@@ -889,14 +1112,31 @@ const unitOpener: PopupOpener = (args, ctx) => {
     [buttons[1]?.textContent ?? "", renderModel],
     [buttons[2]?.textContent ?? "", renderMap],
   ]);
+  let activeLabel = buttons[0]?.textContent ?? "";
   const select = (label: string): void => {
+    activeLabel = label;
     ctx.handle.selectTab(label);
     renderers.get(label)?.();
   };
   for (const btn of buttons) {
     btn.addEventListener("click", () => select(btn.textContent ?? ""));
   }
-  select(buttons[0]?.textContent ?? "");
+
+  // Lane switch (O6): the header pill stays visible while a pop-up is
+  // open — a lane change swaps the fold under this unit's detail.
+  // Re-render the active tab so the pop-up never keeps the old lane's
+  // facts on screen. Self-cleaning subscription (the PopupHandle has no
+  // teardown hook): the listener leaves on the first notification after
+  // the body detaches.
+  const unsubLane = onLaneChange(() => {
+    if (!body.isConnected) {
+      unsubLane();
+      return;
+    }
+    renderers.get(activeLabel)?.();
+  });
+
+  select(activeLabel);
 };
 
 // --- P2 (and the P3/P4 instances): the line pop-up -----------------------------------------
@@ -985,29 +1225,38 @@ const zoneOpener: PopupOpener = (args, ctx) => {
 
   // Alarms: the ▲ language, live from /v1/alarms. The route is a side
   // query — its failure renders a warning line, never a dead pop-up.
+  // On the sim lane the route is refused BY NAME (O6): the same named
+  // gap as P9/Logs — never the "failed" wording, because the lane is
+  // working exactly as designed.
   const alarmHost = el("div", "violation-host");
   body.appendChild(el("div", "popup-section-title", t("popup.p2.violations")));
   body.appendChild(alarmHost);
-  getJson<AlarmsResponse>("/v1/alarms")
-    .then((res) => {
-      if (disposedPopup(ctx.handle)) return;
-      alarmHost.replaceChildren();
-      if (res.violations.length === 0) {
-        alarmHost.appendChild(el("p", "panel-note", t("popup.p2.noViolations")));
-        return;
-      }
-      for (const v of res.violations) {
-        const facts = Object.entries(v)
-          .map(([k, val]) => `${k}: ${String(val)}`)
-          .join(" · ");
-        alarmHost.appendChild(el("p", "violation-chip", `▲ ${facts}`));
-      }
-    })
-    .catch((err) => {
-      console.warn("alarms route failed:", err);
-      if (disposedPopup(ctx.handle)) return;
-      alarmHost.replaceChildren(el("p", "panel-warning", t("popup.p2.alarmsFailed")));
-    });
+  if (isSim()) {
+    alarmHost.appendChild(el("p", "panel-note", t("alarms.simLaneGap")));
+  } else {
+    getJson<AlarmsResponse>("/v1/alarms")
+      .then((res) => {
+        if (disposedPopup(ctx.handle)) return;
+        alarmHost.replaceChildren();
+        if (res.violations.length === 0) {
+          alarmHost.appendChild(el("p", "panel-note", t("popup.p2.noViolations")));
+          return;
+        }
+        for (const v of res.violations) {
+          const facts = Object.entries(v)
+            .map(([k, val]) => `${k}: ${String(val)}`)
+            .join(" · ");
+          alarmHost.appendChild(el("p", "violation-chip", `▲ ${facts}`));
+        }
+      })
+      .catch((err) => {
+        console.warn("alarms route failed:", err);
+        if (disposedPopup(ctx.handle)) return;
+        alarmHost.replaceChildren(
+          el("p", "panel-warning", t("popup.p2.alarmsFailed")),
+        );
+      });
+  }
 };
 
 /** The pop-up primitive replaces (or closes) handles; a late async

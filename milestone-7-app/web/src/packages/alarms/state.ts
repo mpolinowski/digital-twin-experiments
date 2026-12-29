@@ -28,6 +28,7 @@ import type {
   Violation,
 } from "../../api/client.ts";
 import { SEVERITY_RANK, type BellState } from "../../registry/registry.ts";
+import { isSim, onLaneChange } from "../../lane.ts";
 
 const POLL_MS = 2000;
 const STALE_AFTER = 3; // consecutive failed polls before the error state (m2)
@@ -48,6 +49,13 @@ export interface AlarmsState {
   /** The last failure's reason — rendered verbatim, never swallowed. */
   errorDetail: string | null;
   failures: number;
+  /** True while the surface renders the SIM lane (O6). The alarms + audit
+   * lanes are physical-only — the gateway serves them by name on the
+   * physical lane alone — so the poll PAUSES on a named gap instead of
+   * polling into a 400 (a correct refusal is not a failure), and the bell
+   * goes QUIET (null), not error: the sim lane works, it just has no
+   * alarm surface. The panels name the gap; nothing here pretends. */
+  simGap: boolean;
 }
 
 const state: AlarmsState = {
@@ -59,6 +67,7 @@ const state: AlarmsState = {
   lastOkAt: null,
   errorDetail: null,
   failures: 0,
+  simGap: false,
 };
 
 let pollInFlight = false;
@@ -85,6 +94,7 @@ function notify(): void {
 
 async function poll(): Promise<void> {
   if (pollInFlight) return; // a slow server must not stack polls
+  if (isSim()) return; // named pause — the lane subscription owns the gap
   pollInFlight = true;
   try {
     const [alarms, audit] = await Promise.all([
@@ -123,6 +133,18 @@ export function startAlarmsPolling(): void {
   pollStarted = true;
   void poll();
   window.setInterval(() => void poll(), POLL_MS);
+  // Lane switch (O6): the alarms + audit lanes are physical-only. On the
+  // sim lane the poll PAUSES on the named gap (the gateway would refuse
+  // both routes by name — a 400 storm would stamp "error" on a lane that
+  // is working exactly as designed); back on the physical lane the scan
+  // resumes immediately. The bell rides the same state (bellState reads
+  // simGap): quiet on the sim lane, never a confident 0 and never a
+  // false alarm.
+  onLaneChange(() => {
+    state.simGap = isSim();
+    notify();
+    if (!isSim()) void poll();
+  });
 }
 
 /** The manual refresh path (the Logs surface's ↻): one poll, now. The
@@ -213,6 +235,9 @@ export function worstSeverity(
  * fail-closed state (count 0 is a LIE when the scan is unreachable). */
 export function bellState(): BellState | null {
   const st = alarmsSnapshot();
+  // The sim lane has no alarm surface (O6) — quiet, not error, not a
+  // confident 0. The P9/Logs panels name the gap; the bell says nothing.
+  if (st.simGap) return null;
   if (st.status === "booting") return null;
   if (st.status === "error") return { count: 0, worst: null, error: true };
   const idx = decisionIndex(st.audit);

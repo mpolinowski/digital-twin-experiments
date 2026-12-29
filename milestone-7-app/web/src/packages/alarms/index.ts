@@ -35,6 +35,7 @@ import { can, currentRole } from "../../registry/roles.ts";
 import type { Package, PopupCtx, PopupOpener } from "../../registry/registry.ts";
 import type { AuditEntry, Violation } from "../../api/client.ts";
 import { replay } from "../floor/state.ts";
+import { isSim } from "../../lane.ts";
 import {
   alarmsSnapshot,
   auditNewestFirst,
@@ -88,6 +89,15 @@ const SEVERITY_CHIP: Array<{ sev: string | null; key: string }> = [
 const p9Opener: PopupOpener = (_args, ctx) => {
   const body = ctx.handle.body();
   body.replaceChildren();
+
+  // The sim lane has no alarm surface (O6): the gateway serves /v1/alarms
+  // and /v1/audit by name on the physical lane alone. Named gap, never a
+  // stale board dressed as live — and the bell is quiet for the same
+  // reason (bellState reads the same state).
+  if (isSim()) {
+    body.appendChild(el("p", "panel-note", t("alarms.simLaneGap")));
+    return;
+  }
 
   // The modal's UI state — closure, not a store: it dies with the pop-up.
   let tab: P9Tab = "active"; // DESIGN §11's default: Active first
@@ -447,6 +457,13 @@ const p7Opener: PopupOpener = (args, ctx) => {
     tr.appendChild(el("td", undefined, NO_FACT));
     const cell = el("td", "alarm-msg");
     cell.textContent = eventPlain(ev);
+    // The sim fold's records carry source:"sim" verbatim — the m5 tag
+    // the gateway passes through untouched. Rendered as DATA (the raw
+    // word), never translated: the tag is the log's own statement of
+    // where it came from. The physical log carries no such field.
+    if (typeof ev.source === "string" && ev.source !== "") {
+      cell.appendChild(el("span", "src-chip", ev.source));
+    }
     tr.appendChild(cell);
     tbody.appendChild(tr);
     rowOf.set(ev.event_id, tr);
@@ -497,6 +514,14 @@ function targetKindLabel(kind: string): string {
 const logsOpener: PopupOpener = (_args, ctx) => {
   const body = ctx.handle.body();
   body.replaceChildren();
+
+  // The audit lane is physical-only (O6) — same named gap as P9: the
+  // gateway refuses /v1/audit on the sim lane, and the decisions it
+  // records belong to the physical lane's scan.
+  if (isSim()) {
+    body.appendChild(el("p", "panel-note", t("alarms.simLaneGap")));
+    return;
+  }
 
   let actionFilter = "";
   let query = "";

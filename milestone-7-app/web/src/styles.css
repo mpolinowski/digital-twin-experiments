@@ -1465,3 +1465,159 @@ table.trace-table {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
+
+/* --- O6: the sim lane's surface ------------------------------------------ */
+
+/* The lane pill is a button now — UA chrome stripped, badge language
+   kept. The SIM state is amber: a different world, never the plant's
+   green pretending to be one. */
+button.lane-badge {
+  background: none;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+button.lane-badge.lane-sim {
+  color: #e0b458;
+  border-color: #6b5326;
+}
+
+/* Simulator nav item — a surface, like Logs and Ask: clickable when the
+   package is registered, inert (named, dimmed) when it is not. */
+.nav-sim {
+  cursor: pointer;
+}
+
+.nav-sim:hover {
+  color: var(--accent);
+}
+
+/* The scenario menu's table — same language as the alarm tables. */
+.sim-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.sim-table th {
+  text-align: left;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.sim-table td {
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--panel-border);
+  vertical-align: top;
+}
+
+/* The row whose scenario is on: amber tint, the lane's own colour. */
+.sim-row-active {
+  background: rgba(224, 180, 88, 0.07);
+}
+
+.sim-name-btn {
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+
+.sim-name-btn:hover {
+  text-decoration: underline;
+}
+
+/* The scenario toggle: OFF is dim-outlined, ON is the amber fill. The
+   label states the CURRENT state (aria-pressed carries the same fact);
+   the click does the opposite. */
+.sim-toggle {
+  border: 1px solid var(--panel-border);
+  background: none;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  border-radius: 999px;
+  padding: 0.15rem 0.7rem;
+  cursor: pointer;
+}
+
+.sim-toggle.on {
+  color: #e0b458;
+  border-color: #6b5326;
+}
+
+/* The what-if report's header facts — key/value lines, data's own words. */
+.sim-head-line {
+  display: flex;
+  gap: 0.6rem;
+  margin: 0.15rem 0;
+  font-size: 0.82rem;
+}
+
+.sim-head-key {
+  flex: 0 0 9rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  padding-top: 0.12rem;
+}
+
+.sim-head-val {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Citations: the report's evidence, each one a chip into the event log. */
+.sim-cite-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.sim-cite {
+  border: 1px solid var(--panel-border);
+  background: none;
+  font: inherit;
+  font-size: 0.72rem;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+}
+
+.sim-cite:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* The source chip: the log's own statement of where a record came from
+   (source:"sim" on every m5 fold record). DATA, rendered verbatim —
+   never translated, never dressed up. */
+.src-chip {
+  display: inline-block;
+  margin-left: 0.45rem;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #e0b458;
+  border: 1px solid #6b5326;
+  border-radius: 3px;
+  padding: 0 0.3rem;
+  vertical-align: 0.08rem;
+}
