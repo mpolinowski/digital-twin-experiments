@@ -20,10 +20,13 @@ self-certified).
 
 ## Status
 
-**O1 built — gate open, pending Mike's sign-off.** The shell (sidebar nav,
-KPI strip, hierarchy navigation), the `/v1/` data path, and the i18n
-scaffold are live — plus the two scope changes Mike approved on top of the
-original O1:
+**O1–O6 built — gates open, pending Mike's sign-off (never self-certified).**
+Live: the shell (sidebar nav, KPI strip, hierarchy navigation), the `/v1/`
+data path through the m6 gateway, the Babylon floor (the m2 lift), pop-ups
+P1/P2/P5/P7/P8/P9, the decisions write path (audit lane; canonical log
+sha256-identical after), cited insights (ask + findings + ADVISORY recs),
+and the named sim lane. Tests: **181** web · **117** m4 · **165** m6 — all
+green. Two scope changes were Mike-approved on top of the original O1:
 
 - **Perception-health route** — `/v1/perception-health` on the twin (m4),
   mirrored at the m6 gateway. Action `read:perception` (deliberately *not*
@@ -35,21 +38,34 @@ original O1:
   (`run/energy.jsonl`); every reading carries its `basis` ("modeled …
   virtual meter, not measured"). The canonical log is untouched.
 
-Evidence (test counts, `curl` shapes, screenshot) is in the
-[verification log](MISSION.md#verification-log). Nothing here is
-self-certified — the gate closes on Mike's confirmation.
+Later scope changes (the gateway write path, `POST /v1/ask`, `GET /v1/sim`,
+`/v1/layout`) are logged per-gate in the
+[verification log](MISSION.md#verification-log). The **Exit** — the
+non-technical walkthrough — is the only gate left.
 
 ## Run it
 
-**Dev loop** — the way to see it work. Starts the twin's `/v1/` edge and the
-Vite dev server together:
+**Dev loop** — the way to see it work. Starts the twin, the m6 gateway, and
+the Vite dev server together:
 
-    run/dev.sh        # twin on :8799 + Vite on :5173; Ctrl-C stops both
+    run/dev.sh        # twin :8799 + gateway :8798 + Vite :5173; Ctrl-C stops all
 
-Vite proxies `/v1/` to the twin and injects the dev bearer (`M7_DEV_TOKEN`,
-default `local-dev-token`), so no token lands in the bundle. The energy
-sidecar self-heals if missing (regenerated from the canonical log). Prereq:
-`milestone-4-app` built (`.venv/bin/m4-api` present).
+Vite proxies `/v1/` to the **gateway** — the topology production runs (authn
++ RBAC at the edge, twin upstream behind it) — and injects the dev bearer
+(`M7_DEV_TOKEN`, default `local-dev-token`), so no token lands in the bundle.
+The energy sidecar self-heals if missing (regenerated from the canonical
+log); the ingest log is deliberately NOT auto-created — perception-health
+answers an honest `503` without it. Prereqs: `milestone-4-app` built
+(`.venv/bin/m4-api` present) and `milestone-6-app` present (gateway + policy).
+
+Ports bind to localhost:
+
+```bash
+5173 → my Vite (the UI)
+8798 → my gateway — pid 1117431
+8799 → my twin/m4-api — pid 2933102
+```
+
 
 **Built + served** (static only):
 
@@ -58,4 +74,5 @@ sidecar self-heals if missing (regenerated from the canonical log). Prereq:
 
 That server proxies **nothing** — `/v1/` answers a legible `404`
 (`not_proxied`) on purpose. The real RBAC edge is the m6 gateway, which
-lands at O3; until then the app reads straight off the twin in dev.
+`run/dev.sh` starts for the dev loop (O3+); the static server exists to
+smoke-test the built bundle, nothing more.

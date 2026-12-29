@@ -7,9 +7,12 @@
 > what UI, with what escalation path?"*
 >
 > Every gate is verified against explicit criteria with tool output or Mike's
-> sign-off before it closes. **Never self-certify.** Open decisions (Q1–Q8)
-> are flagged at the bottom for Mike to annotate or accept as PROPOSED
-> defaults before O1 starts.
+> sign-off before it closes. **Never self-certify.**
+>
+> **Status (2026-12-29):** O1–O6 are **built** — evidence per gate in the
+> verification log, all pending Mike's sign-off. Q1–Q8 were decided during
+> the build (shipped outcomes below); what's left for Mike is the flagged
+> decisions and the Exit walkthrough.
 
 ---
 
@@ -97,53 +100,67 @@ milestone-7-app/
 ├── DRAFT.md                        # roll-up of prior apps (input, kept)
 ├── DESIGN.md                       # UI concept catalog (input, kept)
 ├── README.md                       # what this app is + how to run it
-├── pyproject.toml                  # uv; backend glue only
+├── pyproject.toml                  # uv; backend glue only (pytest dev dep)
 ├── src/milestone_7_app/
 │   ├── __init__.py
-│   └── serve.py                    # dev static server for web/dist — proxies NOTHING
+│   └── serve.py                    # static server for web/dist — proxies NOTHING
 ├── web/                            # Vite + TypeScript (babylonjs-hello-world shape)
-│   ├── package.json
-│   ├── vite.config.ts
+│   ├── package.json                # test = zero-dep `node --test tests/`
+│   ├── vite.config.ts              # dev proxy: /v1/ → m6 gateway; bearer injected here
 │   ├── index.html
 │   └── src/
-│       ├── main.ts                 # mounts shell; registers packages
+│       ├── main.ts                 # bootstrap: 3 GETs, a render, an error state
 │       ├── api/
-│       │   ├── client.ts           # the ONLY data path: /v1/ via gateway (lane param, role subject)
-│       │   └── types.ts            # /v1/ response shapes (frozen)
+│       │   ├── client.ts           # the ONLY data path — every byte shown comes through here
+│       │   └── sim.ts              # /v1/sim adapter — scenario menu + deviation folds
 │       ├── shell/
-│       │   ├── nav.ts              # registry-driven sidebar (sections from packages)
-│       │   ├── header.ts           # lane badge · role switcher · language · theme
-│       │   ├── kpi-strip.ts        # headline figures from /v1/ (O1)
-│       │   ├── bell.ts             # alert badge (placeholder O1, live O4)
-│       │   ├── breadcrumb.ts
-│       │   └── popup.ts            # shared pop-up anatomy primitive (header + tabs + body)
+│       │   ├── shell.ts            # header, sidebar nav, KPI strip, doorway tab row (DESIGN §2)
+│       │   ├── bell.ts             # alert badge — package counts, fails closed on any error
+│       │   └── popup.ts            # pop-up primitive — the standard anatomy (DESIGN §4)
+│       ├── nav.ts                  # sidebar hierarchy — built ENTIRELY from /v1/hierarchy
+│       ├── kpi.ts                  # KPI strip tiles — read straight off /v1/kpis
+│       ├── doorways.ts             # the tab-row doorway set (DESIGN §3.2 + §7)
+│       ├── perception.ts           # perception-health panel readers (the m3 trichotomy)
+│       ├── lane.ts                 # lane mailbox (O6) — setLane/selectScenario/onLaneChange
+│       ├── scope.ts                # scope mailbox (O5) — which object the AI panel is bound to
+│       ├── format.ts               # display formatting only — chrome, not domain
+│       ├── styles.css              # shell chrome only — calm, dense, no decoration
 │       ├── registry/
-│       │   ├── registry.ts         # dashboardRegistry-style: cards/panels/nav/popups
-│       │   └── roles.ts            # role → visible surfaces (from /v1/ policies)
+│       │   ├── registry.ts         # the shell's ONLY knowledge of packages
+│       │   └── roles.ts            # rights ladder + can(role, cap) — Viewer/Operator/Engineer
 │       ├── charts/
-│       │   └── grammar.ts          # DESIGN §5: actual/plan/limits/now-marker/state-charts
-│       ├── packages/
-│       │   ├── floor/              # O2 — plan view (m2 lift), motion, callouts, zone gauges
-│       │   ├── orders/             # O2 — cards, batches table, lineage, P8 traceability
-│       │   ├── perception/         # O1 — health trichotomy panel (camera video = later seam)
-│       │   ├── alarms/             # O4 — WEM list, levels, ack flow, P9/P5/P7 doorways
-│       │   ├── quality/            # O5 — gates, pass rates, findings (citations)
-│       │   ├── insights/           # O5 — ask-the-factory, per-object AI panel, ADVISORY recs
-│       │   └── lanes/              # O6 — lane switcher, simulator page, what-if reports
+│       │   └── grammar.ts          # DESIGN §5 — one grammar, every chart in the app
 │       ├── i18n/
-│       │   ├── index.ts            # t() + missing-key guard (O1)
-│       │   └── locales/en.json     # per-package locales land with their package
-│       └── styles/theme.css        # dark-first control-room palette
+│       │   └── index.ts            # t() + missing-key guard (build-time, O1/O4 lesson)
+│       ├── locales/
+│       │   └── en.json             # shell strings; per-package strings land with packages
+│       └── packages/
+│           ├── floor/              # O2 — the m2 lift: floorplan, motion, position/jitter, panels
+│           ├── orders/             # O2 — Orders doorway + P8 traceability
+│           ├── alarms/             # O4 — bell counts, P9, P5, P7, Logs surface, decision POSTs
+│           ├── quality/            # O5 — the fold's surface: banded charts, verdict counts
+│           ├── insights/           # O5 — ask pop-up, per-object AI panel, ADVISORY recs
+│           └── simulator/          # O6 — sim menu + what-if report
 ├── tests/                          # pytest — backend glue only
 │   └── test_serve.py
-├── web/tests/                      # zero-dep node --test (web unit tests; per-package tests land with package)
-├── assets/                         # Mike's walkthrough screenshots + series media (Exit gate)
-└── run/                            # one-command dev: serve + vite
+├── web/tests/                      # zero-dep node --test — 18 test files + 2 oracle JSONs + fixtures
+├── assets/                         # gate screenshots (milestone-7-app_o*.png); Exit series lands here
+└── run/                            # dev.sh (twin :8799 + gateway :8798 + Vite :5173) + audit.jsonl
 ```
 
-**Backend glue is deliberately tiny.** `serve.py` mounts the built web app
-for dev; production static serving is the m6 gateway's job (a seam). The app
-adds no backend capability — it consumes `/v1/`.
+**As-built (reconciled 2026-12-29).** Differences from the original plan:
+the lane/perception/scope/doorways chrome lives at the `src/` root as shared
+mailboxes rather than inside packages; `packages/simulator/` replaces the
+planned `packages/lanes/`; locales live at `src/locales/`, not `i18n/locales/`;
+`types.ts`/`breadcrumb.ts`/`header.ts`/`theme.css` were absorbed into
+`client.ts`/`nav.ts`/`shell.ts`/`styles.css`. The discipline is unchanged:
+one data path (`api/`), a registry the shell knows nothing else about, and
+one pop-up primitive every pop-up uses.
+
+**Backend glue is deliberately tiny.** `serve.py` serves the built bundle
+statically and proxies nothing; the dev loop (`run/dev.sh`) runs the real
+topology — twin + gateway + Vite. The app adds no backend capability — it
+consumes `/v1/`.
 
 ---
 
@@ -352,28 +369,49 @@ From DRAFT §7 + DESIGN §13. These are *seams*, not oversights:
 
 ---
 
-## Open decisions (flagged for Mike — annotate or accept PROPOSED before O1)
+## Open decisions — shipped outcomes + what's still Mike's
 
-Carried from DESIGN §14, with recommendations so the build isn't blocked:
+Q1–Q8 were carried as PROPOSED defaults into the build. These are the
+outcomes that actually shipped (per the verification log); what's still
+Mike's is at the bottom.
 
-- **Q1 — Roles.** PROPOSED: ship *Viewer / Operator / Engineer* over the
-  Nexus rights ladder (Full > Configure > Control > View > Service). Viewer =
-  guest shell; Operator = dashboard + alarm ack; Engineer = config + sim lane.
-- **Q2 — KPI strip contents.** PROPOSED: OEE · cycle time · WIP age · gate
-  pass rate · energy today — the five m4 already folds, no new math.
-- **Q3 — Dashboard builder.** PROPOSED: registry-driven dashboard **without**
-  the visual builder for m7.
-- **Q4 — Sim-lane visibility.** PROPOSED: operators see the lane switcher +
-  SIM badge; the simulator *page* is Engineer-only.
-- **Q5 — Languages.** PROPOSED: i18n scaffold live with EN only for m7;
-  DE/UK/ES later (Nexus ships 4; we ship the seam).
-- **Q6 — Default mode.** PROPOSED: LIVE on load with now-marker (m2 precedent);
-  scrub always available.
-- **Q7 — Alarm ack semantics.** PROPOSED: ack + resolve for m7; mute/snooze
-  later. Dismiss-vs-mute split is a Nexus refinement we can adopt with O4+.
-- **Q8 — Exit persona.** PROPOSED: shop-floor supervisor, one full shift —
-  reads state, sees alarms, resolves one finding, unaided. (If Mike prefers
-  a different non-technical persona for the walkthrough, now's the time.)
+### Shipped during the build
+
+| Q | Outcome |
+| :-- | :-- |
+| Q1 Roles | **Shipped:** Viewer=View · Operator=Control · Engineer=Configure on the DESIGN §6.9 ladder (`registry/roles.ts`). Inclusion reading (Engineer ⊇ Operator ⊇ Viewer) — confirm or flip is Mike's (O3 note). |
+| Q2 KPI strip | **Shipped, corrected:** m4 folds **four** (OEE · cycle · WIP age · gate pass); energy is the **fifth**, added by Mike-approved scope change (virtual meter, `basis`="modeled") — "no new math" held for four, not five. |
+| Q3 Dashboard builder | **Shipped as proposed:** registry-driven dashboard, no visual builder. |
+| Q4 Sim-lane visibility | **Shipped as proposed:** lane pill for all roles; simulator nav gated `can(role,"sim:run")` → Engineer-only, absent-not-greyed. |
+| Q5 Languages | **Shipped as proposed:** i18n scaffold live, EN only; the missing-key guard fails the build. (Code comment in `i18n/index.ts` cites "Q7" — should be Q5; cosmetic.) |
+| Q6 Default mode | **Shipped as proposed:** LIVE on load, physical lane default; scrub + what-if available. |
+| Q7 Alarm ack semantics | **Shipped as proposed:** ack + resolve only, recorded in the audit lane. Mute/snooze, deep links, bulk deferred; the "As" column is omitted (the log carries no actor field). |
+| Q8 Exit persona | **Open — Mike's.** Shop-floor supervisor, one full shift, unaided (proposed default). |
+
+### Flagged for Mike (from the verification log — none blocks the Exit)
+
+1. **O2 — P2 per-station temperature pills.** The frozen log carries no
+   per-station temperature: (a) honest-empty from existing routes, (b) a
+   virtual bath-temp stream (scope change, needs approval), or (c) accept the
+   condensed P2 as shipped.
+2. **O2 — Babylon `Culling/ray.js`.** Picking was dead until a side-effect
+   import registered the real `scene.pick`; now ALLOWED_EXTERNAL #12 in the
+   import gate. Review the specifier or restructure.
+3. **O3 — subject mapping.** Roles are UI scope today; the edge decides via
+   subjects (ops/analytics/contractor/auditor). Making Viewer=contractor for
+   real API-level role difference is a scope change — Mike's call.
+4. **O4 — UI-path sha re-run.** The sacred-log gate is curl-proven
+   (`b828439a…`); re-run the hash through a **UI** ack when sim data lights
+   the bell. Ties to the Exit staging decision below.
+5. **O4 — m4 `_cap` HEAD quirk.** Audit lane >200 entries serves
+   oldest-first and truncates newest. Flagged, not fixed.
+6. **O5 — `max_tokens` 1024** truncates the reasoning model mid-sentence;
+   raising it needs a second live call to re-prove. Mike's call — not taken.
+7. **O5 — AI panel docking.** Shipped as a column, not the DESIGN §10
+   right-dock. Accept the deviation or restyle.
+8. **O6 — simulator deviations:** `/v1/sim` route reading (edge-owned,
+   outside ACTION_MAP), group/status filters + Live badge vs DESIGN §6.4,
+   and the `SIM-` id chip priority (tooltip-vs-face — one-line flip).
 
 ---
 
@@ -414,9 +452,19 @@ Carried from DESIGN §14, with recommendations so the build isn't blocked:
 
 ## Next
 
-Mike annotates (or accepts) Q1–Q8 → **build O1** (shell + data path + i18n,
-the first thing that's visibly *something*). Then O2 — the factory-shadow
-surface Mike already likes, on our data.
+O1–O6 are built with evidence (verification log) — pending Mike's sign-offs.
+Remaining, in order:
+
+1. **Flagged decisions** (Open decisions above) — none blocks the Exit;
+   each is a one-line accept/flip or a small scope decision.
+2. **Exit staging:** the walkthrough's "resolves one finding" is either
+   **approving an ADVISORY rec** (Operator-visible, proven path) or **acking
+   a violation on the sim lane** (also discharges O4's UI-path sha re-run).
+   Pick before the walkthrough.
+3. **The Exit walkthrough itself** — Mike, unaided, as the supervisor
+   persona; screenshots land in `assets/` as `milestone-7-app_exit_*`.
+4. **Sign-offs** close O1–O6 in the verification log; then the root README
+   milestone table gains its last row (conventions).
 
 *Sources: `DRAFT.md` (roll-up) · `DESIGN.md` (UI catalog, 33/41 Nexus
 screenshots + 6 webm frames) · ROADMAP gap #7 · root README milestone graph.*
