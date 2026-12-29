@@ -571,6 +571,32 @@ def test_user_write_decision_matrix_is_pure(policies, tokens):
     assert record["origin"] == "ui"
 
 
+def test_the_shared_sidecar_leaks_no_write_journal_into_the_audit_lane(
+        tmp_path):
+    # Mirror of m4's pin, over the m6 twin: the O7 write lanes append
+    # records without a `target` to the SAME sidecar the decision lane
+    # reads. /v1/audit serves decision-shaped rows only — the write
+    # journal's readers are the gateway's version fold and the evidence
+    # chain, never the bell's badge math.
+    lane = tmp_path / "audit.jsonl"
+    rows = [
+        {"at": "2026-05-01T09:00:00+00:00", "actor": "ops",
+         "action": "ack", "origin": "ui",
+         "target": {"kind": "violation", "id": "gate_failed:CAN-003#1"}},
+        {"at": "2026-05-01T09:05:00+00:00", "actor": "ops",
+         "action": "config", "device_id": "TMP-01", "base_version": 4,
+         "version": 5, "origin": "ui",
+         "config": {"conditions": [{"metric": "temp_c", "max": 5.5}]}},
+    ]
+    lane.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    app = server.TwinAPI(M1_LOG, audit_path=lane)
+
+    status, payload = app.dispatch("GET", "/v1/audit")
+    assert status == 200
+    assert [e["action"] for e in payload["entries"]] == ["ack"]
+    assert payload["entries"][0]["line"] == 1
+
+
 def test_sidecar_versions_fold_is_honest(tmp_path, capsys):
     # The handler's fold: ONE fact — what version is each doc at. The
     # same discipline as the twin's store, mirrored in stdlib (the

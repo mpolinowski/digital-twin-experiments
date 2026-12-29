@@ -564,6 +564,16 @@ def read_audit(audit_path: Path, args: dict) -> dict:
                         "resolved; the canonical log is untouched either way"}
     rows = []
     for line, rec in iter_jsonl(audit_path):
+        # The sidecar is a SHARED journal: the O7 device/user write lanes
+        # append records without a `target` (they name a device_id /
+        # username plus a version, not a decision). This lane is the
+        # DECISION lane — only decision-shaped rows belong here; the
+        # write journal's own readers are the gateway's version fold and
+        # the evidence chain. Filtering here keeps every client's
+        # AuditEntry contract (target required) honest, in one place.
+        target = rec.get("target")
+        if not isinstance(target, dict) or not isinstance(target.get("id"), str):
+            continue
         rows.append({"line": line, **rec})
     rows.sort(key=lambda r: (r.get("at") or "",
                              str((r.get("target") or {}).get("id", ""))))

@@ -270,6 +270,38 @@ def test_audit_route_reads_the_sidecar(tmp_path):
     assert payload["evidence"]
 
 
+def test_audit_route_serves_only_decision_shaped_rows(tmp_path):
+    # The sidecar is a SHARED journal: the O7 device/user write lanes
+    # append records without a `target` (device_id / username plus a
+    # version, not a decision). This lane is the DECISION lane — those
+    # rows must not leak into it: every client's AuditEntry contract
+    # says target is there, and the bell's badge math indexes by it.
+    lane = tmp_path / "audit.jsonl"
+    rows = [
+        {"at": "2026-05-01T09:00:00+00:00", "actor": "ops",
+         "action": "ack", "origin": "ui",
+         "target": {"kind": "violation", "id": "gate_failed:CAN-003#1"}},
+        {"at": "2026-05-01T09:05:00+00:00", "actor": "ops",
+         "action": "place", "device_id": "TMP-01", "base_version": 0,
+         "version": 1, "origin": "ui", "point": {"x": 1.0, "y": 2.0}},
+        {"at": "2026-05-01T09:10:00+00:00", "actor": "ops",
+         "action": "add", "username": "mia", "base_version": 1,
+         "version": 2, "level": "engineer", "subject": "ops",
+         "origin": "ui"},
+    ]
+    lane.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    app = edge.TwinAPI(M1_LOG, POLICIES, audit_path=lane)
+
+    # WHEN ops reads the lane:
+    status, payload = app.dispatch("GET", "/v1/audit", "ops")
+    # THEN only the decision comes back — the write journal stays in the
+    # journal, where the gateway's version fold and the evidence chain
+    # read it:
+    assert status == 200
+    assert [e["action"] for e in payload["entries"]] == ["ack"]
+    assert payload["entries"][0]["line"] == 1
+
+
 def test_audit_route_with_no_lane_yet_is_an_honest_empty():
     # No sidecar on disk = the lane has never been written — an empty
     # list WITH a note, never a fabricated history and never a 404:
