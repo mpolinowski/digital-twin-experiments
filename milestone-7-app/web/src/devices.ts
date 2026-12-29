@@ -113,6 +113,10 @@ export interface PendingPlacement {
    * for a first placement, the device's current version for a move. */
   base_version: number;
   mode: "place" | "move";
+  /** The profile the placement carries — ONLY a place write takes one
+   * (the gateway records profile_id on place; a move keeps the profile
+   * the placement already has). Absent for moves. */
+  profile_id?: string;
 }
 
 let pending: PendingPlacement | null = null;

@@ -414,7 +414,10 @@ const configOpener: PopupOpener = (args, ctx) => {
     saveBtn.disabled = true;
     void (async () => {
       try {
-        await postJson("/v1/devices", {
+        // The device lane of the edge's write surface (gateway
+        // WRITE_PATHS) — the twin is read-only, so the write terminates
+        // here and lands in the audit sidecar.
+        await postJson("/v1/devices/placements", {
           action: "config",
           device_id: device.device_id,
           base_version: device.version,
@@ -612,6 +615,11 @@ const addDeviceOpener: PopupOpener = (_args, ctx) => {
             device_id: dev.device_id,
             base_version: alreadyPlaced && placed !== null ? placed.version : 0,
             mode: alreadyPlaced ? "move" : "place",
+            // The selected profile rides the place write so the fold can
+            // join readings through it. A move keeps the placed record's
+            // profile — the dropdown may name a different one, and the
+            // edge reads no profile_id on move anyway.
+            profile_id: alreadyPlaced ? undefined : profileChoice,
           });
           ctx.handle.close();
         });
@@ -895,13 +903,14 @@ const usersOpener: PopupOpener = (_args, ctx) => {
     }
   };
 
-  /** One write path for every roster action: POST, render the edge's
-   * refusal verbatim, then refetch — the pop-up dies on success, and a
-   * failed refetch renders honestly in its place. */
+  /** One write path for every roster action: POST to the edge's users
+   * lane (gateway WRITE_PATHS — the twin stays read-only), render the
+   * edge's refusal verbatim, then refetch — the pop-up dies on success,
+   * and a failed refetch renders honestly in its place. */
   const doWrite = (body_: Record<string, unknown>): void => {
     void (async () => {
       try {
-        await postJson("/v1/devices", body_);
+        await postJson("/v1/users", body_);
       } catch (err) {
         status = writeErrorText(err);
         paint();

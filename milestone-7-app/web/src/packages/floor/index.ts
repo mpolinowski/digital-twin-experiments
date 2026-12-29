@@ -451,12 +451,23 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     const snapped = snapToGrid(point.x, point.z, grid);
     setPendingPlacement(null);
     try {
-      await postJson("/v1/devices", {
+      // The edge's OWN write lane (gateway WRITE_PATHS): the twin stays
+      // read-only by construction, so this path terminates at the
+      // gateway and is never forwarded upstream.
+      const body: Record<string, unknown> = {
         action: pending.mode,
         device_id: pending.device_id,
         base_version: pending.base_version,
         point: { x: snapped.x, y: snapped.y },
-      });
+      };
+      // A place write carries the profile the arm selected — the twin's
+      // readings fold joins telemetry through it (devices.py:
+      // profile_metrics). Without it the placed record has no profile,
+      // no readings, and the read-out panel has nothing to draw.
+      if (pending.mode === "place" && pending.profile_id !== undefined) {
+        body.profile_id = pending.profile_id;
+      }
+      await postJson("/v1/devices/placements", body);
     } catch (err) {
       placementError = edgeWords(err);
       syncPlacementBanner();
