@@ -21,3 +21,4 @@ run/*.log
 # UI reference screenshots (Milestone_7_UI_*.png): reviewed on disk,
 # kept out of git per the milestone-5 assets precedent.
 assets/test/
+REPORT.md
