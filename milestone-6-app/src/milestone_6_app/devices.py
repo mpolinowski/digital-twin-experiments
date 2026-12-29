@@ -164,6 +164,11 @@ def _fold_writes(audit_path: str | Path | None) -> tuple[list, list, dict]:
     sidecar too — a hole in the middle of the write history is a real
     problem, and a fold that silently skips past it is lying about what
     it folded.
+
+    Every device write carries ``_line`` — its 1-based position in the
+    sidecar — because each floor item's ``inputs_used`` points at the
+    journal lines it was folded from (the gate: every derived event
+    states its inputs beside its outputs).
     """
     device_writes: list[dict] = []
     user_writes: list[dict] = []
@@ -173,7 +178,7 @@ def _fold_writes(audit_path: str | Path | None) -> tuple[list, list, dict]:
     path = Path(audit_path)
     if not path.exists():
         return device_writes, user_writes, skipped
-    for _, rec in iter_jsonl(path):
+    for line, rec in iter_jsonl(path):
         if not isinstance(rec, dict):
             skipped["placements"] += 1
             continue
@@ -189,6 +194,7 @@ def _fold_writes(audit_path: str | Path | None) -> tuple[list, list, dict]:
             # every floor item is a UUID). A device write without one is
             # pre-UUID legacy — counted and named in the doc's notes,
             # never keyed into an item.
+            rec["_line"] = line
             device_writes.append(rec)
         elif action in USER_WRITE_ACTIONS and isinstance(rec.get("username"), str) \
                 and rec["username"].strip() and known_version:
@@ -245,17 +251,29 @@ def fold_placements(seed: dict, writes: list[dict], rooms: dict,
     (legacy records are counted in the doc's notes, never guessed
     into an item). The stored record holds the POINT only; the room
     is DERIVED here, never stored twice.
+
+    Every item carries ``inputs_used`` — the journal lines it was
+    folded from, each ``{line, action, version}`` in sidecar order
+    (the gate: every derived event states its inputs beside its
+    outputs). ``line`` is the record's 1-based sidecar position,
+    stamped by ``_fold_writes``; a hand-built writer that bypasses it
+    yields ``null`` — stated as unknown, never guessed. Seed-only
+    items fold from the seed doc alone: the honest empty list.
     """
     state: dict[str, dict] = {}
     for p in seed.get("placements", []):
         pid = p.get("placement_id") if isinstance(p, dict) else None
         if isinstance(pid, str) and pid.strip():
-            state[pid] = dict(p)
+            record = dict(p)
+            record["inputs_used"] = []  # seed doc, no write inputs yet
+            state[pid] = record
     for w in writes:
         pid = w.get("placement_id")
         if not isinstance(pid, str) or not pid.strip():
             continue  # shapeless / legacy — keys no item, ever
         action = w["action"]
+        entry = {"line": w.get("_line"), "action": action,
+                 "version": w["version"]}
         if action == "place":
             point = w.get("point")
             if not isinstance(point, dict):
@@ -266,16 +284,19 @@ def fold_placements(seed: dict, writes: list[dict], rooms: dict,
                                     "y": point.get("y")},
                           "profile_id": w.get("profile_id"),
                           "config": w.get("config"),
-                          "version": w["version"]}
+                          "version": w["version"],
+                          "inputs_used": [entry]}
         elif action == "move":
             if pid in state and isinstance(w.get("point"), dict):
                 state[pid]["point"] = {"x": w["point"].get("x"),
                                        "y": w["point"].get("y")}
                 state[pid]["version"] = w["version"]
+                state[pid]["inputs_used"].append(entry)
         elif action == "config":
             if pid in state and isinstance(w.get("config"), dict):
                 state[pid]["config"] = w["config"]
                 state[pid]["version"] = w["version"]
+                state[pid]["inputs_used"].append(entry)
         elif action == "remove":
             state.pop(pid, None)
     out = []
@@ -422,10 +443,13 @@ def _latest_telemetry(records: list) -> dict[tuple[str, str], dict]:
         key = (zone, metric)
         # The log walks in order; a later line is a later reading (the
         # log IS the timeline — no clock reads, same fold discipline as
-        # everywhere else).
+        # everywhere else). The reading states its provenance the way
+        # every derived event does — inputs_used, naming the canonical
+        # log line it was folded from (the gate's opentwins pattern).
         latest[key] = {"value": payload.get("value"),
                        "ts": payload.get("ts") or rec.get("at"),
-                       "zone": zone, "line": line}
+                       "zone": zone,
+                       "inputs_used": [{"line": line}]}
     return latest
 
 
@@ -437,7 +461,10 @@ def read_devices(records: list, args: dict, *,
     Pure fold of (canonical records, the two sidecars, the three repo
     seeds). Placed devices carry their DERIVED room and, when the room
     matches a telemetry zone, the latest reading per bound metric —
-    the live readout the side nav renders. No stream configured is an
+    the live readout the side nav renders. Every derived record states
+    its inputs: placed items carry the journal lines they folded
+    (``inputs_used``), readings name the canonical line they came from
+    (the gate's opentwins provenance). No stream configured is an
     honest empty, named in notes; nothing here fabricates a device.
 
     The users menu's vocabulary rides along (O7): the seed's ``levels``
@@ -473,7 +500,9 @@ def read_devices(records: list, args: dict, *,
     # Live readings: a placed device's room joins the telemetry zone;
     # each bound metric name joins the metric. A device in no room, or
     # with no readings for its metrics, answers honestly null — a
-    # missing reading is not a zero.
+    # missing reading is not a zero. Each reading carries inputs_used —
+    # the canonical log line it was folded from (provenance for the
+    # reasoning agent, beside its output).
     telemetry = _latest_telemetry(records)
     profile_metrics = {p["id"]: [r["metric"] for r in p.get("readouts", [])]
                        for p in profile_list}
@@ -484,7 +513,9 @@ def read_devices(records: list, args: dict, *,
             for metric in profile_metrics.get(record.get("profile_id"), []):
                 hit = telemetry.get((room, metric))
                 if hit is not None:
-                    readings[metric] = {k: hit[k] for k in ("value", "ts", "line")}
+                    readings[metric] = {k: hit[k]
+                                        for k in ("value", "ts",
+                                                  "inputs_used")}
         record["readings"] = readings
 
     notes = {

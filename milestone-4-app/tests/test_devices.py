@@ -282,6 +282,82 @@ def test_remove_masks_the_item_and_its_history(placements_seed):
     assert placed["pid-b"]["config"] is None
 
 
+def test_fold_placements_records_the_inputs_used_chain(placements_seed):
+    # The gate (O7): every derived event states the inputs it was
+    # folded from, beside its outputs. A placed item's inputs are the
+    # journal writes that built it — {line, action, version} each, in
+    # sidecar order.
+    rooms = placements_seed["rooms"]
+    grid = placements_seed["snap_grid_m"]
+    seed_pid = placements_seed["placements"][0]["placement_id"]
+    # A second seed item no write touches — folded from the seed doc
+    # alone, the honest empty list:
+    placements_seed["placements"].append(
+        {"placement_id": "pid-untouched", "device_id": "TMP-09",
+         "point": {"x": 1.0, "y": 0.5},
+         "profile_id": None, "config": None, "version": 1})
+    writes = [
+        {**_place_record("TMP-02", {"x": -2.0, "y": 2.5}, 1,
+                         placement_id="pid-tmp-02"), "_line": 3},
+        {"action": "move", "device_id": "TMP-02",
+         "placement_id": "pid-tmp-02",
+         "point": {"x": -1.5, "y": 2.5}, "version": 2, "_line": 4},
+        {"action": "config", "device_id": "TMP-02",
+         "placement_id": "pid-tmp-02",
+         "config": {"alarm": {"max": 8.0}}, "version": 3, "_line": 5},
+        # A hand-built writer that bypasses _fold_writes: the proven
+        # pointer is unknown — stated as null, never guessed:
+        {"action": "move", "device_id": "TMP-01",
+         "placement_id": seed_pid,
+         "point": {"x": 2.0, "y": 0.5}, "version": 2},
+    ]
+    placed = {p["placement_id"]: p
+              for p in devices.fold_placements(placements_seed, writes,
+                                               rooms, grid)}
+    assert placed["pid-tmp-02"]["inputs_used"] == [
+        {"line": 3, "action": "place", "version": 1},
+        {"line": 4, "action": "move", "version": 2},
+        {"line": 5, "action": "config", "version": 3},
+    ]
+    assert placed[seed_pid]["inputs_used"] == [
+        {"line": None, "action": "move", "version": 2}]
+    assert placed["pid-untouched"]["inputs_used"] == []
+
+
+def test_inputs_used_points_at_real_sidecar_lines(tmp_path, placements_seed):
+    # The pointer is honest end-to-end: fold a real sidecar through
+    # _fold_writes and the item's inputs_used names the ACTUAL lines
+    # the journal holds — the pointer the reasoning agent follows.
+    sidecar = tmp_path / "audit.jsonl"
+    recs = [
+        {"action": "place", "device_id": "TMP-02",
+         "placement_id": "pid-tmp-02",
+         "point": {"x": -2.0, "y": 2.5}, "version": 1},
+        {"action": "move", "device_id": "TMP-02",
+         "placement_id": "pid-tmp-02",
+         "point": {"x": -1.5, "y": 2.5}, "version": 2},
+        {"action": "place", "device_id": "TMP-03",
+         "placement_id": "pid-tmp-03",
+         "point": {"x": 10.0, "y": 10.0}, "version": 1},
+    ]
+    sidecar.write_text("".join(json.dumps(r) + "\n" for r in recs),
+                       encoding="utf-8")
+    device_writes, _, _ = devices._fold_writes(sidecar)
+    placed = {p["placement_id"]: p
+              for p in devices.fold_placements(
+                  placements_seed, device_writes,
+                  placements_seed["rooms"], placements_seed["snap_grid_m"])}
+    # Lines 1-2 built pid-tmp-02; line 3 built pid-tmp-03. The chain
+    # names them exactly — no gaps, no extras:
+    assert placed["pid-tmp-02"]["inputs_used"] == [
+        {"line": 1, "action": "place", "version": 1},
+        {"line": 2, "action": "move", "version": 2},
+    ]
+    assert placed["pid-tmp-03"]["inputs_used"] == [
+        {"line": 3, "action": "place", "version": 1},
+    ]
+
+
 def test_fold_writes_masks_legacy_records_without_placement_id(tmp_path):
     # Sidecar records predating Mike's UUID ruling carry device_id
     # only: they key no item — counted and named in the doc's notes,
@@ -498,7 +574,17 @@ def test_read_devices_joins_live_readings_by_room_and_metric(records):
     assert room == "cold_store"
     reading = telemetry[(room, "temp_c")]
     assert reading["value"] is not None
-    assert reading["line"] > 0
+    # Provenance (the gate): a derived reading names the canonical log
+    # line it was folded from — inputs_used, beside its output:
+    assert len(reading["inputs_used"]) == 1
+    line = reading["inputs_used"][0]["line"]
+    assert isinstance(line, int) and line > 0
+    # And the pointer is honest — that line in the canonical log IS
+    # the record the reading came from:
+    src = next(rec for n, rec in iter_jsonl(M1_LOG) if n == line)
+    assert src["type"] == "telemetry_read"
+    assert src["payload"]["zone"] == room
+    assert src["payload"]["metric"] == "temp_c"
 
 
 # ---------------------------------------------------------------------------

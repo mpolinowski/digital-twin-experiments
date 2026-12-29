@@ -991,6 +991,10 @@ def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
         assert placed[0]["room"] == "canning"
         assert placed[0]["grid_aligned"] is True
         assert placed[0]["version"] == 1
+        # AND the item states its inputs (the gate): the journal line
+        # that built it — line 1 of the shared lane:
+        assert placed[0]["inputs_used"] == [
+            {"line": 1, "action": "place", "version": 1}]
 
         # WHEN a client moves it against a STALE base (place can never
         # go stale — it always starts a NEW item at 0 — so move is the
@@ -1015,6 +1019,14 @@ def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
         status, record = _post(f"{base}/v1/devices/placements", "tok-ops",
                                move)
         assert status == 201 and record["version"] == 2
+        # AND the chain grew — place AND move, in journal order (the
+        # refused stale move never entered the lane, so it is not
+        # here either):
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        assert doc["devices"]["placed"][0]["inputs_used"] == [
+            {"line": 1, "action": "place", "version": 1},
+            {"line": 2, "action": "move", "version": 2},
+        ]
 
         # WHEN ops removes the item (Mike's ruling: remove deletes the
         # item AND its history — the journal stays append-only, the
@@ -1041,6 +1053,10 @@ def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
         assert [p["device_id"] for p in placed] == ["wc-01"]
         assert placed[0]["placement_id"] == record["placement_id"]
         assert placed[0]["version"] == 1
+        # AND the NEW item's chain is only its own line (journal line
+        # 4) — the masked item's history never leaks into it:
+        assert placed[0]["inputs_used"] == [
+            {"line": 4, "action": "place", "version": 1}]
 
         # AND a user lands on the roster through the OTHER lane — the
         # doc-level counter starts at the seed's 1:
