@@ -51,6 +51,10 @@ export function buildNav(hierarchy: HierarchyResponse): NavModel {
     );
 
   // BFS from every root so parents always precede children in the list.
+  // Deliberate degenerate case: a node inside a parent cycle (a -> b -> a)
+  // is neither a root nor reached from one, so it renders NOWHERE. The
+  // `seen` guard below is what keeps a cycle from spinning the queue
+  // forever — do not "fix" the missing nodes by dropping the guard.
   const nodes: NavNode[] = [];
   const queue = roots.map((r) => ({ node: r, depth: 0 }));
   const seen = new Set<string>();

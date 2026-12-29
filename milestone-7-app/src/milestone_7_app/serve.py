@@ -39,6 +39,17 @@ _MIME = {
 }
 
 
+class _Rejected(Exception):
+    """Path traversal: _resolve refuses the path; do_GET owns the answer.
+
+    The refusal travels as an exception (not a sentinel) so _resolve's
+    return type stays an honest ``Path | None`` and exactly one response
+    can be written per request — the old shape sent its own 403 and
+    returned None, which do_GET read as "not found" and answered AGAIN
+    (REPORT bug 1: two responses, one request).
+    """
+
+
 def _dist_handler(dist: Path) -> type[BaseHTTPRequestHandler]:
     """Build a request handler bound to one dist directory."""
 
@@ -46,7 +57,18 @@ def _dist_handler(dist: Path) -> type[BaseHTTPRequestHandler]:
         server_version = "m7-surface/0.1"
 
         def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
-            path = urllib.parse.urlparse(self.path).path
+            # Decode ONCE at the edge: every guard below must see the path
+            # the client meant. The /v1/ check used to run on the raw path,
+            # so /%76%31/ strolled past it and got SPA HTML — the exact
+            # outcome this server exists to prevent (REPORT bug 3).
+            path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+
+            if "\x00" in path:
+                # NUL never reaches the filesystem: pathlib raises
+                # ValueError on it, which used to escape do_GET and reset
+                # the connection with zero bytes answered (REPORT bug 2).
+                self._send_text(400, "bad request")
+                return
 
             # The edge is not here. Say so plainly, in JSON.
             if path.startswith("/v1/") or path == "/v1":
@@ -54,7 +76,17 @@ def _dist_handler(dist: Path) -> type[BaseHTTPRequestHandler]:
                                       "detail": "this server proxies nothing; /v1/ lives at the twin or the m6 gateway"})
                 return
 
-            target = self._resolve(path)
+            try:
+                target = self._resolve(path)
+            except _Rejected:
+                self._send_text(403, "forbidden")
+                return
+            except OSError:
+                # Path machinery failed (symlink loop, over-long name):
+                # still answer — a silent reset is how you debug someone
+                # else's server at 3 AM.
+                self._send_text(400, "bad request")
+                return
             if target is None:
                 # Unknown non-API path: SPA fallback to index.html, so a
                 # deep link on a later gate still boots the shell.
@@ -66,17 +98,19 @@ def _dist_handler(dist: Path) -> type[BaseHTTPRequestHandler]:
             self._send_file(target)
 
         def _resolve(self, path: str) -> Path | None:
-            """Map a URL path to a file inside dist, or None. Traversal
-            attempts resolve OUTSIDE dist and are rejected here — never
-            silently clamped, never served."""
-            rel = urllib.parse.unquote(path).lstrip("/")
+            """Map an already-decoded URL path to a file inside dist, or
+            None when no such file exists. Traversal attempts resolve
+            OUTSIDE dist and raise _Rejected — never silently clamped,
+            never served. *path* is decoded exactly once, by do_GET;
+            decoding again here would double-decode. *dist* arrives
+            resolved (make_server), so no resolve() per request."""
+            rel = path.lstrip("/")
             if rel == "":
                 candidate = dist / "index.html"
             else:
                 candidate = (dist / rel).resolve()
-            if not candidate.is_relative_to(dist.resolve()):
-                self._send_text(403, "forbidden")
-                return None
+            if not candidate.is_relative_to(dist):
+                raise _Rejected
             return candidate if candidate.is_file() else None
 
         def _send_file(self, target: Path) -> None:
@@ -132,7 +166,13 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
 
-    server = make_server(dist, args.host, args.port)
+    try:
+        server = make_server(dist, args.host, args.port)
+    except OSError as exc:
+        # A busy port is a normal mistake, not a traceback.
+        print(f"error: cannot bind {args.host}:{args.port} — {exc}", file=sys.stderr)
+        return 2
+
     host, port = server.server_address[:2]
     print(f"Operator Surface on http://{host}:{port} (serving {dist})")
     print("NOTE: /v1/ returns 404 here — this server proxies nothing by design.")

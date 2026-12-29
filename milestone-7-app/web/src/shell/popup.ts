@@ -47,6 +47,11 @@ export interface PopupHandle {
   selectTab(name: string): void;
 }
 
+// Element -> its teardown, so the replacement path below can run close()
+// on the pop-up it evicts. Removing a node alone leaves its document-level
+// keydown listener registered — REPORT bug 4.
+const teardowns = new WeakMap<HTMLElement, () => void>();
+
 /** DOM instantiation. One pop-up at a time by design: a second open
  * replaces the first, because an operator surface that stacks dialogs is
  * how alarms get missed. */
@@ -111,8 +116,16 @@ export function openPopup(opts: PopupOptions, mount: HTMLElement): PopupHandle {
   closeBtn.addEventListener("click", close);
   document.addEventListener("keydown", onKey);
 
-  // Replace any pop-up already on screen (one-at-a-time rule above).
-  mount.querySelectorAll(".popup").forEach((old) => old.remove());
+  // Replace any pop-up already on screen (one-at-a-time rule above). Run
+  // the evicted pop-up's teardown, not just remove(): a detached node
+  // still holds its document-level keydown listener, and Escape on a
+  // pop-up that isn't there is a ghost an operator can never exorcise.
+  mount.querySelectorAll<HTMLElement>(".popup").forEach((old) => {
+    const teardown = teardowns.get(old);
+    if (teardown !== undefined) teardown();
+    else old.remove(); // not built by openPopup — removal is all we owe it
+  });
+  teardowns.set(el, close);
   mount.appendChild(el);
 
   return {

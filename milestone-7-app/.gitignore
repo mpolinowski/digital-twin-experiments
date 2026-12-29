@@ -14,3 +14,10 @@ DESIGN.md
 # time, never committed (O4). The canonical log's sanctity is proven by
 # sha256, not by git.
 run/audit.jsonl
+# Twin/gateway stdout logs: same category as the audit lane — derived,
+# local, one `git add .` away from history.
+run/*.log
+
+# UI reference screenshots (Milestone_7_UI_*.png): reviewed on disk,
+# kept out of git per the milestone-5 assets precedent.
+assets/test/
