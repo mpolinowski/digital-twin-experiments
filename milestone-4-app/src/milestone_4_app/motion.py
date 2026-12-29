@@ -12,13 +12,21 @@ This module fills that gap with the minimum honest assumptions:
   always arrives exactly at it — arrival events are ground truth, the
   transit window is the assumption,
 - ``entity_packed`` moves the CAN to pack (the box_out is already
-  there — it was created at packing),
-- ``order_shipped`` parks every box of the order at the ship anchor:
-  the last recorded location wins, nothing vanishes,
+  there — it was created at packing) and then takes the can off the
+  floor — a boxed can is no longer an independent unit,
+- ``order_shipped`` parks every box of the order at the ship anchor;
+  boxes are finished good and are never consumed,
+- **consumption is inferred, never logged**: the log records creation
+  and passage but not transformation. An entity that is the
+  ``parent_id`` of created children (crate -> fruit, fruit -> can)
+  leaves the floor when its LAST child is created, and a can leaves
+  the floor when it is packed. This is the only place the derivation
+  goes beyond recorded facts, and it is bounded: it removes entities,
+  never moves them,
 - ``entity_rejected`` / ``entity_disposed`` take an entity off the
   floor; ``entity_reinstated`` puts it back (parked at its last stop),
 - after the last stop an entity **parks** at its last anchor until the
-  shift ends or it is disposed.
+  shift ends or it is consumed / disposed.
 
 ``cold_store`` never appears in entity motion: it is ambient in the
 log (telemetry only — no entity event references it), so routing
@@ -115,6 +123,12 @@ def build_paths(events: list[dict]) -> dict[str, EntityPath]:
     stops_by_entity: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
     kinds: dict[str, str] = {}
     exits: dict[str, datetime] = {}
+    # Inferred consumption: the log records creation and passage but not
+    # transformation, so "when did this entity stop being an independent
+    # floor unit" is derived here, never logged (module docstring). Both
+    # maps only ever REMOVE entities; they never move them.
+    consumed_by_parent: dict[str, datetime] = {}  # parent -> last child created
+    packed_at: dict[str, datetime] = {}           # can -> entity_packed ts
 
     for ev in events:
         etype = ev.get("type")
@@ -122,6 +136,15 @@ def build_paths(events: list[dict]) -> dict[str, EntityPath]:
         ts = parse_ts(ev["at"])
         if etype == "entity_created":
             kinds[payload["entity_id"]] = payload.get("kind", "unknown")
+            parent = payload.get("parent_id")
+            if isinstance(parent, str) and parent:
+                prev = consumed_by_parent.get(parent)
+                if prev is None or ts > prev:
+                    consumed_by_parent[parent] = ts
+        elif etype == "entity_packed":
+            can_id = payload.get("can_id")
+            if isinstance(can_id, str) and can_id:
+                packed_at[can_id] = ts
         for entity_id, zone in _stops_from(ev):
             stops_by_entity[entity_id].append((ts, zone))
         if etype in ("entity_rejected", "entity_disposed"):
@@ -132,11 +155,19 @@ def build_paths(events: list[dict]) -> dict[str, EntityPath]:
     paths: dict[str, EntityPath] = {}
     for entity_id, stops in stops_by_entity.items():
         stops.sort(key=lambda stop: stop[0])
+        # Exit precedence: explicit reject/dispose (popped by reinstate)
+        # wins; otherwise inferred consumption — last-child-created for a
+        # parent, packed-at for a can.
+        floor_exit = (
+            exits.get(entity_id)
+            or consumed_by_parent.get(entity_id)
+            or packed_at.get(entity_id)
+        )
         paths[entity_id] = EntityPath(
             entity_id=entity_id,
             kind=kinds.get(entity_id, "unknown"),
             stops=tuple(stops),
-            floor_exit=exits.get(entity_id),
+            floor_exit=floor_exit,
         )
     return paths
 
