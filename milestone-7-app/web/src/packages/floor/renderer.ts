@@ -97,30 +97,58 @@ export function mountFloor(
       pad.metadata = { kind: "zone", id: room.id };
 
       // Station label: name + the steps it hosts (all 12 legible on the plan).
+      // Top-centre, not room-centre: the belt runs through each room's middle
+      // and entities ride it (ENT_Y floats above LABEL_Y), so a centred label
+      // sat directly under the traffic and got obscured by passing boxes.
+      // Hugging the top wall keeps the name readable at a glance.
+      const labelW = Math.min(w * 0.92, 3.4);
+      const labelH = Math.min(h * 0.42, 1.1);
       const label = CreateGround(
         `label-${room.id}`,
-        { width: Math.min(w * 0.92, 3.4), height: Math.min(h * 0.6, 1.6) },
+        { width: labelW, height: labelH },
         scene,
       );
-      label.position.set((room.x0 + room.x1) / 2, LABEL_Y, (room.y0 + room.y1) / 2);
-      label.material = labelMaterial(room);
+      label.position.set(
+        (room.x0 + room.x1) / 2,
+        LABEL_Y,
+        room.y1 - labelH / 2 - 0.12,
+      );
+      label.material = labelMaterial(room, labelW, labelH);
       label.isPickable = false; // the pad beneath takes the click
     }
   }
 
-  function labelMaterial(room: Room): StandardMaterial {
-    const tex = new DynamicTexture(`labelTex-${room.id}`, { width: 512, height: 256 }, scene, false);
+  function labelMaterial(room: Room, planeW: number, planeH: number): StandardMaterial {
+    // Texture matched to the plane's aspect so the stretched text stays
+    // proportional; the name auto-shrinks to fit — "RECEIVING DOCK" at 64px
+    // overflowed a 512px canvas and its ends were clipped.
+    const texW = 512;
+    const texH = Math.max(64, Math.round((texW * planeH) / planeW));
+    const tex = new DynamicTexture(`labelTex-${room.id}`, { width: texW, height: texH }, scene, false);
     tex.hasAlpha = true;
     const ctx = tex.getContext() as CanvasRenderingContext2D;
-    ctx.clearRect(0, 0, 512, 256);
+    ctx.clearRect(0, 0, texW, texH);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
+    const maxW = texW - 40;
+    let px = Math.min(64, Math.floor(texH * 0.42));
+    ctx.font = `bold ${px}px system-ui, sans-serif`;
+    const nameW = ctx.measureText(room.label).width;
+    if (nameW > maxW) {
+      px = Math.max(20, Math.floor((px * maxW) / nameW));
+      ctx.font = `bold ${px}px system-ui, sans-serif`;
+    }
     ctx.fillStyle = "rgba(235, 238, 244, 0.95)";
-    ctx.font = "bold 64px system-ui, sans-serif";
-    ctx.fillText(room.label, 256, 100);
+    ctx.fillText(room.label, texW / 2, Math.round(texH * 0.36));
+    let spx = Math.max(18, Math.floor(px * 0.56));
+    ctx.font = `${spx}px system-ui, sans-serif`;
+    const stepsW = ctx.measureText(room.steps).width;
+    if (stepsW > maxW) {
+      spx = Math.max(14, Math.floor((spx * maxW) / stepsW));
+      ctx.font = `${spx}px system-ui, sans-serif`;
+    }
     ctx.fillStyle = "rgba(180, 188, 200, 0.85)";
-    ctx.font = "36px system-ui, sans-serif";
-    ctx.fillText(room.steps, 256, 172);
+    ctx.fillText(room.steps, texW / 2, Math.round(texH * 0.64));
     tex.update();
 
     const mat = new StandardMaterial(`labelMat-${room.id}`, scene);
