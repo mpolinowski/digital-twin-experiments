@@ -68,6 +68,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -391,6 +392,16 @@ def _is_finite_number(value) -> bool:
             and math.isfinite(value))
 
 
+def _is_uuid(value: str) -> bool:
+    """Whether the string parses as a UUID — the floor item's identity
+    form (Mike's ruling, 2026-12-29: every item is a UUID)."""
+    try:
+        uuid.UUID(value)
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
 def _validate_base_version(doc: dict) -> str | None:
     """The optimistic-concurrency base, SHAPE-checked (decide() checks staleness).
 
@@ -423,12 +434,17 @@ def _validate_device_write(
         body: str | bytes | None) -> tuple[dict | None, str | None]:
     """Parse and validate a device placement write. (record fields, error).
 
-    Pure: no file, no clock — the caller stamps ``at`` and the resulting
-    ``version``. Actions: place/move/remove/config; every record carries
-    device_id and base_version. place may carry a profile binding and a
-    config; move needs only the new point; config must carry a config;
-    remove needs nothing else (the fold never resurrects a ghost —
-    re-placing needs the CURRENT base).
+    Pure: no file, no clock — the caller stamps ``at``, mints a place's
+    ``placement_id``, and stamps the resulting ``version``. Actions:
+    place/move/remove/config. Identity is the ITEM (Mike's ruling,
+    2026-12-29): every floor item is a placement UUID. place CREATES a
+    new item — its base_version must be 0 and the edge mints its
+    placement_id; move/config/remove NAME the item by that UUID (the
+    device_id rides along for the record's self-description). place may
+    carry a profile binding and a config; move needs only the new
+    point; config must carry a config; remove needs nothing else — the
+    fold masks the removed item's history, and re-placing the same
+    device is a NEW item with a fresh counter.
     """
     if body is None:
         return None, "a device write needs a JSON body"
@@ -451,6 +467,21 @@ def _validate_device_write(
         return None, err
     fields = {"action": action, "device_id": device_id,
               "base_version": doc["base_version"]}
+    if action == "place":
+        # A place starts a NEW item: the base is always 0, and the
+        # placement_id is MINTED by the edge (decide stamps it) — the
+        # item's UUID is server authority, never client-invented.
+        if doc["base_version"] != 0:
+            return None, ("'base_version' must be 0 for a place — a "
+                          "placement starts a NEW floor item; got "
+                          f"{doc['base_version']}")
+    else:
+        pid = doc.get("placement_id")
+        if not isinstance(pid, str) or not _is_uuid(pid):
+            return None, ("a move/config/remove names the floor item by "
+                          "'placement_id' (the UUID from the devices "
+                          f"doc) — got {pid!r}")
+        fields["placement_id"] = pid
     if action in ("place", "move"):
         err = _validate_point(doc)
         if err is not None:
@@ -540,9 +571,9 @@ def _sidecar_versions(audit_path: Path | None) -> dict | None:
     """The audit sidecar folded into CURRENT versions. (fold, or None).
 
     The O7 lanes' optimistic concurrency needs ONE fact from the lane:
-    what version is each device's placement doc — and the users doc —
-    at, right now? The handler folds the sidecar BEFORE decide() runs
-    (the brain stays file-free) and this is that fold: self-contained
+    what version is each floor item's placement doc — and the users
+    doc — at, right now? The handler folds the sidecar BEFORE decide()
+    runs (the brain stays file-free) and this is that fold: self-contained
     stdlib parsing under the SAME discipline as the twin's store —
     torn LAST line is a crash remnant, dropped loudly; corruption
     ANYWHERE ELSE is a real hole.
@@ -560,14 +591,18 @@ def _sidecar_versions(audit_path: Path | None) -> dict | None:
       version can be named, and a write that cannot be verified is
       refused (503), not guessed at.
 
-    Versions count as the MAX per device across ALL records —
-    including removed devices, whose counter still advanced (the fold
-    never resurrects a ghost: re-placing needs the current base). The
-    max never goes backwards, which is what makes the 409 token sound
-    even if the sidecar was hand-tampered. A record that is not a
-    device/user write shape (O4 decisions carry 'target', foreign
-    records carry anything) contributes no version; the twin's fold
-    names those records in the doc's notes — this fold only counts.
+    Versions count as the MAX per ITEM (placement_id) across ALL
+    records — including removed items, whose counter still advanced
+    (the journal IS the version history; the twin's fold masks the
+    removed item itself, and a re-place mints a NEW UUID, so the old
+    counter can never collide with the fresh one). The max never goes
+    backwards, which is what makes the 409 token sound even if the
+    sidecar was hand-tampered. A record that is not a device/user
+    write shape (O4 decisions carry 'target', foreign records carry
+    anything — and device writes missing a device_id or a
+    placement_id: pre-UUID legacy, or malformed) contributes no
+    version; the twin's fold names those records in the doc's notes —
+    this fold only counts.
     """
     if audit_path is None:
         return None
@@ -609,10 +644,22 @@ def _sidecar_versions(audit_path: Path | None) -> dict | None:
             continue  # not a versioned write record — nothing to count
         action = rec.get("action")
         if action in DEVICE_WRITE_ACTIONS:
+            pid = rec.get("placement_id")
             device_id = rec.get("device_id")
-            if isinstance(device_id, str) and device_id.strip():
-                if version > devices.get(device_id, DEVICE_VERSION_DEFAULT):
-                    devices[device_id] = version
+            # The counter tracks exactly what the twin's fold applies:
+            # a device_id AND a placement_id, both non-empty. A record
+            # missing either is malformed to the twin — counting it
+            # here would make the 409 name a version the doc never
+            # reached. (No placement_id: pre-UUID legacy — it keys no
+            # item.)
+            if isinstance(pid, str) and pid.strip() \
+                    and isinstance(device_id, str) and device_id.strip():
+                if version > devices.get(pid, DEVICE_VERSION_DEFAULT):
+                    devices[pid] = version
+            # No placement_id: pre-UUID legacy — it keys no item. The
+            # edge refuses shapeless writes with a 400, so nothing
+            # legacy can arrive here again; the twin's fold counts it
+            # in the doc's notes.
         elif action in USER_WRITE_ACTIONS:
             username = rec.get("username")
             if isinstance(username, str) and username.strip():
@@ -1306,6 +1353,14 @@ def decide(method: str, auth_header: str | None, path: str,
         # and the staleness check follow.
         if path == "/v1/devices/placements":
             fields, err = _validate_device_write(body)
+            if err is None and fields["action"] == "place":
+                # Mike's ruling (2026-12-29): every floor item is a
+                # UUID. place CREATES the item — the edge mints its
+                # identity; re-placing a removed device is a NEW item
+                # by construction, so its version counter restarts at
+                # 0 and the old item's masked history can never
+                # collide with the fresh one.
+                fields["placement_id"] = str(uuid.uuid4())
         else:  # "/v1/users"
             fields, err = _validate_user_write(body, policies)
         if err is not None:
@@ -1320,12 +1375,15 @@ def decide(method: str, auth_header: str | None, path: str,
             return row(subject, action, "refused", 503,
                        {"error": "unavailable", "detail": detail,
                         "subject": subject, "action": action}, detail)
-        if "device_id" in fields:
-            kind, ident = "device", fields["device_id"]
-            current = versions["devices"].get(ident, DEVICE_VERSION_DEFAULT)
-        else:
+        if "username" in fields:
             kind, ident = "user", fields["username"]
             current = versions["users"]
+        else:
+            # The device lane's identity is the ITEM's UUID — the
+            # counter lives per placement_id, never per device_id:
+            # two items announcing the same device never collide.
+            kind, ident = "item", fields["placement_id"]
+            current = versions["devices"].get(ident, DEVICE_VERSION_DEFAULT)
         if fields["base_version"] != current:
             detail = (f"stale base_version: the write names "
                       f"{fields['base_version']}, but {kind} {ident!r} is "

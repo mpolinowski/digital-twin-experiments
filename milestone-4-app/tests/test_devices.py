@@ -41,15 +41,18 @@ def records():
 def placements_seed(tmp_path):
     """A placements seed with one placed device, for fold tests."""
     doc = devices.load_placements()
-    doc["placements"] = [{"device_id": "TMP-01",
+    doc["placements"] = [{"placement_id": "TMP-01",   # seed ids are data:
+                          # the fold keys on the string, UUID or not
+                          "device_id": "TMP-01",
                           "point": {"x": 1.0, "y": 0.5},
                           "profile_id": "cold-store-temp",
                           "config": None, "version": 1}]
     return doc
 
 
-def _place_record(device_id, point, version, **extra):
+def _place_record(device_id, point, version, placement_id=None, **extra):
     rec = {"action": "place", "device_id": device_id,
+           "placement_id": placement_id or f"pid-{device_id.lower()}",
            "point": point, "version": version, "origin": "ui"}
     rec.update(extra)
     return rec
@@ -207,27 +210,93 @@ def test_scan_default_rules_come_from_the_packaged_doc():
 def test_fold_placements_applies_writes_in_order(placements_seed):
     rooms = placements_seed["rooms"]
     grid = placements_seed["snap_grid_m"]
+    seed_pid = placements_seed["placements"][0]["placement_id"]
     writes = [
         _place_record("TMP-02", {"x": -2.0, "y": 2.5}, 1),   # cold_store
         _place_record("TMP-03", {"x": 10.0, "y": 10.0}, 1),  # nowhere
         {"action": "move", "device_id": "TMP-01",
+         "placement_id": seed_pid,
          "point": {"x": 2.0, "y": 0.5}, "version": 2},
         {"action": "config", "device_id": "TMP-02",
+         "placement_id": "pid-tmp-02",
          "config": {"alarm": {"min": 0.0, "max": 10.0}}, "version": 2},
-        {"action": "remove", "device_id": "TMP-03", "version": 2},
+        {"action": "remove", "device_id": "TMP-03",
+         "placement_id": "pid-tmp-03", "version": 2},
     ]
     placed = devices.fold_placements(placements_seed, writes, rooms, grid)
-    by_id = {p["device_id"]: p for p in placed}
-    # place adds, move updates the point (room re-derived), config updates
-    # the config, remove deletes:
-    assert by_id["TMP-01"]["point"] == {"x": 2.0, "y": 0.5}
-    assert by_id["TMP-01"]["room"] == "cut"
-    assert by_id["TMP-02"]["room"] == "cold_store"     # (-2.0, 2.5) is in it
-    assert by_id["TMP-02"]["config"] == {"alarm": {"min": 0.0, "max": 10.0}}
-    assert "TMP-03" not in by_id
+    by_pid = {p["placement_id"]: p for p in placed}
+    # Identity is the ITEM's UUID (Mike's ruling): writes key on
+    # placement_id, and place adds, move updates the point (room
+    # re-derived), config updates the config, remove deletes:
+    assert by_pid[seed_pid]["point"] == {"x": 2.0, "y": 0.5}
+    assert by_pid[seed_pid]["room"] == "cut"
+    assert by_pid["pid-tmp-02"]["room"] == "cold_store"  # (-2.0, 2.5) in it
+    assert by_pid["pid-tmp-02"]["config"] == {"alarm": {"min": 0.0, "max": 10.0}}
+    assert "pid-tmp-03" not in by_pid
+    # AND every record carries both identities — the item's UUID and
+    # the device NBIRTH announced:
+    for p in placed:
+        assert p["placement_id"] and p["device_id"]
     # The room is DERIVED, never stored twice:
     for p in placed:
         assert "room" in p and "room" not in p.get("point", {})
+
+
+def test_remove_masks_the_item_and_its_history(placements_seed):
+    # Mike's ruling (2026-12-29): remove deletes the item AND its
+    # history; re-placing the same device is a NEW item with a fresh
+    # counter. The journal stays append-only — the masking is the
+    # fold's, at read time.
+    rooms = placements_seed["rooms"]
+    grid = placements_seed["snap_grid_m"]
+    writes = [
+        _place_record("TMP-07", {"x": -2.0, "y": 2.5}, 1, placement_id="pid-a"),
+        {"action": "move", "device_id": "TMP-07", "placement_id": "pid-a",
+         "point": {"x": -1.5, "y": 2.5}, "version": 2},
+        {"action": "config", "device_id": "TMP-07", "placement_id": "pid-a",
+         "config": {"alarm": {"max": 8.0}}, "version": 3},
+        {"action": "remove", "device_id": "TMP-07", "placement_id": "pid-a",
+         "version": 4},
+        # Late writes against the removed item: masked, never applied:
+        {"action": "move", "device_id": "TMP-07", "placement_id": "pid-a",
+         "point": {"x": 0.0, "y": 0.0}, "version": 5},
+    ]
+    placed = {p["placement_id"]: p
+              for p in devices.fold_placements(placements_seed, writes,
+                                               rooms, grid)}
+    # The removed item is GONE — point, config, history, all of it:
+    assert "pid-a" not in placed
+
+    # WHEN the same device is placed again (a NEW item, fresh counter):
+    again = _place_record("TMP-07", {"x": 3.0, "y": 0.5}, 1,
+                          placement_id="pid-b")
+    placed = {p["placement_id"]: p
+              for p in devices.fold_placements(placements_seed,
+                                               writes + [again],
+                                               rooms, grid)}
+    # THEN the new item starts clean at version 1 — the old item's
+    # counter can never collide with it (the dead end is gone):
+    assert "pid-a" not in placed
+    assert placed["pid-b"]["version"] == 1
+    assert placed["pid-b"]["point"] == {"x": 3.0, "y": 0.5}
+    assert placed["pid-b"]["config"] is None
+
+
+def test_fold_writes_masks_legacy_records_without_placement_id(tmp_path):
+    # Sidecar records predating Mike's UUID ruling carry device_id
+    # only: they key no item — counted and named in the doc's notes,
+    # never guessed into a placement.
+    sidecar = tmp_path / "audit.jsonl"
+    sidecar.write_text(
+        json.dumps({"action": "place", "device_id": "TMP-01",
+                    "point": {"x": 1.0, "y": 0.5}, "version": 1}) + "\n"
+        + json.dumps({"action": "move", "device_id": "TMP-01",
+                      "point": {"x": 2.0, "y": 0.5}, "version": 2}) + "\n",
+        encoding="utf-8")
+    device_writes, user_writes, skipped = devices._fold_writes(sidecar)
+    assert device_writes == []
+    assert user_writes == []
+    assert skipped["placements"] == 2
 
 
 def test_fold_placements_flags_off_grid_points(placements_seed):
@@ -415,7 +484,8 @@ def test_read_devices_joins_live_readings_by_room_and_metric(records):
     # GIVEN a placed device in cold_store with a temp_c profile, and the
     # canonical log's own telemetry_read records for cold_store/temp_c:
     seed = devices.load_placements()
-    seed["placements"] = [{"device_id": "TMP-01",
+    seed["placements"] = [{"placement_id": "TMP-01",   # seed keys on UUID
+                           "device_id": "TMP-01",
                            "point": {"x": -2.0, "y": 2.5},
                            "profile_id": "cold-store-temp",
                            "config": None, "version": 1}]

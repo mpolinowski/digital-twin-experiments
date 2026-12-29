@@ -27,6 +27,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 import pytest
@@ -430,7 +431,26 @@ def test_device_write_decision_matrix_is_pure(policies, tokens):
                          "point": {"x": 0, "y": 0}, "base_version": 0,
                          "config": [1, 2]}),
              "'config' must be an object"),
+            # Mike's ruling (2026-12-29): place starts a NEW item —
+            # the base is always 0; anything else is a re-place, and a
+            # re-place of a removed device is a NEW place, not an edit:
+            (json.dumps({"action": "place", "device_id": "x",
+                         "point": {"x": 0, "y": 0}, "base_version": 3}),
+             "'base_version' must be 0 for a place"),
+            # move/config/remove NAME the floor item by its UUID —
+            # a write without one (or with a non-UUID one) keys nothing:
+            (json.dumps({"action": "move", "device_id": "x",
+                         "point": {"x": 1, "y": 1}, "base_version": 1}),
+             "names the floor item by 'placement_id'"),
             (json.dumps({"action": "config", "device_id": "x",
+                         "placement_id": "not-a-uuid",
+                         "config": {"alarm": {}}, "base_version": 1}),
+             "names the floor item by 'placement_id'"),
+            (json.dumps({"action": "remove", "device_id": "x",
+                         "base_version": 1}),
+             "names the floor item by 'placement_id'"),
+            (json.dumps({"action": "config", "device_id": "x",
+                         "placement_id": str(uuid.uuid4()),
                          "base_version": 0}),
              "a config write needs 'config' to be an object"),
     ]:
@@ -450,17 +470,24 @@ def test_device_write_decision_matrix_is_pure(policies, tokens):
     assert no_lane["status"] == 503
     assert "audit sidecar" in no_lane["payload"]["detail"]
 
-    # WHEN the base is stale (the doc moved on since the client read it):
+    # WHEN the base is stale — place can NEVER be stale (it starts a
+    # NEW item, always at 0), so the stale vector is move: the doc
+    # moved on since the client read it:
+    stale_pid = str(uuid.uuid4())
     stale = gateway.decide("POST", "Bearer tok-ops",
                            "/v1/devices/placements", policies, tokens,
-                           DEVICE_PLACE_BODY,
-                           versions={"devices": {"wc-01": 3}, "users": 1})
-    # THEN 409 naming the CURRENT version — the client re-reads and
-    # retries; the edge records no stale write:
+                           json.dumps({"action": "move", "device_id": "wc-01",
+                                       "placement_id": stale_pid,
+                                       "point": {"x": 4.0, "y": 0.5},
+                                       "base_version": 1}),
+                           versions={"devices": {stale_pid: 3}, "users": 1})
+    # THEN 409 naming the CURRENT version of the ITEM — the client
+    # re-reads and retries; the edge records no stale write:
     assert stale["status"] == 409
     assert stale["log"]["decision"] == "conflict"
     assert "stale base_version" in stale["payload"]["detail"]
-    assert "version 3" in stale["payload"]["detail"]
+    assert f"item {stale_pid!r} is at version 3" \
+        in stale["payload"]["detail"]
 
     # WHEN ops posts a well-formed place against a fresh lane:
     granted = gateway.decide("POST", "Bearer tok-ops",
@@ -478,11 +505,25 @@ def test_device_write_decision_matrix_is_pure(policies, tokens):
     assert record["version"] == 1
     assert record["origin"] == "ui"
     assert record["at"], "the edge stamps the clock, not the client"
+    # AND the item's UUID is MINTED by the edge (Mike's ruling): a
+    # client-sent placement_id on place is ignored, server authority:
+    invented = str(uuid.uuid4())
+    minted = gateway.decide("POST", "Bearer tok-ops",
+                            "/v1/devices/placements", policies, tokens,
+                            json.dumps({"action": "place", "device_id": "wc-01",
+                                        "point": {"x": 3.0, "y": 0.5},
+                                        "base_version": 0,
+                                        "placement_id": invented}),
+                            versions=FRESH_VERSIONS)
+    assert minted["status"] == 201
+    assert minted["payload"]["placement_id"] != invented
+    assert gateway._is_uuid(minted["payload"]["placement_id"])
     assert granted["log"]["decision"] == "allow"
     assert granted["log"]["action"] == "write:devices"
 
-    # AND the counter is per-device: another device's write does not
-    # collide (each device starts at 0 — the seeds place nobody):
+    # AND the counter is per-ITEM: two places of the SAME device never
+    # collide, and a third item's high counter does not touch either
+    # (each new item starts at 0 — the seeds place nobody):
     other = json.dumps({"action": "place", "device_id": "pin-02",
                         "point": {"x": 0.25, "y": -1.25},
                         "base_version": 0})
@@ -614,47 +655,68 @@ def test_sidecar_versions_fold_is_honest(tmp_path, capsys):
     def line(**rec):
         return json.dumps(rec) + "\n"
 
+    # Mike's ruling (2026-12-29): every device write carries the ITEM's
+    # UUID; the counter lives per placement_id, never per device_id.
+    pid_a, pid_b = str(uuid.uuid4()), str(uuid.uuid4())
     lane.write_text(
         line(action="ack", target={"kind": "violation", "id": "x#1"},
              actor="ops", origin="ui")          # O4: not a version
-        + line(action="place", device_id="wc-01", version=1)
-        + line(action="place", device_id="pin-02", version=1)
-        + line(action="config", device_id="wc-01", version=2)
-        + line(action="remove", device_id="pin-02", version=3)
-        + line(action="place", device_id="wc-01", version=4)
+        + line(action="place", device_id="wc-01", placement_id=pid_a,
+               version=1)
+        + line(action="place", device_id="pin-02", placement_id=pid_b,
+               version=1)
+        + line(action="config", device_id="wc-01", placement_id=pid_a,
+               version=2)
+        + line(action="remove", device_id="pin-02", placement_id=pid_b,
+               version=3)
+        + line(action="place", device_id="wc-01", placement_id=pid_a,
+               version=4)
+        # Pre-UUID legacy: keys no item, contributes no version — the
+        # twin's fold counts it in the doc's notes; this fold only
+        # counts:
+        + line(action="place", device_id="ghost", version=9)
         + line(action="add", username="mia", version=2)
         + line(action="rename", username="mia", version=3),
         encoding="utf-8")
-    # THEN the MAX per device across ALL records — including the
-    # removed one, whose counter still advanced (re-placing needs the
-    # current base) — and the doc-level users counter:
+    # THEN the MAX per ITEM across ALL records — including the removed
+    # one (the journal IS the version history; a re-place mints a NEW
+    # UUID, so its old counter can never collide) — and the doc-level
+    # users counter:
     assert gateway._sidecar_versions(lane) == {
-        "devices": {"wc-01": 4, "pin-02": 3}, "users": 3}
+        "devices": {pid_a: 4, pid_b: 3}, "users": 3}
 
     # Malformed shapes contribute nothing — the twin's fold names them
     # in the doc's notes; this fold only counts versions:
+    pid_ok = str(uuid.uuid4())
     lane.write_text(
-        line(action="place", device_id="wc-01", version=0)      # < 1
-        + line(action="place", device_id="wc-01", version=True)  # bool
-        + line(action="place", device_id="", version=2)          # empty id
+        line(action="place", device_id="wc-01", placement_id=pid_a,
+             version=0)                                          # < 1
+        + line(action="place", device_id="wc-01", placement_id=pid_a,
+               version=True)  # bool
+        + line(action="place", device_id="", placement_id=pid_a,
+               version=2)          # empty id
         + '[1,2]\n'                                              # not dict
-        + line(action="place", device_id="ok-01", version=1),
+        + line(action="place", device_id="ok-01", placement_id=pid_ok,
+               version=1),
         encoding="utf-8")
     assert gateway._sidecar_versions(lane) == {
-        "devices": {"ok-01": 1}, "users": 1}
+        "devices": {pid_ok: 1}, "users": 1}
 
     # A torn LAST line (mid-write flush remnant): dropped with a
     # warning, the fold still answers from what committed:
-    lane.write_text(line(action="place", device_id="wc-01", version=1)
+    lane.write_text(line(action="place", device_id="wc-01",
+                         placement_id=pid_a, version=1)
                     + '{"action": "place", "devi', encoding="utf-8")
     assert gateway._sidecar_versions(lane) == {
-        "devices": {"wc-01": 1}, "users": 1}
+        "devices": {pid_a: 1}, "users": 1}
     assert "torn last line" in capsys.readouterr().err
 
     # Corruption ANYWHERE ELSE is a real hole — the lane refuses:
-    lane.write_text(line(action="place", device_id="a", version=1)
+    lane.write_text(line(action="place", device_id="a", placement_id=pid_a,
+                         version=1)
                     + "{broken mid-file}\n"
-                    + line(action="place", device_id="b", version=2),
+                    + line(action="place", device_id="b", placement_id=pid_b,
+                           version=2),
                     encoding="utf-8")
     assert gateway._sidecar_versions(lane) is None
     assert "corrupt" in capsys.readouterr().err
@@ -877,10 +939,12 @@ def test_narrow_write_end_to_end_and_the_sacred_log_untouched(
 def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
         policies, tokens, tmp_path):
     # The O7 hard proof, over real sockets: a placement lands in the
-    # audit sidecar, the twin folds it back through /v1/devices (room
-    # DERIVED, never stored twice), a stale base is a 409 naming the
-    # current version, a user lands on the roster — and the canonical
-    # log's sha256 is IDENTICAL before and after all of it.
+    # audit sidecar with the edge-minted item UUID, the twin folds it
+    # back through /v1/devices (room DERIVED, never stored twice), a
+    # stale base is a 409 naming the current version, REMOVE masks the
+    # item AND its history, re-placing the same device is a NEW item
+    # with a fresh counter, a user lands on the roster — and the
+    # canonical log's sha256 is IDENTICAL before and after all of it.
     import hashlib
     canonical_before = hashlib.sha256(M1_LOG.read_bytes()).hexdigest()
 
@@ -907,10 +971,13 @@ def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
         status, record = _post(f"{base}/v1/devices/placements", "tok-ops",
                                place)
         # THEN the 201 IS the audit row — version = base + 1, provenance
-        # kept, promised only once on disk:
+        # kept, the item's UUID MINTED by the edge, promised only once
+        # on disk:
         assert status == 201
         assert record["version"] == 1 and record["base_version"] == 0
         assert record["origin"] == "ui" and record["actor"] == "ops"
+        pid = record["placement_id"]
+        assert gateway._is_uuid(pid)
         lines = lane.read_text(encoding="utf-8").splitlines()
         assert len(lines) == 1 and json.loads(lines[0]) == record
 
@@ -920,26 +987,60 @@ def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
         assert status == 200
         placed = doc["devices"]["placed"]
         assert [p["device_id"] for p in placed] == ["wc-01"]
+        assert placed[0]["placement_id"] == pid
         assert placed[0]["room"] == "canning"
         assert placed[0]["grid_aligned"] is True
         assert placed[0]["version"] == 1
 
-        # WHEN the same client places again against the base it read
-        # (the doc moved under it):
+        # WHEN a client moves it against a STALE base (place can never
+        # go stale — it always starts a NEW item at 0 — so move is the
+        # stale vector):
+        stale_move = json.dumps({"action": "move", "device_id": "wc-01",
+                                 "placement_id": pid,
+                                 "point": {"x": 3.25, "y": 0.75},
+                                 "base_version": 0})
         status, payload = _post(f"{base}/v1/devices/placements", "tok-ops",
-                                place)
-        # THEN 409 naming the CURRENT version — no stale write lands:
+                                stale_move)
+        # THEN 409 naming the CURRENT version of the ITEM — no stale
+        # write lands:
         assert status == 409
-        assert "version 1" in payload["detail"]
+        assert f"item {pid!r} is at version 1" in payload["detail"]
         assert len(lane.read_text(encoding="utf-8").splitlines()) == 1
 
         # WHEN ops moves it against the CURRENT base:
         move = json.dumps({"action": "move", "device_id": "wc-01",
+                           "placement_id": pid,
                            "point": {"x": 3.25, "y": 0.75},
                            "base_version": 1})
         status, record = _post(f"{base}/v1/devices/placements", "tok-ops",
                                move)
         assert status == 201 and record["version"] == 2
+
+        # WHEN ops removes the item (Mike's ruling: remove deletes the
+        # item AND its history — the journal stays append-only, the
+        # masking is the fold's):
+        remove = json.dumps({"action": "remove", "device_id": "wc-01",
+                             "placement_id": pid, "base_version": 2})
+        status, record = _post(f"{base}/v1/devices/placements", "tok-ops",
+                               remove)
+        assert status == 201 and record["version"] == 3
+        # THEN the twin serves an EMPTY floor — the removed item's
+        # place/move history never surfaces again:
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        assert doc["devices"]["placed"] == []
+
+        # AND re-placing the SAME device is a NEW item — fresh UUID,
+        # fresh counter starting at 0 (the dead end is gone):
+        status, record = _post(f"{base}/v1/devices/placements", "tok-ops",
+                               place)
+        assert status == 201
+        assert record["placement_id"] != pid
+        assert record["version"] == 1
+        status, doc = _get(f"{base}/v1/devices", "tok-ops")
+        placed = doc["devices"]["placed"]
+        assert [p["device_id"] for p in placed] == ["wc-01"]
+        assert placed[0]["placement_id"] == record["placement_id"]
+        assert placed[0]["version"] == 1
 
         # AND a user lands on the roster through the OTHER lane — the
         # doc-level counter starts at the seed's 1:
@@ -955,8 +1056,9 @@ def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
         assert status == 403
         status, _ = _post(f"{base}/v1/users", "tok-con", USER_ADD_BODY)
         assert status == 403
-        # THEN the lane did NOT grow — three records, nothing more:
-        assert len(lane.read_text(encoding="utf-8").splitlines()) == 3
+        # THEN the lane did NOT grow — five records (place, move,
+        # remove, re-place, user), nothing more:
+        assert len(lane.read_text(encoding="utf-8").splitlines()) == 5
 
         # AND the canonical log is untouched — the sha256 proof:
         assert hashlib.sha256(M1_LOG.read_bytes()).hexdigest() \

@@ -16,5 +16,5 @@
     "order_office": [-0.1, 1.5, 2.1, 3.7]
   },
   "placements": [],
-  "placements_note": "Empty seed on purpose: the first sensor placement is the first sensor placement — nobody invents one. Runtime state folds over this seed from the gateway's audit sidecar (write:devices records: place/move/remove), each carrying the base_version it was written against; the fold rejects a stale base by naming the current version. The stored record holds the POINT only — the room is DERIVED by containment at read time, never stored twice."
+  "placements_note": "Empty seed on purpose: the first sensor placement is the first sensor placement — nobody invents one. Runtime state folds over this seed from the gateway's audit sidecar (write:devices records: place/move/remove), each carrying the base_version it was written against; the fold rejects a stale base by naming the current version. Every placement is a floor ITEM with its own UUID (placement_id, Mike's ruling 2026-12-29) — minted by the gateway at place time; a seed placement, if ever added, must carry one. remove masks the item AND its write history (the journal stays append-only — nothing rewrites it); re-placing the same device_id is a NEW item with a fresh version counter. The stored record holds the POINT only — the room is DERIVED by containment at read time, never stored twice."
 }

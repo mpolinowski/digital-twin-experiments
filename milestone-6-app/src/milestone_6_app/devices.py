@@ -23,6 +23,15 @@ The canonical log contributes exactly one thing: live READINGS
 never written — its sha256 is identical before and after every
 placement, user, and config change in the history of this stack.
 
+Identity (Mike's ruling, 2026-12-29): a floor item is a placement UUID
+(``placement_id``), not a ``device_id`` — NBIRTH announces the device,
+the human's place creates the item, and the edge mints its identity.
+``remove`` deletes the item AND masks its write history: the journal
+stays append-only (nothing rewrites it), but a removed item's records
+never surface again. Re-placing the same device is a NEW item with a
+fresh version counter — the re-placement dead end is gone by
+construction.
+
 The emitter (``m6-devices emit``) stands in for the Sparkplug NBIRTH
 source the plant does not have yet (the wire is an INSTAR camera — no
 births on it). Synthetic births for the live chain are Mike-approved
@@ -173,7 +182,13 @@ def _fold_writes(audit_path: str | Path | None) -> tuple[list, list, dict]:
         known_version = (isinstance(version, int) and not isinstance(version, bool)
                          and version >= 1)
         if action in DEVICE_WRITE_ACTIONS and isinstance(rec.get("device_id"), str) \
-                and rec["device_id"].strip() and known_version:
+                and rec["device_id"].strip() and known_version \
+                and isinstance(rec.get("placement_id"), str) \
+                and rec["placement_id"].strip():
+            # placement_id is part of the lane's shape (Mike's ruling:
+            # every floor item is a UUID). A device write without one is
+            # pre-UUID legacy — counted and named in the doc's notes,
+            # never keyed into an item.
             device_writes.append(rec)
         elif action in USER_WRITE_ACTIONS and isinstance(rec.get("username"), str) \
                 and rec["username"].strip() and known_version:
@@ -218,43 +233,54 @@ def fold_placements(seed: dict, writes: list[dict], rooms: dict,
                     grid: float) -> list[dict]:
     """Apply device writes over the seed, in sidecar order.
 
-    place adds, move updates the point, config updates the config,
-    remove deletes — a removed device's version still advanced (the
-    fold never resurrects a ghost: re-placing needs the CURRENT base).
-    The stored record holds the POINT only; the room is DERIVED here,
-    never stored twice.
+    Identity is the placement's UUID (Mike's ruling, 2026-12-29): a
+    floor item is a ``placement_id``, not a ``device_id`` — NBIRTH
+    announces the device, the human's place creates the item. place
+    adds, move updates the point, config updates the config, remove
+    deletes the item AND masks its write history: the journal stays
+    append-only (nothing rewrites it), but a removed item's records
+    never surface again — not even a late move/config against it.
+    Re-placing the same ``device_id`` is a NEW item with a fresh
+    version counter. Writes without a ``placement_id`` key nothing
+    (legacy records are counted in the doc's notes, never guessed
+    into an item). The stored record holds the POINT only; the room
+    is DERIVED here, never stored twice.
     """
-    state: dict[str, dict] = {
-        p["device_id"]: dict(p) for p in seed.get("placements", [])
-        if isinstance(p, dict) and isinstance(p.get("device_id"), str)
-    }
+    state: dict[str, dict] = {}
+    for p in seed.get("placements", []):
+        pid = p.get("placement_id") if isinstance(p, dict) else None
+        if isinstance(pid, str) and pid.strip():
+            state[pid] = dict(p)
     for w in writes:
-        device_id = w["device_id"]
+        pid = w.get("placement_id")
+        if not isinstance(pid, str) or not pid.strip():
+            continue  # shapeless / legacy — keys no item, ever
         action = w["action"]
         if action == "place":
             point = w.get("point")
             if not isinstance(point, dict):
                 continue
-            state[device_id] = {"device_id": device_id,
-                                "point": {"x": point.get("x"),
-                                          "y": point.get("y")},
-                                "profile_id": w.get("profile_id"),
-                                "config": w.get("config"),
-                                "version": w["version"]}
+            state[pid] = {"placement_id": pid,
+                          "device_id": w["device_id"],
+                          "point": {"x": point.get("x"),
+                                    "y": point.get("y")},
+                          "profile_id": w.get("profile_id"),
+                          "config": w.get("config"),
+                          "version": w["version"]}
         elif action == "move":
-            if device_id in state and isinstance(w.get("point"), dict):
-                state[device_id]["point"] = {"x": w["point"].get("x"),
-                                             "y": w["point"].get("y")}
-                state[device_id]["version"] = w["version"]
+            if pid in state and isinstance(w.get("point"), dict):
+                state[pid]["point"] = {"x": w["point"].get("x"),
+                                       "y": w["point"].get("y")}
+                state[pid]["version"] = w["version"]
         elif action == "config":
-            if device_id in state and isinstance(w.get("config"), dict):
-                state[device_id]["config"] = w["config"]
-                state[device_id]["version"] = w["version"]
+            if pid in state and isinstance(w.get("config"), dict):
+                state[pid]["config"] = w["config"]
+                state[pid]["version"] = w["version"]
         elif action == "remove":
-            state.pop(device_id, None)
+            state.pop(pid, None)
     out = []
-    for device_id in sorted(state):
-        record = state[device_id]
+    for pid in sorted(state):
+        record = state[pid]
         record["room"] = room_for(record["point"], rooms)
         record["grid_aligned"] = _grid_aligned(record["point"], grid)
         out.append(record)
