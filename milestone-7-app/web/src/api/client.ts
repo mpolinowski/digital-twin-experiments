@@ -285,3 +285,137 @@ export interface HierarchyResponse {
   hierarchy_version: string | number | null;
   registry_version: string | number | null;
 }
+
+// ---------------------------------------------------------------------------
+// Devices (O7) — the device lane: discovery, placement, profiles, users.
+// Types mirror the fold's output byte for byte; the client renders WHAT
+// ARRIVES, absent lanes stay absent.
+// ---------------------------------------------------------------------------
+
+/** One readout a profile declares. ``alarm`` is the allowed range in
+ * ThingBoard alarm-condition shape — data, not code; a device's own
+ * config override replaces it. */
+export interface ProfileReadout {
+  metric: string;
+  primitive: string;
+  unit?: string;
+  min?: number;
+  max?: number;
+  alarm?: { min?: number; max?: number; note?: string };
+}
+
+export interface DeviceProfile {
+  id: string;
+  name: string;
+  readouts: ProfileReadout[];
+  controls: unknown[];
+  note?: string;
+}
+
+/** One metric of a discovered device after auto-binding. ``binding`` is
+ * null for a metric no profile declares — named, never guessed. */
+export interface DiscoveredMetric {
+  name: string;
+  topic: string;
+  binding: {
+    profile: string;
+    primitive?: string;
+    unit?: string;
+    min?: number;
+    max?: number;
+  } | null;
+}
+
+export interface DiscoveredDevice {
+  device_id: string;
+  discovered_at: string | null;
+  emitter: string;
+  metrics: DiscoveredMetric[];
+  /** Best match: most bound metrics; ties go to the earlier profile. */
+  profile: string | null;
+  /** Metric names that bound to nothing — named, not guessed. */
+  unbound: string[];
+}
+
+/** A placed device. ``room`` is DERIVED from point containment (never
+ * stored twice); ``readings`` joins the room's telemetry zone against
+ * the profile's metric names — a missing reading is not a zero, so its
+ * key is simply absent. ``version`` is the optimistic-concurrency
+ * counter: the ``base_version`` the next write must carry. */
+export interface PlacedDevice {
+  device_id: string;
+  point: { x: number; y: number };
+  profile_id: string | null;
+  config: Record<string, unknown> | null;
+  version: number;
+  room: string | null;
+  readings: Record<
+    string,
+    { value: unknown; ts: string; line: number }
+  >;
+}
+
+/** One user of the roster — level is the shell's offer, subject is the
+ * gateway's real decision (O7 settles O3's subject-mapping question). */
+export interface DeviceUser {
+  username: string;
+  level: string;
+  subject: string;
+}
+
+/** The doc's honest reasons for anything missing — every lane that
+ * stays empty says WHY, in words. */
+export interface DevicesNotes {
+  writes: string;
+  discovered: string;
+  discovered_skipped?: string;
+  users_unapplied?: string;
+  sidecar_skipped?: Record<string, number>;
+}
+
+/** The /v1/devices doc — the device lane as a pure fold. ``levels``,
+ * ``bindable_subjects`` and ``users_version`` are the users menu's
+ * vocabulary: dropdowns fill from the wire, and the write body's
+ * ``base_version`` comes from the doc, so the edge agrees on every
+ * number. */
+export interface DevicesResponse {
+  devices: {
+    discovered: DiscoveredDevice[];
+    placed: PlacedDevice[];
+    profiles: DeviceProfile[];
+    users: DeviceUser[];
+    notifications: { enabled: boolean; note?: string } | null;
+    levels: string[];
+    bindable_subjects: string[] | null;
+    users_version: number;
+    snap_grid_m: number;
+    notes: DevicesNotes;
+  };
+}
+
+/** The device write body (O7) — the gateway's write:devices contract.
+ * ``base_version`` is the optimistic-concurrency token: the version the
+ * client last saw; a stale base is refused with 409 naming the current
+ * one. ``point`` rides place/move, ``config`` is required for config,
+ * ``profile_id`` is optional at place. */
+export interface DeviceWriteBody {
+  action: "place" | "move" | "remove" | "config";
+  device_id: string;
+  base_version: number;
+  point?: { x: number; y: number };
+  profile_id?: string;
+  config?: Record<string, unknown>;
+}
+
+/** The user write body (O7) — the gateway's write:users contract.
+ * ``base_version`` is the users doc's version (the doc's
+ * ``users_version``); ``level``/``subject`` ride add, ``new_username``
+ * rides rename. */
+export interface UserWriteBody {
+  action: "add" | "rename" | "remove";
+  username: string;
+  base_version: number;
+  level?: string;
+  subject?: string;
+  new_username?: string;
+}

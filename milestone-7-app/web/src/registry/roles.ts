@@ -58,6 +58,13 @@ export const CAPABILITY_RUNG = {
   // with its reason, because a vanished Approve is how people miss rows).
   "rec:approve": "control",
   "sim:run": "configure",
+  // O7: placing/configuring devices and managing users is the Engineer's
+  // job — the spec's own words ("the Engineer makes it placed and
+  // configured"), the same rung as sim:run. The edge decides FOR REAL
+  // (write:devices / write:users, both held by ops in policies.json);
+  // this keeps the offered surface honest (absent, never greyed).
+  "device:write": "configure",
+  "user:write": "configure",
 } as const;
 export type Capability = keyof typeof CAPABILITY_RUNG;
 
