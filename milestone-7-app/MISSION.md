@@ -314,6 +314,86 @@ tagging spot-check · what-if report open in UI · deviation curve screenshot.
 
 ---
 
+### O7 — Devices are onboarded by a human, not by a config file
+
+**One idea:** Sparkplug NBIRTH makes a device *known*; the Engineer makes it
+*placed and configured*. Discovery proposes, the human disposes, and the log
+records both halves.
+
+*Lands:* the production-readiness bundle Mike approved 2026-12-29 after the
+DigiTwin-platforms survey (NBIRTH registration, edit-mode placement, sensor
+profiles, alarms-as-data, users menu). The backend half is Mike-approved
+scope changes, flagged here per the perception-health precedent — the twin
+stays read-only; every write terminates at the gateway's audit sidecar.
+
+- [ ] **Discovery without typing topics.** NBIRTH/DBIRTH-derived devices
+      appear in an *Add device* dialogue (edit mode): newest-discovered on
+      top, assigned devices pinned at the bottom. Sparkplug carries metric
+      names + datatypes, so read primitives (float/int/str/bool, snapshot)
+      are auto-detected at discovery — the user binds metric → primitive,
+      never types a topic.
+- [ ] **Placement on the floor.** Click a discovered device → click a spot
+      → snap to the raster grid. The placement record stores the *point*;
+      the room is **derived** by containment in the zone extents (one
+      source of truth — position and room can never disagree). Zone extents
+      live in the placements doc, **not** `zones.py`: the layout contract
+      is byte-pinned to m2 by the parity oracle and must not move here.
+- [ ] **Config pop-up on the icon.** Click the placed device's floor icon →
+      pop-up: allowed ranges, alert schedule, severity tiers, duration
+      debounce — flat JSON in the TB alarm-condition shape, no rule engine.
+      The side-nav copy is **deferred to Mike's UI review**; the side nav
+      stays untouched until that review lands.
+- [ ] **Profiles as user-authored data.** `profiles.json` in the repo:
+      users create their own profiles from the primitive set. Write
+      primitives (button/switch/slider) are accepted by the schema but the
+      actuation path is **gated and not built** — see scope notes.
+- [ ] **Alarms as data.** `alarms.py` consumes the rule doc with the same
+      pure-fold discipline it uses today; `WIP_AGE_LIMIT_MIN` and friends
+      become declared rules (severity tier + duration + schedule window),
+      not Python constants.
+- [ ] **Derived readouts carry `inputs_used`.** Every derived event states
+      the inputs it was folded from, beside its outputs — provenance for
+      the reasoning agent (opentwins worker pattern).
+- [ ] **Users menu.** Username per auth level (Viewer/Operator/Engineer,
+      bound to the gateway subject), add/delete/rename, notification option
+      **deactivated** (no notifier yet). Alert rules pick a user or group
+      from a dropdown. This also **settles O3's open subject-mapping
+      question**: users.json is the binding between UI roles and
+      policies.json subjects.
+- [ ] **Room co-membership as a fold.** The "temp sensor reads odd → check
+      its siblings in the same room" correlation is a pure fold over
+      placements + telemetry, never a second store.
+- [ ] **Config writes are optimistic.** Placement/config events carry
+      `base_version`; a stale base is rejected naming the current version.
+      No lock, no queue — both writes stay in the log, the second is told
+      it was stale.
+
+*Evidence:* placement round-trip (point → derived room → snap grid) ·
+NBIRTH → dialogue → place → configure chain live via CDP · sha256 of the
+canonical log identical after a config write (writes land only in the audit
+sidecar) · stale `base_version` rejected live · profile-validation +
+rule-doc tests · screenshots `milestone-7-app_o7_*`.
+
+**Scope changes (Mike-approved, 2026-12-29):** (1) m4 `read:devices` read
+route (discovered + placed + profiles) — own action, default-deny,
+contractor's narrow grant NOT widened; (2) gateway `write:devices`
+(placement + config), held by the ops subject, appended to the audit
+sidecar like alarm decisions; (3) m4 `alarms.py` rule-doc consumption;
+(4) `users.json` at the repo data tier.
+
+**Deferred / flagged (named so they don't leak in):** side-nav rework
+(Mike's review pending; merge when it lands) · TB-style node-script readout
+engine (unit conversion + cross-station sums ride the pure folds as
+profile-level derived fields; a Grafana/Zabbix datasource is a later seam) ·
+notifications (notifier deactivated) · **write-primitive actuation** — a
+switch that writes a setpoint to a real sensor is the control plane, the
+one place this stack says no by construction; the schema accepts it, the
+write path needs its own explicit approval · ack-lifecycle re-review (Mike
+hasn't reviewed it yet) · `base_version` kept as a one-field ceremony,
+droppable on Mike's word.
+
+---
+
 ## Exit test (whole app) — the non-technical walkthrough
 
 **One idea:** prove it works for the person it's built for.
@@ -399,7 +479,9 @@ Mike's is at the bottom.
    import gate. Review the specifier or restructure.
 3. **O3 — subject mapping.** Roles are UI scope today; the edge decides via
    subjects (ops/analytics/contractor/auditor). Making Viewer=contractor for
-   real API-level role difference is a scope change — Mike's call.
+   real API-level role difference is a scope change — Mike's call. *Settled
+   by O7's users.json when built (it binds UI roles to subjects); until then
+   the question stays open.*
 4. **O4 — UI-path sha re-run.** The sacred-log gate is curl-proven
    (`b828439a…`); re-run the hash through a **UI** ack when sim data lights
    the bell. Ties to the Exit staging decision below.
@@ -465,6 +547,10 @@ Remaining, in order:
    persona; screenshots land in `assets/` as `milestone-7-app_exit_*`.
 4. **Sign-offs** close O1–O6 in the verification log; then the root README
    milestone table gains its last row (conventions).
+5. **O7 — device onboarding** (approved 2026-12-29, spec above): build
+   after the sign-offs land, or in parallel — the Exit does not depend on
+   it. The side-nav items inside O7 stay frozen until Mike's UI review
+   lands and is merged.
 
 *Sources: `DRAFT.md` (roll-up) · `DESIGN.md` (UI catalog, 33/41 Nexus
 screenshots + 6 webm frames) · ROADMAP gap #7 · root README milestone graph.*
