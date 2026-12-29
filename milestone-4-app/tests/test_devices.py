@@ -373,6 +373,12 @@ def test_read_devices_without_any_stream_is_honest(tmp_path):
     assert lane["placed"] == []
     assert lane["users"] == []
     assert lane["snap_grid_m"] == 0.25
+    # The users-menu vocabulary rides the doc (O7): the seed's declared
+    # levels and bindable subjects, and the version floor — a fresh
+    # seed IS version 1, the same floor the gateway starts counting at.
+    assert lane["levels"] == devices.load_users()["levels"]
+    assert lane["bindable_subjects"] == devices.load_users()["bindable_subjects"]
+    assert lane["users_version"] == devices.USER_VERSION_DEFAULT == 1
 
 
 def test_read_devices_folds_placements_and_users(tmp_path):
@@ -381,7 +387,7 @@ def test_read_devices_folds_placements_and_users(tmp_path):
         json.dumps(_place_record("TMP-01", {"x": -2.0, "y": 2.5}, 1,
                                  profile_id="cold-store-temp")) + "\n"
         + json.dumps({"action": "add", "username": "mia", "level": "operator",
-                      "subject": "ops", "version": 1}) + "\n",
+                      "subject": "ops", "version": 2}) + "\n",
         encoding="utf-8")
     disc = tmp_path / "discovery.jsonl"
     disc.write_text(_birth_line("TMP-01", ["temp_c"],
@@ -396,6 +402,9 @@ def test_read_devices_folds_placements_and_users(tmp_path):
     # The user folded over the seed:
     assert lane["users"] == [{"username": "mia", "level": "operator",
                               "subject": "ops"}]
+    # users_version mirrors the gateway's fold — max of the version
+    # floor and every folded user record:
+    assert lane["users_version"] == 2
     # The discovered lane bound temp_c to the cold-store profile:
     assert lane["discovered"][0]["profile"] == "cold-store-temp"
     assert len(lane["discovered"]) == 1

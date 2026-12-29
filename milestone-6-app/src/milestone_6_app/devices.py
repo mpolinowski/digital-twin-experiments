@@ -51,6 +51,13 @@ USERS_PATH = DATA_DIR / "users.json"
 DEVICE_WRITE_ACTIONS = ("place", "move", "remove", "config")
 USER_WRITE_ACTIONS = ("add", "rename", "remove")
 
+# The users doc's version floor (O7): the seed IS version 1, and every
+# user write advances it. Mirrors the gateway's USER_VERSION_DEFAULT —
+# the doc's users_version and the edge's version count must agree, or
+# honest base_version writes start failing with 409s that name numbers
+# that were never true.
+USER_VERSION_DEFAULT = 1
+
 
 class DevicesError(ValueError):
     """A seed doc or a sidecar record broke the lane's contract."""
@@ -406,6 +413,12 @@ def read_devices(records: list, args: dict, *,
     matches a telemetry zone, the latest reading per bound metric —
     the live readout the side nav renders. No stream configured is an
     honest empty, named in notes; nothing here fabricates a device.
+
+    The users menu's vocabulary rides along (O7): the seed's ``levels``
+    and ``bindable_subjects`` (the UI's dropdowns fill from the wire,
+    never from a hand-copied seed) and ``users_version`` — the doc's
+    count of user writes, mirroring the gateway's version fold so the
+    UI's ``base_version`` and the edge's agree on every number.
     """
     profiles_doc = load_profiles(args.get("profiles_path"))
     placements_doc = load_placements(args.get("placements_path"))
@@ -467,6 +480,17 @@ def read_devices(records: list, args: dict, *,
     if any(skipped.values()):
         notes["sidecar_skipped"] = {k: v for k, v in skipped.items() if v}
 
+    # The users-menu vocabulary rides the doc (O7): levels and bindable
+    # subjects are the seed's declared options, so the UI fills its
+    # dropdowns from the wire — never by copying the seed by hand (two
+    # vocabularies, two sources of truth, guaranteed drift).
+    # users_version mirrors the gateway's _sidecar_versions users count
+    # (the max of USER_VERSION_DEFAULT and every folded user record's
+    # version — the same shape filter _fold_writes already applied), so
+    # the write body's base_version comes from the doc and the edge
+    # agrees on every number.
+    users_version = max([USER_VERSION_DEFAULT]
+                        + [w["version"] for w in user_writes])
     return {
         "devices": {
             "discovered": discovered,
@@ -474,6 +498,9 @@ def read_devices(records: list, args: dict, *,
             "profiles": profile_list,
             "users": roster,
             "notifications": users_doc.get("notifications"),
+            "levels": users_doc["levels"],
+            "bindable_subjects": users_doc.get("bindable_subjects"),
+            "users_version": users_version,
             "snap_grid_m": placements_doc["snap_grid_m"],
             "notes": notes,
         },
