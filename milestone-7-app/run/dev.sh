@@ -29,6 +29,14 @@ AUDIT_LANE="$REPO_ROOT/milestone-7-app/run/audit.jsonl"
 # records here; the twin's /v1/devices fold reads them via --discovery-log.
 # Same family as the audit lane — a run artifact, never the canonical log.
 DISCOVERY_LANE="$REPO_ROOT/milestone-7-app/run/discovery.jsonl"
+# The live telemetry lane (MISSION Next item 6): m4-live appends a
+# deterministic NOMINAL/DRIFT/RECOVERY cycle with real wall-clock stamps;
+# the twin folds it into the canonical records via --live-log, so the LIVE
+# toggle rides a moving tail. Same family again — a run artifact, never the
+# canonical log. The emitter seeds its event-id sequence from the canonical
+# log (read-only) and writes ONLY to this lane.
+LIVE_LANE="$REPO_ROOT/milestone-7-app/run/live.jsonl"
+LIVE_BIN="$M4_DIR/.venv/bin/m4-live"
 TWIN_PORT="${M7_TWIN_PORT:-8799}"
 GATEWAY_PORT="${M7_GATEWAY_PORT:-8798}"
 export M7_DEV_TOKEN="${M7_DEV_TOKEN:-local-dev-token}"
@@ -66,10 +74,24 @@ fi
   --ingest-log "$INGEST" \
   --energy-log "$ENERGY" \
   --discovery-log "$DISCOVERY_LANE" \
+  --live-log "$LIVE_LANE" \
   --port "$TWIN_PORT" \
   --tokens "ops:${M7_DEV_TOKEN}" \
   --audit-log "$AUDIT_LANE" &
 TWIN_PID=$!
+
+# The live feed's plant stand-in — the deterministic telemetry cycle the
+# twin folds. Started BEFORE the UI polls so the first paint already has
+# a moving tail; its output lane is the twin's --live-log above.
+if [[ ! -x "$LIVE_BIN" ]]; then
+  echo "error: m4-live not found at $LIVE_BIN — reinstall milestone-4-app" >&2
+  exit 1
+fi
+"$LIVE_BIN" \
+  --out "$LIVE_LANE" \
+  --events "$EVENTS" \
+  --interval "${M7_LIVE_INTERVAL:-15}" &
+LIVE_PID=$!
 
 # The gateway — authn + RBAC at the edge (the topology production runs).
 # --port is explicit ON PURPOSE: the gateway's default (8799) collides
@@ -84,9 +106,9 @@ TWIN_PID=$!
   --audit-log "$AUDIT_LANE" &
 GATEWAY_PID=$!
 
-cleanup() { kill "$GATEWAY_PID" "$TWIN_PID" 2>/dev/null || true; }
+cleanup() { kill "$GATEWAY_PID" "$TWIN_PID" "$LIVE_PID" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
-echo "twin /v1/ on :$TWIN_PORT + gateway on :$GATEWAY_PORT (token subject: ops) — Vite starting…"
+echo "twin /v1/ on :$TWIN_PORT + gateway on :$GATEWAY_PORT (token subject: ops) + live feed ($LIVE_LANE) — Vite starting…"
 cd web
 npm run dev

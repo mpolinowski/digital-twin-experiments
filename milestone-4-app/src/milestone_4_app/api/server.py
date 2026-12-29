@@ -694,8 +694,17 @@ class TwinAPI:
                  ingest_path: str | Path | None = None,
                  energy_path: str | Path | None = None,
                  audit_path: str | Path | None = None,
-                 discovery_path: str | Path | None = None):
+                 discovery_path: str | Path | None = None,
+                 live_path: str | Path | None = None):
         self.events_path = str(events_path)
+        # The live lane (MISSION Next item 6, Mike's unattended directive
+        # 2026-12-29): a growing append-only stream the plant's emitter
+        # feeds (m4-live). Its records fold INTO the canonical records —
+        # same contract, line numbers continuing from the canonical log's
+        # last line — so every route, the alarm scan and the timeline see
+        # the present without a restart. None = canonical-only, exactly
+        # as before (the optional-stream discipline of discovery/energy).
+        self.live_path = str(live_path) if live_path else None
         self._log_stamp = self._stat_log()
         self.records = self._read_log()
         self.tree = hierarchy.load_hierarchy()
@@ -724,16 +733,25 @@ class TwinAPI:
         self.discovery_path = str(discovery_path) if discovery_path else None
 
     # -- the log is alive: contract validation + staleness ----------------
-    def _stat_log(self) -> tuple[int, int] | None:
-        """(mtime_ns, size) fingerprint of the log file, or None."""
+    def _stat_file(self, path: str) -> tuple[int, int] | None:
+        """(mtime_ns, size) fingerprint of one file, or None."""
         try:
-            st = os.stat(self.events_path)
+            st = os.stat(path)
         except OSError:
             return None
         return (st.st_mtime_ns, st.st_size)
 
-    def _read_log(self) -> list:
-        """Load the canonical log and enforce the record contract.
+    def _stat_log(self) -> tuple:
+        """(canonical, live) fingerprints — either may be None. The live
+        lane is optional, so its absence is a stable None, not a change:
+        a missing live file never triggers a re-read, and an appearing
+        one does."""
+        return (self._stat_file(self.events_path),
+                self._stat_file(self.live_path) if self.live_path else None)
+
+    def _read_log_file(self, path: str, line_offset: int) -> list:
+        """One JSONL file's contract-validated records; line numbers are
+        offset so a folded stream keeps unique refs across files.
 
         Every record must carry non-empty string event_id, type and at,
         and at must parse as ISO-8601. A record that parses as JSON but
@@ -742,32 +760,60 @@ class TwinAPI:
         caller's path for the log's rot. Refuse at load, naming the
         offending line — the same discipline as the empty-log refusal.
         (payload is optional: handlers default it to {}.)
+
+        iter_jsonl raises ValueError on mid-file corruption (its torn
+        last line is dropped loudly by the reader itself); re-raised as
+        ApiError so a corrupt lane is handled by the refresh's
+        last-good-snapshot rule instead of taking a request down.
         """
-        path = Path(self.events_path)
-        if not path.exists():
-            raise ApiError(f"no log at {self.events_path} — the surface "
-                           "refuses to serve a log it cannot read")
+        p = Path(path)
+        if not p.exists():
+            raise ApiError(f"no log at {path} — the surface refuses to "
+                           "serve a log it cannot read")
         records = []
-        for line, rec in iter_jsonl(path):
-            if not isinstance(rec, dict):
-                raise ApiError(f"{self.events_path}:{line}: record is not "
-                               "a JSON object")
-            for field in ("event_id", "type", "at"):
-                value = rec.get(field)
-                if not isinstance(value, str) or not value:
-                    raise ApiError(f"{self.events_path}:{line}: record "
-                                   f"breaks the contract — {field!r} must "
-                                   "be a non-empty string")
-            try:
-                datetime.fromisoformat(rec["at"])
-            except ValueError:
-                raise ApiError(f"{self.events_path}:{line}: 'at' is not a "
-                               f"parseable ISO-8601 timestamp: "
-                               f"{rec['at']!r}")
-            records.append((line, rec))
+        try:
+            for line, rec in iter_jsonl(p):
+                if not isinstance(rec, dict):
+                    raise ApiError(f"{path}:{line}: record is not "
+                                   "a JSON object")
+                for field in ("event_id", "type", "at"):
+                    value = rec.get(field)
+                    if not isinstance(value, str) or not value:
+                        raise ApiError(f"{path}:{line}: record "
+                                       f"breaks the contract — {field!r} "
+                                       "must be a non-empty string")
+                try:
+                    datetime.fromisoformat(rec["at"])
+                except ValueError:
+                    raise ApiError(f"{path}:{line}: 'at' is not a "
+                                   f"parseable ISO-8601 timestamp: "
+                                   f"{rec['at']!r}")
+                records.append((line_offset + line, rec))
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+        return records
+
+    def _read_log(self) -> list:
+        """Load the canonical log, then fold the live lane into it.
+
+        The canonical log is frozen history; the live lane (when
+        configured) is the plant's present — appended by m4-live with
+        real wall-clock stamps. Folding it in here means every route,
+        the alarm scan, the telemetry lane and the timeline see the
+        present through the SAME snapshot machinery: no second reader,
+        no second contract, no restart. Line numbers continue from the
+        canonical log's last line, so evidence refs stay unique across
+        the pair. A missing live file is the optional-stream default
+        (canonical-only, exactly as before); an empty one is the emitter
+        not having written yet — both honest, neither fatal.
+        """
+        records = self._read_log_file(self.events_path, 0)
         if not records:
             raise ApiError(f"no events at {self.events_path} — the surface "
                            "refuses to serve an empty log")
+        if self.live_path is not None and Path(self.live_path).exists():
+            records = records + self._read_log_file(self.live_path,
+                                                    len(records))
         return records
 
     def _refresh_if_log_changed(self) -> None:
@@ -1028,6 +1074,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="device discovery sidecar (m4-devices emit's output) "
                         "for /v1/devices; without it the discovered lane is "
                         "honestly empty — no births seen is not no devices")
+    p.add_argument("--live-log", default=None,
+                   help="live telemetry lane (m4-live's output) folded into "
+                        "the canonical records with continuing line numbers "
+                        "— the twin serves the plant's PRESENT, not just its "
+                        "frozen history; without it the surface is "
+                        "canonical-only, exactly as before")
     args = parser.parse_args(argv)
 
     try:
@@ -1037,7 +1089,8 @@ def main(argv: list[str] | None = None) -> int:
                       ingest_path=args.ingest_log,
                       energy_path=args.energy_log,
                       audit_path=args.audit_log,
-                      discovery_path=args.discovery_log)
+                      discovery_path=args.discovery_log,
+                      live_path=args.live_log)
     except (PolicyError, ApiError, kpi.KpiError, StateError,
             hierarchy.HierarchyError) as exc:
         print(f"refused to serve: {exc}", file=sys.stderr)
