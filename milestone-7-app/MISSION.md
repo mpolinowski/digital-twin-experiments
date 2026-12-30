@@ -1056,7 +1056,8 @@ pickup brief** below. The standing list stays open for now (his word).
 > start can pick it up without re-litigating. **Cluster shape (Mike):
 > SQLite + MQTT/Sparkplug + login are one push** — the DB is where the
 > broker's data lands, login is where the accountability lands. Items
-> 1–3 travel together; 4–8 are independent picks. **Sequencing:** the
+> 1–3 travel together; 4–8 are independent picks; 9 is conditional —
+> build it only when the cap gap first lights. **Sequencing:** the
 > recorded recommendation is Exit m7 first (the Exit evidence rides the
 > jsonl log + audit sidecar; migrating storage mid-Exit would shake it)
 > — Mike's nod still pending, the brief is written either way. The
@@ -1248,6 +1249,37 @@ feedback. If it still misbehaves: dig into the sim lane with the log —
 scenario menu, lane mailbox (`lane.ts`), what-if fold, and the P1
 named-gap states are the suspects in order. Baseline: web **233**
 green, live stack green at `af4f0bb`.
+
+### 9. Cursor-based history seed — conditional (build when the cap gap first lights)
+
+**What:** `af4f0bb`'s boot seed fetches each of the 11 `HISTORY_SEED_TYPES`
+whole — one typed `?type=X&limit=1000` fetch per type, all under the cap
+at today's volumes. The day a type grows past 1000 rows the seed
+truncates and `historyTruncated` lights — honest, but the fold then runs
+over a partial history. **The trigger is that light: do not build
+before it** (the fetch is 11 parallel reads at boot today; the upgrade
+exists to keep the seed whole, not to be early machinery).
+
+**The upgrade (scoped now, re-verified against `read_events`):**
+`read_events` answers with `type` + `since` (a **time** lower bound) +
+`limit`, tail-keeps the newest rows, and reports `truncated` — there is
+no upper-bound cursor, so walking a type backwards needs one new
+parameter. Preferred shape: **`max_line`** — the exact key (every row
+carries its evidence `line`; no timestamp ties to untangle). Optional
+query param on m4, omitted → byte-identical answer (the O2 habit —
+existing contracts never move silently). The gateway needs **no change**
+(it forwards the full query string verbatim, `url_path = parsed.path +
+"?" + qs`); pin the passthrough with one test. Store-side, the seed
+loop generalises from fetch-once to page-until-done: newest 1000 per
+type, and while truncated re-fetch with `type=X&max_line=<smallest line
+seen so far>` until a page returns whole or a per-type page budget (say
+5 pages) is hit — budget-out still sets `historyTruncated`, never a
+silent partial.
+
+**Cost:** one m4 parameter + tests · zero gateway code · store seed
+loop generalised. Rejected and staying rejected: raising MAX_LIMIT (the
+cap is the guard; raising it just moves the wall), `/v1/kpis` for the
+panels (per-order contract — the KPI strip owns it).
 
 ### What this brief does NOT carry
 
