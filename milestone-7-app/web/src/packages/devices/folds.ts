@@ -104,6 +104,51 @@ export function parseConfigJson(
   return { ok: true, value: parsed as Record<string, unknown> };
 }
 
+/** The recipient picker's edit (O7 flag #12 tail — Mike's 2026-12-30
+ * ruling: build the rule doc's dropdown from the users roster; the
+ * notifier engine stays out of scope). Adds one recipient to EVERY
+ * condition's notify list — de-duplicated — and re-serializes; the
+ * textarea stays the source of truth, the picker is a helper for the
+ * tedious part. A condition without a notify key gets one created (the
+ * alarm-condition shape carries it); malformed JSON comes back as the
+ * parse's own words, never a silent fix. */
+export function addRecipient(
+  text: string,
+  recipient: string,
+):
+  | { ok: true; text: string; conditions: number }
+  | { ok: false; error: string } {
+  const parsed = parseConfigJson(text);
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  const conditions = parsed.value["conditions"];
+  if (!Array.isArray(conditions)) {
+    return {
+      ok: false,
+      error: "config has no 'conditions' list — nothing to notify",
+    };
+  }
+  let added = 0;
+  const next = conditions.map((c) => {
+    if (typeof c !== "object" || c === null || Array.isArray(c)) return c;
+    const cond = c as Record<string, unknown>;
+    const notify = Array.isArray(cond["notify"]) ? cond["notify"] : [];
+    if (notify.includes(recipient)) return c; // already hears it — de-duped
+    added += 1;
+    return { ...cond, notify: [...notify, recipient] };
+  });
+  if (added === 0) {
+    return {
+      ok: false,
+      error: `${recipient} is already a recipient of every condition`,
+    };
+  }
+  return {
+    ok: true,
+    text: JSON.stringify({ ...parsed.value, conditions: next }, null, 2),
+    conditions: added,
+  };
+}
+
 // --- the placement snap raster ---------------------------------------------------------------
 
 /** Snap a plan point to the doc's raster (O7: placements land on the

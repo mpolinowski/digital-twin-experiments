@@ -55,6 +55,7 @@ import {
 import { replay } from "../floor/state.ts";
 import { telemetryAt } from "../floor/panels.ts";
 import {
+  addRecipient,
   buildConfigSkeleton,
   newestFirst,
   parseConfigJson,
@@ -448,6 +449,49 @@ const configOpener: PopupOpener = (args, ctx) => {
     legend.appendChild(el("div", "", t("devices.p11.legendNoProfile")));
   }
   body.appendChild(legend);
+
+  // --- notify recipients (O7 flag #12 tail — Mike's 2026-12-30 ruling) ---------------
+  // The rule doc's dropdown, built: recipients are usernames from the
+  // users roster — the same mailbox doc the P13 users menu renders, so
+  // ONE data path, no second store. The picker edits the textarea's
+  // conditions' notify lists; the notifier engine stays out of scope,
+  // and the note says so — present-but-inert, the rule doc's own
+  // notify_note discipline. No groups exist in this system, so the
+  // picker offers usernames only; a group dropdown would be invented.
+  const notifySection = el("div", "devices-notify");
+  sectionTitle(notifySection, t("devices.p11.notifyRecipients"));
+  if (doc.users.length === 0) {
+    // Honest empty: the seed roster is empty ON PURPOSE — names are the
+    // operator's. A dropdown of nothing is a lie; the note names the path.
+    honestNote(notifySection, t("devices.p11.notifyNoUsers"));
+  } else {
+    const picker = el("div", "devices-notify-picker");
+    const select = el("select", "devices-notify-select");
+    for (const u of doc.users) {
+      const opt = el("option", "", u.username);
+      opt.value = u.username;
+      select.appendChild(opt);
+    }
+    const addBtn = el("button", "devices-btn small", t("devices.p11.notifyAdd"));
+    addBtn.type = "button";
+    addBtn.addEventListener("click", () => {
+      const result = addRecipient(textarea.value, select.value);
+      if (!result.ok) {
+        status.textContent = result.error;
+        return;
+      }
+      textarea.value = result.text;
+      status.textContent =
+        result.conditions === 1
+          ? t("devices.p11.notifyAddedOne")
+          : t("devices.p11.notifyAddedMany", { n: result.conditions });
+    });
+    picker.appendChild(select);
+    picker.appendChild(addBtn);
+    notifySection.appendChild(picker);
+  }
+  honestNote(notifySection, t("devices.p11.notifyInert"));
+  body.appendChild(notifySection);
 
   const status = el("div", "devices-status");
   body.appendChild(status);

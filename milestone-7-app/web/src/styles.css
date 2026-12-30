@@ -2335,6 +2335,31 @@ button.lane-badge.lane-sim {
   flex: 1;
 }
 
+/* --- notify recipients picker (P11, O7 flag #12 tail) ------------------------- */
+
+.devices-notify {
+  margin: 0.5rem 0;
+}
+
+.devices-notify-picker {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  margin-bottom: 0.35rem;
+}
+
+.devices-notify-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: #12161c;
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.3rem 0.5rem;
+}
+
 .devices-select:focus,
 .devices-input:focus {
   outline: none;

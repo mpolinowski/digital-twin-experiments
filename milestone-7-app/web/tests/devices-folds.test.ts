@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  addRecipient,
   buildConfigSkeleton,
   newestFirst,
   parseConfigJson,
@@ -259,6 +260,103 @@ test("parseConfigJson reports malformed JSON in the parse's own words", () => {
   if (!result.ok) {
     assert.ok(result.error.length > 0);
   }
+});
+
+// --- addRecipient (P11 notify picker, O7 flag #12 tail) --------------------------------------
+
+function twoConditionConfig(): string {
+  return JSON.stringify(
+    {
+      conditions: [
+        { metric: "temp_c", min: 2, max: 6, severity: "medium", schedule: "always", debounce_seconds: 0, notify: [] },
+        { metric: "psi", min: null, max: null, severity: "medium", schedule: "always", debounce_seconds: 0, notify: [] },
+      ],
+    },
+    null,
+    2,
+  );
+}
+
+test("addRecipient adds the recipient to every condition's notify list, de-duplicated", () => {
+  // GIVEN a two-condition config with empty notify lists:
+  const result = addRecipient(twoConditionConfig(), "mike");
+
+  // THEN the add lands on both conditions and the textarea re-serializes:
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.conditions, 2);
+  const reparsed = JSON.parse(result.text) as {
+    conditions: { metric: string; notify: string[] }[];
+  };
+  assert.deepEqual(reparsed.conditions.map((c) => c.notify), [
+    ["mike"],
+    ["mike"],
+  ]);
+  // AND the conditions' other fields ride through untouched:
+  assert.equal(reparsed.conditions[0].metric, "temp_c");
+});
+
+test("addRecipient of an already-known recipient is refused in words, not a silent no-op", () => {
+  const once = addRecipient(twoConditionConfig(), "mike");
+  assert.equal(once.ok, true);
+  if (!once.ok) return;
+
+  // GIVEN every condition already lists mike:
+  const again = addRecipient(once.text, "mike");
+
+  // THEN the second add is refused with the fold's own words:
+  assert.equal(again.ok, false);
+  if (again.ok) return;
+  assert.match(again.error, /already a recipient/);
+});
+
+test("addRecipient touches only the conditions missing the recipient — and reports the count", () => {
+  // GIVEN a config where the first condition already hears mike:
+  const partial = JSON.stringify({
+    conditions: [
+      { metric: "temp_c", notify: ["mike"] },
+      { metric: "psi", notify: [] },
+    ],
+  });
+
+  // WHEN mike is added:
+  const result = addRecipient(partial, "mike");
+
+  // THEN only the second condition changed, and the count says one:
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.conditions, 1);
+  const reparsed = JSON.parse(result.text) as {
+    conditions: { metric: string; notify: string[] }[];
+  };
+  assert.deepEqual(reparsed.conditions.map((c) => c.notify), [
+    ["mike"],
+    ["mike"],
+  ]);
+});
+
+test("addRecipient creates the notify key on a condition that lacks it — the shape carries it", () => {
+  const result = addRecipient(
+    JSON.stringify({ conditions: [{ metric: "temp_c" }] }),
+    "mike",
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const reparsed = JSON.parse(result.text) as {
+    conditions: { metric: string; notify: string[] }[];
+  };
+  assert.deepEqual(reparsed.conditions[0].notify, ["mike"]);
+});
+
+test("addRecipient refuses malformed JSON and configs without a conditions list — in words", () => {
+  const malformed = addRecipient("{oops", "mike");
+  assert.equal(malformed.ok, false);
+
+  const noConditions = addRecipient(JSON.stringify({ other: 1 }), "mike");
+  assert.equal(noConditions.ok, false);
+  if (noConditions.ok) return;
+  assert.match(noConditions.error, /conditions/);
 });
 
 // --- snapToGrid ------------------------------------------------------------------------------
