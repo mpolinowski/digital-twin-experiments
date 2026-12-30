@@ -14,9 +14,13 @@
 > the build (shipped outcomes below). The post-gate rulings are built too:
 > #12 datatype inference (`74edefb`), the live feed (`2b30c40` + `924698e`
 > + `4c9413f`), and the `_cap` tail-keeping fix — evidence in the
-> verification log's last row, live-stack smoke green. What's left for
-> Mike: the open flagged decisions, the Exit staging pick, the walkthrough,
-> the sign-offs, and the README row.
+> verification log's last row, live-stack smoke green. The UI_REVIEW
+> roll-in (2026-12-30) is mapped in its own section below — the dead
+> top-level side-nav entries are already removed (`8969b4a`); what
+> remains there is scope decisions, all Mike's. What's left for Mike:
+> the open flagged decisions, the UI_REVIEW roll-in's open decisions,
+> the Exit staging pick, the walkthrough, the sign-offs, and the
+> README row.
 
 ---
 
@@ -121,7 +125,6 @@ milestone-7-app/
 │       │   ├── shell.ts            # header, sidebar nav, KPI strip, doorway tab row (DESIGN §2)
 │       │   ├── bell.ts             # alert badge — package counts, fails closed on any error
 │       │   └── popup.ts            # pop-up primitive — the standard anatomy (DESIGN §4)
-│       ├── nav.ts                  # sidebar hierarchy — built ENTIRELY from /v1/hierarchy
 │       ├── kpi.ts                  # KPI strip tiles — read straight off /v1/kpis
 │       ├── doorways.ts             # the tab-row doorway set (DESIGN §3.2 + §7)
 │       ├── perception.ts           # perception-health panel readers (the m3 trichotomy)
@@ -147,7 +150,7 @@ milestone-7-app/
 │           └── simulator/          # O6 — sim menu + what-if report
 ├── tests/                          # pytest — backend glue only
 │   └── test_serve.py
-├── web/tests/                      # zero-dep node --test — 18 test files + 2 oracle JSONs + fixtures
+├── web/tests/                      # zero-dep node --test — 20 test files + 2 oracle JSONs + fixtures
 ├── assets/                         # gate screenshots (milestone-7-app_o*.png); Exit series lands here
 └── run/                            # dev.sh (twin :8799 + gateway :8798 + Vite :5173) + audit.jsonl
 ```
@@ -160,6 +163,12 @@ planned `packages/lanes/`; locales live at `src/locales/`, not `i18n/locales/`;
 `client.ts`/`nav.ts`/`shell.ts`/`styles.css`. The discipline is unchanged:
 one data path (`api/`), a registry the shell knows nothing else about, and
 one pop-up primitive every pop-up uses.
+
+**Re-reconciled 2026-12-30 (UI_REVIEW roll-in).** `nav.ts` followed the
+absorbed files out of the tree (`8969b4a`): the sidebar hierarchy fold
+went with the inert `/v1/hierarchy` node list it fed — the O7 devices
+tree (layout + placements + telemetry) is the sidebar now; the hierarchy
+doc still rides the footer version badge. Web tests: **20** files.
 
 **Backend glue is deliberately tiny.** `serve.py` serves the built bundle
 statically and proxies nothing; the dev loop (`run/dev.sh`) runs the real
@@ -582,6 +591,292 @@ Mike's is at the bottom.
 
 ---
 
+## UI_REVIEW roll-in (Mike's 2026-12-30 pass)
+
+`UI_REVIEW.md` — Mike's bug/improvement list across the top nav, side
+nav, and main window — rolled in here: every item mapped to what
+**shipped**, what's **planned**, or what's **flagged**, with the critique
+and the alternative wherever the review meets a shipped ruling or the
+repo's reality. Mike's #13 rulings are the baseline and are not
+re-litigated: the timeline **stays** (#13(a)); display names are
+**overrides** (#13(b)). Nothing in this section is built without Mike's
+word — the no-new-backend-capability rule holds; every OPEN row is a
+scope change wearing a UI costume.
+
+**Landed with this roll-in (`8969b4a`, 2026-12-30):** the side nav's dead
+top-level chrome is gone — the "Navigation" heading, the "Overview" item
+with no click path, and the raw `/v1/hierarchy` node list (ENT-1 "Food
+Processing Enterprise" → SITE-1 "Food Processing Plant" → zones, every
+one a display-only `<li>` with a tooltip and nothing else), plus `nav.ts`
+and its six tests, the two dead CSS blocks (`.nav-heading`,
+`.nav-overview`), and the unused `shell.nav` locale key. The sidebar now
+opens on the O7 devices tree — rooms folded closed by default, sensors
+with live readouts — then Logs/Ask. `/v1/hierarchy` is still fetched and
+still earns its keep in the footer version badge. Live proof (CDP against
+:5173): zero nav headings, no Overview row, no Enterprise row. Web
+**216** green (222 − the 6 deleted nav tests), `tsc --noEmit` clean.
+
+### At a glance
+
+| Review item | Status |
+| :-- | :-- |
+| Top 1 · configurable company info | OPEN — logo asset committed but unused; configurability = scope decision; naming-guard tension |
+| Top 2 · login / session | OPEN — scope change; a smaller binding step exists |
+| Top 3 · live view, MQTT push | PARTLY RETIRED — timeline stays (#13(a)); transport + injection OPEN |
+| Side 1 · foldable menu, default folded | SHIPPED (O7) |
+| Side 2 · remove dead top entries · Floor 1 · SQL renames | REMOVAL SHIPPED (`8969b4a`) · renames SHIPPED as overrides (#13(b)) · Floor 1 / multi-floor deferred · SQL: critique below |
+| Side 3 · room rename via pencil / popup | SHIPPED as override; popup-vs-inline = UI preference |
+| Side 4 · sensor pencil → config pop-up | SHIPPED (O7 + #13(b)) |
+| Side 5 · "how do I ack / approve?" | ANSWERED — shipped (O4/O5), live-proven |
+| Side 6 · merge Logs + Ask · "Active" · usernames | PARTLY SHIPPED; merge = proposal (critique below); pending chips = small fold; usernames need login |
+| Side 7 · adjustable simulator | SHIPPED in m5 shape (O6); free-form injection OPEN — two routes |
+| Main 1 · KPI streaming · energy → real metrics | PARTLY SHIPPED; swap = new math — one ruling, shared with Main 4 |
+| Main 2 · codify floor plan · reload · validation | HALF SHIPPED; the reload button is the flagged scope change |
+| Main 3 · drop sensor → config → side nav | SHIPPED (O7); per-placement icon = small gap |
+| Main 4 · windowed throughput graph | NOT BUILT; shares the math ruling with Main 1; related open finding named below |
+
+### Top navigation
+
+**1. Configurable company info (name · subtitle · logo).** OPEN — scope
+decision. Today the title and subtitle are locale strings (`en.json`),
+fixed at build. The logo asset **is committed** (`assets/company_logo.jpg`,
+850×268, `1743f6c` — Mike's Top-Nav 1 default) but **nothing consumes
+it**: no logo display path in the header, and no write path for any of
+the three. *Tension
+first:* the naming guard says the plant is **never named** — only "Food
+Processing Plant" — so a runtime-configurable company name either
+reinterprets that guard ("no *real* company name") or collides with it;
+the guard was Mike's, so the reinterpretation is his too. Alternatives:
+(a) **locale-key only** — static per deploy, zero backend, honest for the
+PoC; (b) a `names.json`-style override lane (`write:branding` at the
+gateway, same audit-sidecar pattern as `write:names`) — a scope change
+that drags the guard question with it. (a) keeps today's behavior with a
+config knob; (b) buys real configurability at real cost. Mike's call.
+
+**2. Login / session — logged-in user replaces the role switcher; nobody
+logged in → read-only Viewer fallback.** OPEN — scope change; the review
+is right that this is TODO, and it is the biggest item on the list.
+Today: gateway authn is a bearer token (one dev token); roles are **UI
+scope** (O3's flag #3 — the subject swap stays named); O7's `users.json`
+binds username → level → gateway subject, but no session carries a
+*user* identity at request time. The fallback half already exists in
+substance: `registry/roles.ts` fails closed, and the edge decides via
+`policies.json` regardless of what the UI claims. Alternatives:
+(a) **real login** — a gateway session endpoint, per-user tokens,
+logout; the honest build, a real authn design decision, past Exit;
+(b) **bind the switcher to `users.json`** — pick a user, the surface
+renders that user's level; the per-user subject swap stays flag #3's
+named scope change; smaller, shippable, and it would finally give the
+audit lane a *person* where it carries a subject today (`actor: ops`);
+(c) **defer past Exit** — the walkthrough persona doesn't need it.
+Recommendation: (b) if "logged-in user" must exist before Exit, (c)
+otherwise; (a) is post-Exit.
+
+**3. Live view — auto-updating center, MQTT-over-WebSocket push, random
+data injection, "timeline below will be gone", timestamp provenance.**
+PARTLY RETIRED, REST OPEN. The "timeline will be gone" half is
+**retired**: #13(a) (Mike, 2026-12-29) keeps it — the LIVE toggle runs
+live on the looped `m4-live` lane with observable failure modes, built
+(`2b30c40` + `924698e` + `4c9413f`). What remains:
+
+- **What auto-updates today:** the floor polls `/v1/events` every 2 s and
+  the alarms package polls every 2 s (in-flight guard, 3 failures →
+  error state); the clock parks at the log tail in LIVE. What does
+  **not**: the KPI strip and the panels column — they refresh on ↻ or
+  after a write; there is no interval in `main.ts`/`shell.ts` (verified).
+  "Manually refreshing" is half-true: the map moves, the numbers wait.
+- **Transport:** there is **no MQTT broker anywhere** in this repo, and
+  adding one + a WebSocket bridge is a transport scope change with real
+  ops surface (broker process, topic namespace, QoS) for a PoC with one
+  plant. The review's own constraint — "simple to reproduce over in Go
+  or Rust later" — argues *against* a broker, not for it. Alternative
+  that meets the same goal: **SSE** (one HTTP connection,
+  `text/event-stream`, no new middleware, trivially portable — the
+  gateway is already a single-process edge), or a plain poll cadence on
+  the existing `/v1/` routes (already proven in production by the two
+  2 s pollers). Recommendation: pick a cadence, poll; add SSE only if
+  polling visibly lags.
+- **Random data injection:** the `m4-live` emitter is deliberately
+  deterministic — a 5-step NOMINAL/DRIFT/RECOVERY cycle with an
+  import-time `_check_cycle()` that refuses a dishonest cycle — because
+  motion-honesty and reproducible evidence are the point; a random
+  injector breaks both. Alternative if variation is wanted: vary the
+  **scenario seed per run**, not the events within a run.
+- **Timestamps:** keep the log's clock — one-clock discipline; browser
+  time is decorative drift. If a wall-clock readout appears (the review's
+  "live date & time"), label it **wall clock**, never plant time.
+
+### Side navigation
+
+**1. Foldable menu, default folded.** SHIPPED (O7). Rooms fold closed by
+default (`expandedRooms` starts empty) → click a room → its sensors with
+live readouts → click a sensor → read-out visualization. Data-driven
+throughout; the review's "most changes will already be implemented"
+checks out.
+
+**2. Remove "Navigation" / "Overview" / "Food Processing Enterprise";
+"Floor 1" configured with the floor plan; pencil rename; SQL storage.**
+REMOVAL **SHIPPED** (`8969b4a`) — see "Landed with this roll-in" above.
+Rename **SHIPPED** as override (#13(b), `0a436a4` + `cdd0d4b`):
+`names.json` seed + gateway `write:names` + pencil/inline override on
+rooms and floor items; a name is an override, never a rename
+(`override ?? layout label ?? device id`). "Floor 1" as the floor-plan
+name + multi-floor toggle: **deferred** per the review's own "defer for
+now" — and note the layout contract is byte-pinned to m2 by the parity
+oracle (O2), so multi-floor is a flagged scope change, not a step. The
+SQL half gets its critique under Main 2 (one DB discussion covers both):
+short version — **there is no SQL anywhere in this repo**; the data tier
+is jsonl sidecars + JSON files (`users.json`, `names.json`,
+`profiles.json`, placements), and the rename path already works without
+a DB (set 201 · stale 409 naming the current version · clear 201 · empty
+400 · canonical sha unchanged). SQL injection is a non-question for the
+shipped path — there is no query language to inject into.
+
+**3. Room names in editing mode — pencil opens the pop-up, rename there,
+store in DB.** SHIPPED as override (#13(b)); storage is `names.json`,
+not a DB (critique under Main 2). The review's "pencil opens the pop-up"
+variant is a **UI preference**: today the pencil opens an inline rename
+form (`nav-rename-form`); moving the rename into the P2 zone pop-up is a
+small UI change if Mike prefers the pop-up anatomy. Flagged as an option,
+not built.
+
+**4. Sensor pencil → sensor config pop-up with rename + additional
+configs.** SHIPPED (O7 + #13(b)). P11 config pop-up on the placed icon
+(allowed ranges, alert schedule, severity tiers, duration debounce —
+flat TB-shape JSON); side-nav sensor rows carry live readouts; device
+names key by placement UUID, so a name dies with its item (the #13(b)
+consequence, named there). "Rename the sensor" = the names override
+resolving `override ?? profile name ?? device id`.
+
+**5. "Logs show events needing acknowledgement — how do I approve?"**
+ANSWERED — the review predates the built flow. Bell (header, all roles) →
+P9 pop-up: Active/New/All tabs, severity chips with counts, process
+filter, search, ack/resolve gated by role — POST → refetch → badge
+decrements. Proven end-to-end on the live stack with a **real UI click**
+(audit lane grew by exactly one `ack` row, bell 2→1, canonical sha
+unchanged — verification log, live-feed row). The Ask pop-up carries the
+second write path: Recommendations tab, approve gated
+`can(role, "rec:approve")`, approved state data-driven off the audit
+lane, never closure state.
+
+**6. Merge Logs + Ask into one 3-tab pop-up; "Recommendation" →
+"Active"; bell on the Logs menu title; pending chips; username on
+resolved rows.** PARTLY SHIPPED; the merge is a **proposal** with a
+critique. What shipped covers the function: the bell counts pending
+decisions (global, header — one bell, one pending truth; the review's
+per-title badge would duplicate the count surface); P9 lists
+active/new/all with ack/resolve; the Logs surface is the audit lane
+(Time · Actor · Target · Action · Origin, avatar chip, action filter +
+search); Ask carries Recommendations with approve. What the merge would
+**cost**: Logs is a *record* (what happened — append-only, engineer-
+facing) and Ask is *advice* (what the model thinks — ADVISORY, scoped);
+one pop-up mixing them puts two different kinds of truth under one roof,
+and the shipped anatomy keeps them role-scoped and separate. Alternative
+if Mike wants a single entry point: keep both pop-ups, let the bell be
+the one pending-count surface (already true today). The smaller asks:
+**pending chips on Logs rows** — a small fold over the decision index
+the bell already reads; in scope on approval. **"Recommendation" →
+"Active"** — trivial i18n flip, but it collides with P9's "Active" tab
+(alarms); three surfaces named "Active" is how users lose track —
+suggest "Advice", or keep "Recommendations". **Username on resolved
+rows** — needs login (Top 2): the audit lane carries the gateway subject
+(`ops`), not a person; until sessions carry user identity, the honest
+row is the subject. Flagged, not built.
+
+**7. Adjustable simulator — pick failure modes (sensor stops transmitting,
+out-of-range reading), watch the floor react, verify the recovery catches
+it.** SHIPPED IN M5 SHAPE (O6); FREE-FORM INJECTION is the open half.
+Shipped: scenario menu (baseline + bottleneck / demand_spike /
+machine_down) with per-row ON/OFF, what-if pop-up with injected-fault
+rows (station · mode · factor · window) + report, SIM badge end-to-end,
+P1 plan-vs-actual from the real m5 folds. The review's goal — *simulate
+a problem before you encounter it IRL* — is exactly the digital shadow's
+job, and two routes get there: (a) **author new scenarios as data** in
+the m5 data factory (`sensor_stuck`, `sensor_out_of_range`, …) —
+content, not architecture; cheapest, lane-honest, and the what-if report
+already renders their faults; (b) **live fault injection** — a fault
+applied to the running `m4-live` lane so the floor reacts in real time —
+an emitter scope change (moderate), and "verify the recovery works
+*right now*" against a running lane is exactly where lane honesty must
+hold: a sim view that looks physical is a lie (non-negotiable #5).
+Recommendation: (a) first — scenario authorship inside the existing
+factory; (b) only with Mike's explicit approval. The "copy of the floor
+plan + sensor list" the review describes is what P1/P2 already render on
+the sim lane; a dedicated fault *editor* is dashboard-builder territory
+(Q3, out of scope).
+
+### Main window
+
+**1. KPI strip — stream updates; replace Energy Today with real metrics
+(avg time to shipping, throughput/hour).** PARTLY SHIPPED; the swap is
+**new math**, Mike's call. Shipped: five tiles (four m4 folds + modeled
+energy — Q2's correction, `basis: "modeled"` always). The strip refreshes
+on ↻ or after a write; no auto-interval (verified). Streaming it = the
+same transport decision as Top 3 (pick a cadence; the two 2 s pollers
+are the precedent). Replacing energy: Q2's lesson stands — "no new
+math" held for the four shipped folds; energy was the approved *fifth*
+by explicit scope change. Arrival-to-ship average or throughput/hour is
+a **sixth** fold: modeled, basis-declared, Mike-approved (the inputs
+exist — `box_out` at the gate carries shipment). Options: (a) keep the
+five, add a refresh cadence; (b) approve the sixth KPI; (c) defer past
+Exit. **One ruling covers this and Main 4** — same math.
+
+**2. Codify the floor plan — layout read from file, human-added floors,
+reload button, pydantic-style validation with named violations; rename
+vs source file.** HALF SHIPPED; the **reload button is the scope
+change**. The layout *is* layout-as-data already: `zones.py` is the
+source, `/v1/layout` serves it, and the parity oracle pins it
+**byte-identical to m2** (O2's gate discipline). What's not built:
+human-edited floors at runtime. The honest critique: the byte-pin **is**
+the validation the review asks for — tests + oracle reject contract
+violations at build time, with the violation named; a runtime "reload
+from file" button moves the layout's source of truth from tested-code
+to runtime-data, and the parity oracle's foundation moves with it. The
+rename-vs-file half already has its answer (#13(b)): names are overrides
+in `names.json`, resolved **over** the layout label — the file is never
+"used again" because the override layer sits above it; one fact, one
+truth. Do **not** add a second name source inside the layout file —
+that is two sources of truth for one fact, and that is how names drift.
+If Mike wants file-driven floors with reload + load-time validation:
+its own milestone, oracle re-based, contract enforced at load. Named
+here so it does not leak in as a step.
+
+**3. Edit mode — drop sensor on the raster grid → config pop-up (device
+dropdown, name, icon, allowed range, alarm schedule) → icon on floor →
+listed in side nav → re-enter via pencil or icon.** SHIPPED (O7).
+Placement on the 0.25 m raster; P11 config pop-up (ranges, alert
+schedule, severity tiers, duration debounce); the icon renders where
+dropped; the side nav lists the sensor under the **derived** room
+(containment in zone extents — position and room can never disagree);
+re-entry by clicking the icon (P10/P11) or the nav pencil (rename). The
+"dropdown of detected MQTT devices" maps to P12's discovered pool —
+NBIRTH discovery with metric names + datatypes auto-inferred (#12);
+today the emitter ships synthetic births for the demo, and a real
+Sparkplug bridge is the named production source (O7's deferred list —
+does not leak in). **Gap, small:** per-placement **icon choice** is not
+built — the icon rides the profile. If Mike wants icon-picking in P11,
+that's a UI addition; flagged.
+
+**4. Right menu — keep WIP; throughput as a windowed graph (24 h / 6 h /
+1 h / 30 m / 10 m / 1 m selector) instead of a rising counter.** NOT
+BUILT; two things to decide, one of them already Mike's. The panels
+column ships WIP/TP/gate rows today (the review's "keep work in
+progress" is the status quo), and there is a related **open finding
+awaiting Mike's disposition**: on a fresh boot the WIP/TP/gate rows
+never build, because the live flood pushes `entity_step_passed` out of
+the event window the panels fold over (`/v1/events` caps at 200 default /
+1000 max, tail-keeping since `2b30c40`). The review's shape is right — a
+cumulative counter in a fixed panel *will* overflow a live view, and a
+windowed rate with an interval selector is the correct fix; on the §5
+grammar it's a standard banded timeseries, a small build **if the fold
+exists**. But the number behind it is the same new fold math as Main 1 —
+**one ruling covers both**. Options: (a) approve the throughput fold +
+windowed chart together; (b) UI-side windowed count over the event tail —
+**rejected**: it duplicates the fold in the client, two sources of truth
+for one fact is how numbers drift; (c) defer past Exit.
+
+---
+
 ## Conventions (inherited)
 
 - One idea at a time; every gate verified against explicit criteria with
@@ -649,10 +944,14 @@ left is all Mike's:
 5. **Untracked gate-evidence PNGs** — 10 `milestone-7-app_o7_*.png` sit in
    `assets/` uncommitted; commit as gate evidence or drop, Mike's call
    (O7's note 1: three were stale/black frames under swiftshader).
-6. **UI_REVIEW scope items** — login/session, live streaming beyond this
-   PoC feed, new KPI math, floor-plan codify, DB-backed renames — each
-   needs explicit approval before it is built; the
-   no-new-backend-capability rule holds. Screenshots retake deferred
+6. **UI_REVIEW roll-in decisions** — the review is mapped item-by-item in
+   its own section (shipped / planned / flagged, with critiques and
+   alternatives): login/session posture, live-transport choice, the KPI
+   sixth + windowed throughput math (one ruling), sim fault-scenario
+   authorship, company-name configurability, per-placement icons. Each
+   needs Mike's explicit approval before it is built; the
+   no-new-backend-capability rule holds. The dead top-level side-nav
+   entries are already gone (`8969b4a`). Screenshots retake deferred
    until the approved UI fixes land (Mike, 2026-12-29).
 
 *Sources: `DRAFT.md` (roll-up) · `DESIGN.md` (UI catalog, 33/41 Nexus
