@@ -24,6 +24,7 @@ import {
   findingsAt,
   gatesAt,
   ordersAt,
+  stationTemps,
   telemetryAt,
   throughputAt,
   type SidecarFinding,
@@ -214,6 +215,43 @@ test("cold-store telemetry: series, latest value, and the quality band", () => {
   }
   // AND before the first reading there is no series:
   assert.deepEqual(telemetryAt(cleanEvents, parseAtMs("2026-12-25T07:00:00")), []);
+});
+
+// --- station temperature (P2 pill row, O2 flag #1 honest-empty) ----------------
+
+test("stationTemps: the layout's rooms fold through the telemetry fold — cold_store carries the twin's only series", () => {
+  // GIVEN the clean log (3 telemetry_read rows, all cold_store/temp_c) and
+  // the layout's own room ids:
+  const rooms = [
+    { id: "cold_store", label: "COLD STORE" },
+    { id: "cut", label: "CUT" },
+    { id: "ship", label: "SHIP" },
+  ];
+
+  // WHEN each room folds through the same telemetry fold as the cold panel:
+  const temps = stationTemps(rooms, cleanEvents, T_END);
+
+  // THEN cold_store shows its real latest (3.9) — and every room with no
+  // series is null, which the UI renders as "—", never an invented number:
+  const cold = temps.find((s) => s.roomId === "cold_store");
+  assert.equal(cold?.latest, 3.9);
+  assert.equal(temps.find((s) => s.roomId === "cut")?.latest, null);
+  assert.equal(temps.find((s) => s.roomId === "ship")?.latest, null);
+  // AND labels ride through untouched — data, never invented here:
+  assert.equal(cold?.label, "COLD STORE");
+});
+
+test("stationTemps: scrub before the first reading — every pill is honestly empty", () => {
+  // GIVEN a cursor before the clean log's first telemetry_read:
+  const temps = stationTemps(
+    [{ id: "cold_store", label: "COLD STORE" }],
+    cleanEvents,
+    parseAtMs("2026-12-25T07:00:00"),
+  );
+
+  // THEN the pill is null even for the zone that HAS a series later —
+  // the fold scrubs honestly, same contract as telemetryAt:
+  assert.equal(temps[0].latest, null);
 });
 
 // --- backdating defence -------------------------------------------------------------------

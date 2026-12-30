@@ -44,6 +44,7 @@ import {
   findingsAt,
   gatesAt,
   ordersAt,
+  stationTemps,
   telemetryAt,
   throughputAt,
   type SidecarFinding,
@@ -1453,6 +1454,37 @@ const zoneOpener: PopupOpener = (args, ctx) => {
       ],
     ]),
   );
+
+  // Station temperature pills (O2 flag #1 — Mike's 2026-12-30 ruling (a):
+  // honest-empty from existing routes, no new data). DESIGN §P2 asks for
+  // per-station temperature callouts; the frozen log carries NO per-station
+  // series (telemetry_read: cold_store/temp_c only — verified against the
+  // canonical log). So the row folds the layout's own rooms through the
+  // SAME telemetry fold: rooms with no series show "—", never an invented
+  // number, and the note names the gap. The fold decides — when station
+  // telemetry streams in, the pills light up with no UI change.
+  const stations = stationTemps(layout?.floor.rooms ?? [], st.events, tMs);
+  if (stations.length > 0) {
+    body.appendChild(el("div", "popup-section-title", t("popup.p2.stationTemp")));
+    const pillRow = el("div", "station-pill-row");
+    let hasGap = false;
+    for (const s of stations) {
+      const pill = el("span", "station-pill");
+      pill.appendChild(el("span", "station-pill-name", s.label));
+      const value = el(
+        "span",
+        s.latest === null ? "station-pill-value empty" : "station-pill-value",
+        s.latest === null ? "—" : `${s.latest.toFixed(1)} °C`,
+      );
+      if (s.latest === null) hasGap = true;
+      pill.appendChild(value);
+      pillRow.appendChild(pill);
+    }
+    body.appendChild(pillRow);
+    if (hasGap) {
+      body.appendChild(el("p", "panel-note", t("popup.p2.noStationTelemetry")));
+    }
+  }
 
   // The §5 chart — but only where a series exists. cold_store carries
   // the temp_c telemetry: solid actual, the band as horizontal dashed

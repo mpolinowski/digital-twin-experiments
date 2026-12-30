@@ -331,3 +331,40 @@ export function telemetryAt(
     a.zone === b.zone ? a.metric.localeCompare(b.metric) : a.zone.localeCompare(b.zone),
   );
 }
+
+// --- station temperature (P2 pill row) --------------------------------------------
+
+export type StationTemp = {
+  roomId: string;
+  label: string;
+  /** null = the twin's log carries no series for this station — honest empty. */
+  latest: number | null;
+};
+
+// Per-station temperature for the P2 pill row (O2 flag #1 — Mike's
+// 2026-12-30 ruling (a): honest-empty from existing routes, no new data).
+//
+// The frozen log carries NO per-station temperature: telemetry_read exists
+// for cold_store/temp_c only (verified against the canonical log,
+// b828439a…, 263 lines). So every room folds through the SAME telemetry
+// fold and comes back null except cold_store — the UI renders "—" for
+// null, never an invented number. The fold decides: when station
+// telemetry streams in, the pills light up with no UI change.
+//
+// Rooms come from the layout contract (/v1/layout) — data, never invented
+// here. Structurally typed so panels.ts stays free of the layout import
+// (same separation position.ts keeps from the DOM layer).
+export function stationTemps(
+  rooms: readonly { id: string; label: string }[],
+  events: EventRecord[],
+  tMs: number,
+): StationTemp[] {
+  return rooms.map((room) => {
+    const series = telemetryAt(events, tMs, room.id, "temp_c");
+    return {
+      roomId: room.id,
+      label: room.label,
+      latest: series[0]?.latest ?? null,
+    };
+  });
+}

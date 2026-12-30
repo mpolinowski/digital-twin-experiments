@@ -163,6 +163,8 @@
       "throughput": "Throughput",
       "coldTemp": "Cold store temperature",
       "bandLabel": "Alarm band 2.0–6.0 °C",
+      "stationTemp": "Station temperature",
+      "noStationTelemetry": "The twin's log records temperature for the cold store only — the other stations carry no series. Pills fill in as station telemetry streams.",
       "noTelemetry": "No telemetry for this zone in the twin.",
       "timeseries": "Time series",
       "violations": "Alarm violations",

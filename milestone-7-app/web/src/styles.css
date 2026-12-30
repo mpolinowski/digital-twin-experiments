@@ -766,6 +766,43 @@ button.tab:hover {
 .gate-chip.conditional b { color: #d9b36c; }
 .gate-chip.fail b { color: #d97f7f; }
 
+/* --- station temperature pills (P2, O2 flag #1 honest-empty) ------------------ */
+
+.station-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.35rem;
+}
+
+.station-pill {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.66rem;
+  padding: 0.22rem 0.5rem;
+  border-radius: 0.35rem;
+  border: 1px solid #2c313a;
+  background: #1b1e24;
+  color: var(--text-dim);
+}
+
+.station-pill-name {
+  font-size: 0.6rem;
+  letter-spacing: 0.04em;
+}
+
+.station-pill-value {
+  font-size: 0.78rem;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Honest empty: no series in the log -> the dash is dimmed, never a number. */
+.station-pill-value.empty {
+  color: var(--text-dim);
+}
+
 /* --- cold store (m2 N4, classed) ------------------------------------------------ */
 
 .cold-temp {
