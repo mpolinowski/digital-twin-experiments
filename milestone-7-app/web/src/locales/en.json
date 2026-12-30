@@ -101,6 +101,7 @@
     "noFindings": "No findings",
     "noOrders": "No orders yet",
     "findingsUnavailable": "The findings route could not be reached — the sidecar is unavailable.",
+    "renderUnavailable": "This device cannot render the 3D floor — WebGL is unavailable. The timeline, panels and pop-ups still work.",
     "findingsSimLane": "Findings are physical-lane only — the sim lane serves no findings sidecar.",
     "onFloor": "On floor",
     "orderTraceHint": "Open the traceability view for this order",

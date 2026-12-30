@@ -685,14 +685,17 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   function renderMinute(tMin: number): void {
     const st = replay.get();
     const sim = st.sim;
-    if (!sim || mounted === null) return;
+    if (sim === null) return;
     const tMs = sim.t0Ms + tMin * 60_000;
-    mounted.renderer.renderPositions(sim, tMs);
+    if (mounted !== null) {
+      mounted.renderer.renderPositions(sim, tMs);
+    }
     // WIP + panels refresh at 0.1-min granularity — same clock, not
     // every frame (m2's gate). Doorway badges ride the same gate: they
     // count as of the CURSOR, and the cursor moves without touching the
     // store, so store-mutation watchers alone would leave them frozen
-    // wherever boot last left them.
+    // wherever boot last left them. These run WITHOUT a renderer too
+    // (named-failure mode): panels are data, not pixels.
     if (Number.isNaN(lastPanelMin) || Math.abs(tMin - lastPanelMin) >= 0.1) {
       lastPanelMin = tMin;
       updateWip(tMs);
@@ -820,6 +823,24 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     // kind "ground" with nothing armed: nothing to open — honest silence.
   };
 
+  // The renderer's named failure (the design language applied to
+  // itself): when Babylon cannot start — no WebGL on this device, a
+  // driver that died — the stage gets a NAMED note instead of a silent
+  // black void, and the data path (clock, panels, pop-ups) keeps
+  // working without the 3D view. The failed canvas goes with the
+  // replaceChildren; every later `mounted` touch is null-safe.
+  function tryMountFloor(layout: Layout): MountedFloor | null {
+    try {
+      return mountFloor(stage, layout, onPick);
+    } catch (err) {
+      console.warn("floor renderer unavailable:", err);
+      const note = el("div", "floor-unavailable");
+      note.appendChild(el("p", "panel-note", t("floor.renderUnavailable")));
+      stage.replaceChildren(note);
+      return null;
+    }
+  }
+
   async function boot(): Promise<void> {
     let layout: Layout;
     let env: EventsEnvelope;
@@ -872,22 +893,22 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       s.badge = env.events.length === 0 ? "waiting" : "live";
     });
 
-    mounted = mountFloor(stage, layout, onPick);
-    mounted.renderer.onFrame(() => {
+    mounted = tryMountFloor(layout);
+    mounted?.renderer.onFrame(() => {
       if (!disposed && clock !== null) renderMinute(clock.minute());
     });
     syncDeviceMarkers();
 
     const sim = env.events.length === 0 ? null : await buildPaths(env.events, layout);
     if (disposed) {
-      mounted.renderer.dispose();
+      mounted?.renderer.dispose();
       return;
     }
     replay.mutate((s) => {
       s.sim = sim;
     });
     if (sim !== null) {
-      mounted.renderer.syncEntities(sim);
+      mounted?.renderer.syncEntities(sim);
     }
 
     clock = mountClock(controls, {
@@ -900,6 +921,10 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
             s.badge = mode === "live" ? "live" : "scrub";
           }
         });
+        // Named-failure mode has no frame loop — the mode change IS the
+        // cursor change, so it renders the panels here (one-clock rule:
+        // the clock's minute, never a second read).
+        if (mounted === null && clock !== null) renderMinute(clock.minute());
       },
     });
     if (sim !== null) clock.setTail(sim.tailMin);
@@ -932,11 +957,11 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     buildWipRows(layout);
     for (const step of Object.keys(layout.stepZone)) addTpRow(step);
     buildGateChips();
-    mounted = mountFloor(stage, layout, onPick);
-    mounted.renderer.onFrame(() => {
+    mounted = tryMountFloor(layout);
+    mounted?.renderer.onFrame(() => {
       if (!disposed && clock !== null) renderMinute(clock.minute());
     });
-    if (st.sim !== null) mounted.renderer.syncEntities(st.sim);
+    if (st.sim !== null) mounted?.renderer.syncEntities(st.sim);
     syncDeviceMarkers();
     clock = mountClock(controls, {
       t0Ms: () => replay.get().sim?.t0Ms ?? Date.now(),
@@ -948,6 +973,8 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
             s.badge = mode === "live" ? "live" : "scrub";
           }
         });
+        // Named-failure mode has no frame loop — see boot()'s handler.
+        if (mounted === null && clock !== null) renderMinute(clock.minute());
       },
     });
     if (st.sim !== null) clock.setTail(st.sim.tailMin);

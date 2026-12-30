@@ -602,6 +602,18 @@ button.tab:hover {
   touch-action: none;
 }
 
+/* The named failure (no WebGL): the note owns the stage, centered —
+   never a silent black void. */
+.floor-unavailable {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  text-align: center;
+}
+
 .floor-stage canvas,
 .floor-canvas {
   position: absolute;
