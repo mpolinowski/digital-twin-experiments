@@ -1,7 +1,8 @@
 {
   "app": {
     "title": "Food Processing Plant",
-    "subtitle": "Operator Surface"
+    "subtitle": "Operator Surface",
+    "logoAlt": "Company logo (placeholder)"
   },
   "shell": {
     "lanePhysical": "LIVE",
@@ -46,7 +47,6 @@
   },
   "nav": {
     "overview": "Overview",
-    "floor": "Floor",
     "logs": "Logs",
     "logsHint": "The audit lane — every decision, who made it and when",
     "logsInert": "Logs surface not registered yet",

@@ -836,9 +836,20 @@ function sidebar(hierarchy: HierarchyResponse, devices: DevicesDoc, rooms: RoomL
 function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
   const head = el("header", "topbar");
 
+  // Brand block: placeholder logo + the locale title/subtitle. The logo is
+  // a public/ asset (Mike, 2026-12-30): customize = replace the file, no
+  // code change. It is a placeholder, NOT the plant's logo — it never
+  // touches the naming guard. Runtime-configurable branding stays an open
+  // scope decision (MISSION roll-in, Top 1).
   const brand = el("div", "brand");
-  brand.appendChild(el("span", "brand-title", t("app.title")));
-  brand.appendChild(el("span", "brand-subtitle", t("app.subtitle")));
+  const logo = el("img", "brand-logo");
+  logo.src = "/company_logo.jpg";
+  logo.alt = t("app.logoAlt");
+  brand.appendChild(logo);
+  const brandText = el("div", "brand-text");
+  brandText.appendChild(el("span", "brand-title", t("app.title")));
+  brandText.appendChild(el("span", "brand-subtitle", t("app.subtitle")));
+  brand.appendChild(brandText);
   head.appendChild(brand);
 
   const center = el("div", "topbar-center");
