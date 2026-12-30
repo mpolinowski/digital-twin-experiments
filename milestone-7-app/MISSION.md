@@ -18,12 +18,17 @@
 > roll-in (2026-12-30) is mapped in its own section below; Mike's
 > same-evening response is recorded there, the dead top-level side-nav
 > entries are removed (`8969b4a`), and the logo placeholder shipped
-> (`6fcd4e4`). Everything deferred to milestone 8 — SQLite, MQTT/
-> Sparkplug, login, the KPI fulfillment fold, file-driven floor plans —
-> is described in the **Milestone 8 pickup brief** below, ready for the
-> next session. The standing list stays open for now (Mike, 2026-12-30):
-> the flagged decisions, the Exit staging pick, the walkthrough, the
-> sign-offs, and the README row.
+> (`6fcd4e4`). The roll-in and every flagged decision are closed out
+> (P2 pills `8b154f2` · `SIM-` chip `e961d54` · recipient dropdown
+> `69e7ee9` · flags #2/#8a closed, #3/#8b → m8, #6 parked, #7 accepted),
+> and the fresh-boot WIP/TP/gate gap is fixed (`af4f0bb` — boot-time
+> history seed + append-only merge, verified live). Everything deferred
+> to milestone 8 — SQLite, MQTT/Sparkplug, login, the KPI fulfillment
+> fold, file-driven floor plans — is described in the **Milestone 8
+> pickup brief** below, ready for the next session. What's left for m7
+> is all Mike's: sign-offs, the Exit walkthrough (staging picked — the
+> live-feed ack path), the README row, the sim retest, the O7 PNGs, the
+> windowed-throughput ruling, and the PAT scrub.
 
 ---
 
@@ -498,21 +503,32 @@ Mike's is at the bottom.
 | Q7 Alarm ack semantics | **Shipped as proposed:** ack + resolve only, recorded in the audit lane. Mute/snooze, deep links, bulk deferred; the "As" column is omitted (the log carries no actor field). |
 | Q8 Exit persona | **Open — Mike's.** Shop-floor supervisor, one full shift, unaided (proposed default). |
 
-### Flagged for Mike (from the verification log + the O7 evidence run — none blocks the Exit)
+### Flag ledger (from the verification log + the O7 evidence run + the 2026-12-30 session — every flag dispositioned; the gate rows below keep their as-of-the-time flags)
 
-1. **O2 — P2 per-station temperature pills.** The frozen log carries no
-   per-station temperature: (a) honest-empty from existing routes, (b) a
-   virtual bath-temp stream (scope change, needs approval), or (c) accept the
-   condensed P2 as shipped.
-2. **O2 — Babylon `Culling/ray.js`.** Picking was dead until a side-effect
-   import registered the real `scene.pick`; now ALLOWED_EXTERNAL #12 in the
-   import gate. Review the specifier or restructure.
-3. **O3 — subject mapping.** Roles are UI scope today; the edge decides via
-   subjects (ops/analytics/contractor/auditor). Making Viewer=contractor for
-   real API-level role difference is a scope change — Mike's call. *The
-   mechanism settled by O7's users.json when built (each user binds to one
-   gateway subject; the file's own note says so); the real per-user subject
-   swap at request time stays a named scope change.*
+1. **O2 — P2 per-station temperature pills. RESOLVED (Mike's
+   2026-12-30 ruling: option (a), built `8b154f2`):** P2 folds the
+   layout's own rooms through the SAME telemetry fold (`stationTemps`):
+   rooms with no series render a dimmed dash — never an invented number —
+   and the note names the gap. No new data, no virtual stream; when
+   station telemetry streams in, the pills light up from the same fold.
+   Two regression tests pin the honest-empty state.
+2. **O2 — Babylon `Culling/ray.js`. CLOSED (reviewed 2026-12-30):** the
+   side-effect import is the documented Babylon idiom — the pure Scene
+   ships a dummy `scene.pick` and `Culling/ray.js` registers the real Ray
+   onto `Scene.prototype`; there is no value-import alternative that does
+   the same job. Empirically proven at O2 (63 pickable meshes, correct
+   pointer tracking, every pick missed until the import landed) and
+   pinned three ways: the why-comment at the import site (`renderer.ts`),
+   the reviewed comment in the import-graph gate's ALLOWED_EXTERNAL list,
+   and the gate itself (any future unlisted external import fails the
+   suite by name).
+3. **O3 — subject mapping. DEFERRED to m8 (Mike's 2026-12-30 cluster
+   ruling — rides the login push).** Roles are UI scope today; the edge
+   decides via subjects (ops/analytics/contractor/auditor). The mechanism
+   settled by O7's users.json (each user binds to one gateway subject);
+   the real per-user subject swap at request time is the login cluster's
+   session work (m8 brief item 3) — not built before it, honestly named
+   until then.
 4. **O4 — UI-path sha re-run. DISCHARGED (2026-12-29, live stack):** the
    smoke run acked `gate_failed:PROBE-0002#1` through a **real UI click**
    (bell → P9 → ack) with the canonical sha `b828439a…` verified unchanged
@@ -525,13 +541,29 @@ Mike's is at the bottom.
    replay view of recent activity). The truncated warning + the floor
    comment in en.json were rewritten to match; the old "serves oldest,
    truncates newest" truth it stated is gone with the quirk.
-6. **O5 — `max_tokens` 1024** truncates the reasoning model mid-sentence;
-   raising it needs a second live call to re-prove. Mike's call — not taken.
-7. **O5 — AI panel docking.** Shipped as a column, not the DESIGN §10
-   right-dock. Accept the deviation or restyle.
-8. **O6 — simulator deviations:** `/v1/sim` route reading (edge-owned,
-   outside ACTION_MAP), group/status filters + Live badge vs DESIGN §6.4,
-   and the `SIM-` id chip priority (tooltip-vs-face — one-line flip).
+6. **O5 — `max_tokens` 1024. DISPOSITIONED (Mike's 2026-12-30 ruling):**
+   stays 1024 for the milestone — the truncation is named, not hidden.
+   The raise experiment (one-line change + second live call to re-prove)
+   is parked in `milestone-7-app/TODO.md`, gitignored (verified via
+   `git check-ignore`, `.gitignore:6`), to run after the coding session.
+7. **O5 — AI panel docking. RESOLVED (Mike's 2026-12-30 ruling):** the
+   17.5rem column is accepted — no restyle, no layout surgery. The
+   deviation from DESIGN §10's literal right-dock stands, named here.
+8. **O6 — simulator deviations. DISPOSITIONED in three parts:**
+   (a) **`/v1/sim` route reading — CLOSED as by-design (2026-12-30):**
+   the route is edge-owned and deliberately outside `ACTION_MAP` — the
+   r1 drift test pins strict set equality with the twin's ROUTES, so it
+   can never be mistaken for a twin route; `read:sim` rides the existing
+   `"read"` prefix grants, policies.json untouched, contractor
+   default-denied proven live. (b) **group/status filters + Live badge —
+   deferred to m8:** the badge presumes a per-source lifecycle the
+   read-only edge does not model; it lands with the MQTT/Sparkplug lane
+   (m8 brief item 2) where sources have real state. The filters stay
+   deferred (three groups over four rows — O6 note 2's reading stands).
+   (c) **`SIM-` chip priority — BUILT (Mike's ruling, `e961d54`):** the
+   `SIM-` id now leads the citation chip's face (the prefix names the
+   lane at a glance); `shows · type` rides the tooltip; the id stays the
+   drill-in reference.
 9. **O7 — re-placement after `remove` was a dead end. RESOLVED (Mike's
    2026-12-29 ruling, built `a9fe277` + `be2d6da`):** `placement_id` =
    UUID is the floor item's identity — the gateway MINTS it on `place`
@@ -567,11 +599,14 @@ Mike's is at the bottom.
     binding, legacy births fold exactly as before. P12 shows an
     "inferred {type}" chip on every row that carries one. What stays open:
     the `write:profiles` lane + profile editor pop-up (option (a)) — a named
-    seam, not built; actuation stays gated either way. **Separate, still
-    deferred and flagged here for Mike:** the checklist's "alert rules pick
-    a user or group from a dropdown" — no recipient field exists in P11;
-    it shipped-with-notifications-deactivated by omission. A distinct
-    feature, needs its own ruling.
+    seam, not built; actuation stays gated either way. **The recipient
+    tail — BUILT (Mike's 2026-12-30 ruling, `69e7ee9`):** P11's alert
+    rules now pick recipients from a dropdown sourcing `doc.users` (the
+    same mailbox P13 owns), with an `addRecipient` fold that dedupes,
+    creates the key, and refuses malformed/missing-conditions in words;
+    an honest-empty note when no users exist; and an inert note naming
+    what the picker does NOT do — the notifier engine that would deliver
+    is out of scope, the field records the intent and nothing more.
 13. **UI_REVIEW conflicts — RESOLVED (Mike's 2026-12-29 rulings):**
     (a) **Timeline stays** — the LIVE toggle runs live on a looped input
     with observable failure modes; **BUILT** (`2b30c40` + `924698e` +
@@ -864,21 +899,39 @@ that's a UI addition; flagged.
 
 **4. Right menu — keep WIP; throughput as a windowed graph (24 h / 6 h /
 1 h / 30 m / 10 m / 1 m selector) instead of a rising counter.** NOT
-BUILT; two things to decide, one of them already Mike's. The panels
-column ships WIP/TP/gate rows today (the review's "keep work in
-progress" is the status quo), and there is a related **open finding
-awaiting Mike's disposition**: on a fresh boot the WIP/TP/gate rows
-never build, because the live flood pushes `entity_step_passed` out of
-the event window the panels fold over (`/v1/events` caps at 200 default /
-1000 max, tail-keeping since `2b30c40`). The review's shape is right — a
-cumulative counter in a fixed panel *will* overflow a live view, and a
-windowed rate with an interval selector is the correct fix; on the §5
-grammar it's a standard banded timeseries, a small build **if the fold
-exists**. But the number behind it is the same new fold math as Main 1 —
-**one ruling covers both**. Options: (a) approve the throughput fold +
-windowed chart together; (b) UI-side windowed count over the event tail —
-**rejected**: it duplicates the fold in the client, two sources of truth
-for one fact is how numbers drift; (c) defer past Exit.
+BUILT; the windowed chart awaits Mike's ruling. The panels column ships
+WIP/TP/gate rows today (the review's "keep work in progress" is the
+status quo). The review's shape is right — a cumulative counter in a
+fixed panel *will* overflow a live view, and a windowed rate with an
+interval selector is the correct fix; on the §5 grammar it's a standard
+banded timeseries, a small build **if the fold exists**. But the number
+behind it is the same new fold math as Main 1 — **one ruling covers
+both**. Options: (a) approve the throughput fold + windowed chart
+together; (b) UI-side windowed count over the event tail — **rejected**:
+it duplicates the fold in the client, two sources of truth for one fact
+is how numbers drift; (c) defer past Exit.
+
+**The fresh-boot finding inside this item — RESOLVED (built `af4f0bb`,
+2026-12-30):** on a fresh boot the WIP/TP/gate rows never built, because
+the live flood pushed `entity_step_passed` out of the event window the
+panels fold over (`/v1/events` caps at 200 default / 1000 max,
+tail-keeping since `2b30c40`). The fix delivers the SAME log whole
+instead of building a second source of truth: at boot (and every lane
+switch) the store seeds the full history of every fold-consumed event
+type — one typed `?type=X` fetch per type, all under the cap today —
+then merges each poll's window on top, union by the evidence `line`
+field both lanes stamp (`mergeEventRows`; same-reference-when-unchanged
+keeps the poll's change check free of stringifies). A seed fetch that
+fails or truncates sets `historyTruncated` and the surface names the gap
+(`floor.historyIncomplete`) — never a silent zero. Rejected: `/v1/kpis`
+for panels (per-order contract raises on multi-order logs; the KPI strip
+owns it), changing m4 `_cap` (tail-keeping is deliberate), option (b)
+above (duplicate math — stays rejected). Verified live: served window
+lines 3086–4085 with 0 `entity_step_passed` (the headless window,
+reproduced) vs seed 1678 rows → merged 2303, TP 80/80 canonical, gates
+80 pass / 478 fail. Web **233** green (7 new: merge semantics + folds
+over the seeded union). The windowed chart above is a SEPARATE feature
+and still awaits (a)/(c).
 
 ### Mike's response (2026-12-30, evening) — decisions recorded
 
@@ -1084,7 +1137,10 @@ milestone decision.
 the floor updates without a page reload; NBIRTH/NDEATH land in the
 discovered pool (P12); broker-down renders a named error state, never a
 silent fallback; canonical sha untouched; `.env` never enters git (the
-template carries placeholders only).
+template carries placeholders only). **O6's green "Live" badge lands
+here** — it presumes a per-source lifecycle (NBIRTH/NDEATH/NDATA) the
+read-only edge does not model today; with the broker's lifecycle folded
+at the gateway, the badge can honestly say "running" (flag #8b).
 
 ### 3. Login + username accountability — deferred, recorded as coming
 
@@ -1131,12 +1187,14 @@ throughput fold + the windowed chart (24 h / 6 h / 1 h / 30 m / 10 m /
 timeseries per §5's grammar. The UI-side-count variant stays
 **rejected**: two sources of truth for one fact is how numbers drift.
 
-**Related open finding (still Mike's disposition):** on a fresh boot
-the WIP/TP/gate panel rows never build — the live flood pushes
-`entity_step_passed` out of the `/v1/events` window (200 default /
-1000 max, tail-keeping since `2b30c40`). The windowed-rate shape fixes
-the overflow class of problem; the fresh-boot row-building gap wants
-its own fix or ruling.
+**The fresh-boot finding this item carried — RESOLVED (`af4f0bb`,
+2026-12-30):** the WIP/TP/gate rows never built on a fresh boot because
+the live flood pushed `entity_step_passed` out of the `/v1/events`
+window (200 default / 1000 max, tail-keeping since `2b30c40`). Fixed by
+delivering the same log whole — boot-time per-type history seed +
+append-only merge, `historyTruncated` naming any seed gap — not by a
+second source of truth. The windowed-rate chart itself stays this item's
+build, pending Mike's (a)/(c) ruling above.
 
 **Acceptance:** the energy tile is replaced (Mike's word: replace); the
 new tile computes from the fold, never the client; web + m4 tests
@@ -1188,18 +1246,23 @@ Mike hit issues with the simulator while testing on 2026-12-30; parked
 for a later talk. He retests after this session's changes and gives
 feedback. If it still misbehaves: dig into the sim lane with the log —
 scenario menu, lane mailbox (`lane.ts`), what-if fold, and the P1
-named-gap states are the suspects in order. Baseline: web **219**
-green, live stack green at `b6aa84f`.
+named-gap states are the suspects in order. Baseline: web **233**
+green, live stack green at `af4f0bb`.
 
 ### What this brief does NOT carry
 
-The standing list stays open for now (Mike, 2026-12-30): O1–O7
-sign-offs, the Exit staging pick, the unaided walkthrough, the root
-README row, the flagged decisions (#1 P2 pills, #2 `Culling/ray.js`,
-#3 per-user subject swap, #6 `max_tokens`, #7 AI docking, #8 O6
-deviations), the P11 recipient dropdown, the WIP/TP/gate-rows finding,
-and the 10 untracked O7 PNGs. None of it is discharged by m8 work —
-the Exit comes first or in parallel; that sequencing nod is Mike's.
+The standing list narrows to what only Mike can do (2026-12-30, end of
+session): O1–O7 sign-offs, the Exit walkthrough (staging picked — the
+live-feed ack path), the root README row, the simulator retest (item 8
+above), the 10 untracked O7 PNGs, the windowed-throughput ruling
+(item 4's (a)/(c)), and the leaked-PAT scrub/rotate in the separate
+`DTOps-devops-digital-twin` checkout (flagged 2026-12-30 — his action,
+not this repo's). The flagged decisions are dispositioned: #1 built,
+#2 closed, #3 → m8 login cluster, #6 parked (TODO.md, gitignored), #7
+accepted, #8 dispositioned (a closed / b → m8 / c built), #12's
+recipient tail built. None of Mike's remaining items is discharged by
+m8 work — the Exit comes first or in parallel; that sequencing nod is
+his.
 
 ---
 
@@ -1236,51 +1299,49 @@ the Exit comes first or in parallel; that sequencing nod is Mike's.
 | O6 — named lanes | 2026-12-29 — built; sign-off pending (not self-certified) | **Gateway half (committed `ae6ac98`):** `--sim-root` flag; `?lane=sim[&scenario=slug]` on `/v1/events` folds the m5 sim log at the edge in the twin's **exact envelope**; edge-owned `GET /v1/sim` (deliberately outside `ACTION_MAP` — the r1 drift test pins parity with the twin's ROUTES, so it can never be mistaken for a twin route) serves the scenario menu (slug · label · question · problem group · events · report) plus **both** deviation folds (physical + simulation) and the scan's refused directories as a named note. Lane param validated on **every** request: `lane=` blank is a malformed 400 (`keep_blank_values=True`), slug regex `[a-z0-9][a-z0-9_-]*\Z`, handler tripwire re-parses on 200/201. `read:sim` rides the policies' existing `"read"` prefix grants — **policies.json untouched**, contractor default-denied stays denied (live 403 cites the policy line). m6 **165/165** (incl. the 50 O6 tests + drift parity).<br>**Web half:** lane mailbox (`lane.ts` — single-feeder by design: exactly one scenario id or null = baseline sim run; `setLane`/`selectScenario`/`clearScenario`/`onLaneChange`/`resetLane`; 12 tests) · header lane pill for **all roles** (LIVE / SIM / SIM·slug, `aria-pressed`, in-place repaint on lane change, teardown with the shell) · **lane-dependent fetch policy:** `/v1/events` folds thread `?lane=sim[&scenario=]`; `/v1/findings`, `/v1/alarms`, `/v1/audit` **skip on the sim lane and render named gaps** (P9's named state, Logs' named gap — the absence is named, never silent); `/v1/layout` + `/v1/health` lane-agnostic; `/v1/ask` stays physical-grounded; bell goes quiet (null, not an error) on sim lane · **simulator pop-up** (sidebar nav gated `can(role,"sim:run")`, absent-not-greyed per DESIGN #4, inert-until-registered): table Scenario · Problem group · Question · Events · State + per-row ON/OFF; row 0 is the **baseline** row (clean sim run); ON switches scenario, ON-again returns to baseline, baseline OFF drops the lane to physical · **what-if pop-up** (depth two, from the scenario name): injected-fault rows (station · mode · factor · window), run summary, citation chips → P7 deep link with `{eventId}`; unknown slug → named "no such scenario"; id missing from the log → P7's own named gap (the deep link degrades honestly) · **P1 plan-vs-actual curve from the real m5 folds:** plan dashed / actual solid, x = the fold's 8 boundaries in plan order, y = minutes, unit dots at (boundary, unit-minutes) from the fold's own event stream; named states for scenario-active (a note **instead of** a chart — an invented chart is the lie), loading, missing fold, empty fold, skipped boundaries; clean fold → "plan held" note · curve brain pure + unit-tested (`curve.ts`: deviationCurve / isCleanReport / foldEpochMs / unitDotPoints; 8 tests) · chart grammar gained `xLabels` aligned to ticks.<br>**Tests:** web **181** green (151 + 12 lane + 8 curve + grammar/alarms/import-graph updates) · `tsc --noEmit` + `vite build` clean · m6 **165/165** · import-graph gate: `lane.ts` joined the approved infra set via a reviewed O6 comment in the test.<br>**Live evidence (CDP against the restarted gateway, `--sim-root`):** contractor `/v1/sim` → **403** citing policy · ops → **200** with 3 scenarios + both folds · physical lane default **LIVE** pill · P1 opened by a **real canvas click** on an entity token (pixel-scanned cluster) → curve svg + "Plan vs actual" + plan-held note + boundary-named x axis (`receiving`…`cycle_closed` present as `<text>`) · lane flip → **SIM** pill, `aria-pressed=true` · findings/P9/Logs named gaps on the sim lane · engineer-only Simulator nav live · sim menu 4 rows (baseline + bottleneck / demand_spike / machine_down) with toggles · scenario ON → pill **"SIM · bottleneck"**, exactly 1 active row · what-if pop-up: 1 injected-fault row, 4 citation chips carrying `SIM-` ids · citation click → P7 with **263 `source:"sim"` source-chips** (the sim fold flows verbatim) · scenario-active P1 → named gap, **no invented chart** · scenario OFF → pill drops to plain **SIM** (baseline sim run). Screenshots `assets/milestone-7-app_o6_{physical_lane,p1_curve_physical,sim_p9_named_gap,sim_menu,whatif_report,p7_sim_chip,p1_scenario_named_gap}.png`.<br>**Bug fix found by the evidence run (committed here, flagged):** floor picking could land off-target — the Babylon engine's backing buffer goes stale when the stage resizes **without** a window-resize event (panel growth / font swap); the browser stretches the buffer to fit the CSS box while `scene.pick` casts from CSS pointer coords, so big zone pads absorb the error and 28px entity tokens miss entirely (O2's evidence picks worked by a layout race — buffer 1100×388 vs CSS 1100×478 in the failing runs). Fix: a `ResizeObserver` on the canvas keeps the buffer glued to the element's box (`renderer.ts`, disconnected on dispose). Proven by scene introspection before/after: `scene.pick` at the entity pixel went from `null` to `ent-PIN-003` with correct depth ordering.<br>**Honest scope notes:** (1) **the O6 approval's reading, flagged prominently:** "O6 lane param" is read as including the new edge-owned `/v1/sim` **read** route (scenario menu + folds). It is a read route riding existing `read` grants with no policies edit — but it is a new route, so it is named here rather than buried. (2) **§6.4's control surface, partial by necessity:** per-row ON toggles are built (single-feeder: the lane mailbox holds exactly one scenario — m5's multi-source table is reframed as a lane selector, a settled decision). Group and State are named **columns**; the All-groups / All-statuses dropdowns are **deferred** — three groups over four rows is a filter in name only, and DESIGN's "Status Active pill" presumes a source lifecycle the read-only edge does not model (scenarios are completed runs, not live sources). The header's green **"Live" badge is NOT built**: no live engine sits behind the edge, and a green badge would claim a run that isn't running. Mike's call: accept the columns, or approve a gateway/engine field. (3) **adjust / gear / trash / expand / pagination not built** — CRUD over the data factory is outside the approved read-only + narrow-write scope; the what-if report carries expand's job. (4) **P1's x axis is a named deviation from §5's "one clock" rule:** the plan curve's x is the fold's 8 boundaries in plan order — the deviation report's own frame — not a continuous clock; the one-clock rule holds for events and the log, and the curve names its axis instead of pretending. (5) **`SIM-` ids are visible in the citation chips' tooltips and P7's per-row source chip,** not as the chip text (text = the citation's description, which reads better for a supervisor). One-line flip to id-first if Mike wants the id on the face. (6) **P2's zone pop-up keeps a snapshot** of KPI facts across a lane switch until reopened (the unit pop-up re-reads fresh and subscribes to lane changes; the zone pop-up's pattern predates the lane) — known limitation, named here, not hidden. (7) **The folds on disk are clean** (both physical and simulation: findings `[]`, deltas `{}`), so the curve shows both series plus the plan-held note; the scenario-active named gap is the state that matters and it is proven live. Richer m5 runs would light up deltas — the curve is built for them.<br>**Flagged for Mike (needs his call):** (1) the `/v1/sim` route reading (note 1). (2) group/status filters + Live badge (note 2). (3) `SIM-`-id chip-text priority (note 5). Carried over: O1–O5 gate sign-offs, the O5 `max_tokens` raise, and the Exit test's supervisor persona — all still his. |
 | O7 — devices onboarded by a human | 2026-12-29 — built; sign-off pending (not self-certified) | **Backend (the six Mike-approved scope changes):** m4 `read:devices` route (`discovered` + `placed` + `profiles` + `users` + `levels`/`bindable_subjects`/`users_version`, own action, contractor's grant NOT widened) · gateway `write:devices` + `write:users` as WRITE_PATHS (never ACTION_MAP; shape-validated BEFORE staleness; ladder 405→403→400→503→409→201) · `alarms.py` rule-doc consumption (severity tier + duration + schedule window as data) · `users.json` (username → level → gateway subject; settles O3's subject-mapping question) · NBIRTH emitter CLI (`m4-devices emit`, topics derived `nbirth/<device>/<metric>`, `--discovery-log` optional-stream discipline, committed logs never rewritten). Placements store the *point*; room is **derived** by half-open containment (parity-pinned against `zones.py` FLOOR_ROOMS); 0.25m raster snap; `base_version` optimistic concurrency — stale base 409 names the current version; audit sidecar records ONLY allowed writes (`version: base+1`, refusals never land). **Web (five committed layers):** client shapes · devices mailbox + side-nav rebuild (rooms fold closed → sensors with live readouts → read-out visualization; nav stays data-driven) · P10 device detail (readings + sparkline) / P11 config pop-up (flat TB-shape JSON, structural edits) / P12 devices manage (discovered pool + binding) / P13 users menu · floor pick → placement (renderer computes WHERE, index.ts decides WHAT IT MEANS; `[hidden]` discipline). **Evidence chain: ALL CHECKS PASSED** — 30+ assertions, live CDP against twin :8799 + gateway :8798 + vite :5173: place v1 → 3 moves v2–v4 → config save v5, final point inside cold_store, room derived, sensor row `temp_c 3.9 degC`, P10 sparkline, stale base 409 naming version 5, bad-shape 400, audit no-growth on refusals, canonical sha256 `b828439a…` unchanged, P13 user add (users_version 2), exactly 6 O7 audit records with a clean version chain. **Bugs found by the evidence run, fixed + pinned (commits `8300e2d`, `2e81513`):** (1) all three web write call sites POSTed to `/v1/devices` — dead at the edge (405) — now the real WRITE_PATHS lanes; (2) `PendingPlacement` dropped `profile_id` → placed records had `profile_id: None` → readings folds empty — now carried on place only; (3) the shared audit sidecar leaked write-journal records (no `target`) into the decision lane → bell's `decisionIndex` crashed every fresh boot once any O7 write existed — `/v1/audit` now serves decision-shaped rows only, both mirrors byte-identical, regression pin each side. **Tests:** m4 **146** + m6 **171** pytest (3 new pins) · web **212** green · `tsc --noEmit` clean. **Honest scope notes:** (1) three evidence screenshots (`floor_markers`, `sidebar_cold_store`, `p13_added`) are stale/black-canvas frames — headless chromium captures the WebGL layer black under swiftshader; DOM/API assertions are the proof, screenshots supplementary (Mike deferred the retake until the UI fixes land). (2) Re-placement after `remove`, `inputs_used`, and remove-not-exposed: **built per Mike's 2026-12-29 rulings** (UUID identity `a9fe277`/`be2d6da`, `inputs_used` `e9dec55`/`9097fb6`, remove exposed `be2d6da`); profile-authoring (#12) still awaits his nod *(superseded same day: Mike ruled option (b) — datatype rides discovery; built `74edefb`, see the live-feed row below; the `write:profiles` editor stays a named seam)*. Display names (conflict-2 ruling) shipped `0a436a4`/`cdd0d4b`. (3) The emitter ships synthetic births; a real Sparkplug bridge is the production source (deferred under O7, named so it does not leak in). |
 | Live feed + datatype inference (post-gate rulings, Mike-approved) | 2026-12-29 — built; sign-off pending (not self-certified) | **#12 datatype inference (`74edefb`):** typed emitter (`name:datatype` specs validated against the primitive vocabulary) + fold-time inference — `inferred` on every metric (null for legacy/unknown), never creates a binding, legacy births fold byte-identically. 5 new m4 tests. P12's "inferred {type}" chip on every typed row.<br>**Live feed (`2b30c40` + `924698e` + `4c9413f`):** `m4-live` emitter — deterministic 5-step NOMINAL/DRIFT/RECOVERY cycle, drift step fires a full probe verdict arc (`PROBE-NNNN` entity, `INQ-LIVE-NNNN` inspection), appends to **its own lane only** (`run/live.jsonl`), canonical log read-only; reasons text cites the real value + the declared 2.0–6.0 window from `quality.py`'s constants, and an import-time `_check_cycle()` refuses a dishonest cycle. Twin `--live-log`: canonical + live under **one contract** — continuing line numbers, stat fingerprint over BOTH files, missing lane = optional default, corrupt lane = last-good snapshot, torn tail dropped loudly. Gateway needed **no changes** (forwards all `/v1/` reads untouched; ack path unchanged). Stable violation ids derived at route level (`gate_failed:PROBE-NNNN#N`, numbered per occurrence — appends never renumber, acked never collide). `_cap` tail-keeping (`2b30c40`) so the growing lane's newest rows survive.<br>**The KPI boot-kill, found + fixed (`4c9413f`):** the drift arc's `entity_created` originally carried an order id; `kpi._order_ids` (per-order KPI contract) loudly refuses >1 order id per log → `/v1/kpis` (the web app's BOOT route) 500'd and the whole surface died at launch. Fix: the probe arc declares **no** order — verdict traffic, not production (the fold's `job_started` guard is `"always"`, absent job_id flows cleanly; violation identity unchanged). Pinned twice: arc-shape test asserts no `order_id`; a new end-to-end test folds a full cycle and demands `/v1/kpis` 200.<br>**Tests:** m4 **173** + m6 **173** pytest (incl. 16 live-feed tests with the two KPI regression pins) · web **218** green + `tsc --noEmit` clean.<br>**Live-stack evidence:** fresh `run/live.jsonl` growing on a 15 s tick; `/v1/kpis` + `/v1/events` + `/v1/alarms` all 200 **through the gateway**; drift fired `gate_failed:PROBE-0002#1` open. **CDP UI smoke PASS** (real chromium, fresh profile): bell badge ≥1 + worst-severity class → P9 row with evidence → engineer role pill → **real UI click** on Ack → gateway → audit lane grew by exactly **one** `ack` row (`actor: ops`, `origin: ui`, `target: gate_failed:PROBE-0002#1`) → bell decremented 2→1 → P12 rendered **"inferred float"** on the typed birth → canonical sha `b828439a…` **unchanged throughout**. This discharges O4's flagged UI-path sha re-run (flag #4).<br>**Honest scope notes:** (1) the live feed is a PoC loop emitter — the real Sparkplug bridge / sim scenario is the production source (named under O7, does not leak in). (2) O6's simulator-page green "Live" badge is still NOT built — this feed is the twin's lane, not per-source lifecycle data on `/v1/sim`; the badge question (O6 flag) stays Mike's. (3) Screenshots deferred until the final UI (Mike's standing call). |
+| UI_REVIEW roll-in + fresh-boot fix (post-gate rulings, Mike-approved) | 2026-12-30 — built; sign-off pending (not self-certified) | **Mike's rulings, all built or dispositioned:** nav removal `8969b4a` · logo `6fcd4e4` · `.env.example` `2301c63` · P2 pills honest-empty `8b154f2` (flag #1) · `SIM-` chip face `e961d54` (flag #8c) · TODO.md gitignored `5f8fe17` (flag #6 — ignore verified via `git check-ignore`) · P11 recipient dropdown `69e7ee9` (flag #12's tail; notifier engine out of scope) · flags #2/#8a closed (reviewed/by-design), #3/#8b → m8, #7 accepted. **The fresh-boot fix (`af4f0bb`):** boot-time per-type history seed (`HISTORY_SEED_TYPES`, one typed `?type=X` fetch each, all under the cap today) + append-only `mergeEventRows` (union by the evidence `line` field both lanes stamp; same-reference-when-unchanged keeps the poll's change check free) + `historyTruncated` naming any seed gap; boot AND lane switch seed, steady-state polls merge. Rejected: `/v1/kpis` for panels (per-order contract; the KPI strip owns it), m4 `_cap` change (tail-keeping deliberate), client-side windowed counts (duplicate math — option (b) stays rejected). **Evidence:** web **233** green (7 new: merge dedupe/order/ref-equality/content-key fallback/seed-set coverage + TP/gate folds over the seeded union, the old headless-window zero pinned beside them) · `tsc --noEmit` + `vite build` clean · live-stack verification: served window lines 3086–4085 with **0** `entity_step_passed` (the headless window, reproduced) vs seed 1678 rows → merged 2303, TP **80/80** canonical, gates 80 pass / 478 fail · canonical sha `b828439a…` (263 lines) unchanged throughout. |
 | Exit — non-technical walkthrough | — | — |
 
 ---
 
 ## Next
 
-O1–O7 are built with evidence (verification log), and every post-gate
+O1–O7 are built with evidence (verification log), every post-gate
 ruling is built and committed too (#12 `74edefb` · live feed `2b30c40` +
 `924698e` + `4c9413f` · display names `0a436a4`/`cdd0d4b` · UUID identity +
-`inputs_used` + remove `a9fe277`/`be2d6da`/`e9dec55`/`9097fb6`). What's
-left is all Mike's:
+`inputs_used` + remove `a9fe277`/`be2d6da`/`e9dec55`/`9097fb6`), and the
+2026-12-30 session closed out the UI_REVIEW roll-in, every flagged
+decision, and the fresh-boot finding (`8969b4a` · `6fcd4e4` · `2301c63` ·
+`b6aa84f` · `0c4a913` · `8b154f2` · `e961d54` · `5f8fe17` · `69e7ee9` ·
+`af4f0bb`). **Everything unattended-doable for m7 is done.** What's left
+is all Mike's:
 
-1. **Flagged decisions still open** — #1 (P2 per-station pills), #2
-   (`Culling/ray.js` review), #3's remaining scope question (real
-   per-user subject swap), #6 (O5 `max_tokens` raise), #7 (AI panel
-   docking), #8 (O6 deviations: `/v1/sim` reading, group/status filters +
-   Live badge, `SIM-` chip text). #4, #5, #9–#13 are discharged or
-   resolved above. The P11 alert-recipient dropdown (flag #12's tail)
-   needs its own ruling.
-2. **Exit staging pick** — the walkthrough's "resolves one finding" is
-   either **approving an ADVISORY rec** or **acking a violation on the
-   live feed**. The ack path is proven end-to-end on the live stack
-   (verification log, smoke row) and a fresh drift violation re-fires
-   every cycle (`PROBE-0007`, `PROBE-0012`, …), so both are ready; the
-   pick stays Mike's.
-3. **The Exit walkthrough itself** — Mike, unaided, as the supervisor
-   persona (Q8); screenshots land in `assets/` as
+1. **Sign-offs** close O1–O7 + the live-feed + roll-in rows in the
+   verification log; then the root README milestone table gains its last
+   row (conventions — added when a gate closes, so it stays Mike's last
+   keystroke).
+2. **Exit walkthrough** — Mike, unaided, as the supervisor persona (Q8);
+   staging picked (Mike, 2026-12-30): **ack a live-feed violation** —
+   bell → P9 → ack → one audit row, and the drift violation re-fires
+   every cycle (`PROBE-NNNN` numbered per occurrence), so the path is
+   always ready. Screenshots land in `assets/` as
    `milestone-7-app_exit_*`.
-4. **Sign-offs** close O1–O7 + the live-feed row in the verification log;
-   then the root README milestone table gains its last row (conventions —
-   added when a gate closes, so it stays Mike's last keystroke).
-5. **Untracked gate-evidence PNGs** — 10 `milestone-7-app_o7_*.png` sit in
-   `assets/` uncommitted; commit as gate evidence or drop, Mike's call
-   (O7's note 1: three were stale/black frames under swiftshader).
-6. **UI_REVIEW roll-in — closed out; the m8 work is briefed.** Timeline
-   stays; the logo shipped (`6fcd4e4`); the KPI metric is **picked —
-   material fulfillment** (Mike, 2026-12-30 follow-up); everything
-   deferred to milestone 8 — SQLite, MQTT/Sparkplug, login, the KPI
-   fulfillment fold, file-driven floor plans, ack-triggers-mitigation,
-   per-placement icons, the sim retest — is described in the
-   **Milestone 8 pickup brief** above, ready for the next session.
-   Mike's remaining calls: the m8 sequencing nod (Exit-first
-   recommended) and the standing list (items 1–5) — kept open for now
-   per his 2026-12-30 word. Screenshots retake deferred until the
-   approved UI fixes land.
+3. **Simulator retest** (m8 brief item 8) — Mike, after this session's
+   changes; suspects in order if it still misbehaves.
+4. **Windowed-throughput ruling** — roll-in item 4 / m8 brief item 4:
+   (a) approve the throughput fold + windowed chart together, or
+   (c) defer past Exit. Option (b) stays rejected (duplicate math). The
+   fresh-boot gap that rode this item is fixed (`af4f0bb`) either way.
+5. **Untracked gate-evidence PNGs** — 10 `milestone-7-app_o7_*.png` sit
+   in `assets/` uncommitted; Mike's standing call: he updates them when
+   the UI is final (O7's note 1: three were stale/black frames under
+   swiftshader).
+6. **Leaked-PAT scrub/rotate** — a GitHub PAT sits in
+   `DTOps-devops-digital-twin/config.json.twbs.bootstrap` (separate
+   checkout; flagged 2026-12-30). Mike's action: rotate the token, then
+   scrub the file. Not this repo's tree.
+7. **m8 sequencing nod** — Exit-first recommended; the pickup brief is
+   written either way.
 
 *Sources: `DRAFT.md` (roll-up) · `DESIGN.md` (UI catalog, 33/41 Nexus
 screenshots + 6 webm frames) · ROADMAP gap #7 · root README milestone graph.*
