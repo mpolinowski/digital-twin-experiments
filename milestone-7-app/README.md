@@ -69,44 +69,9 @@ non-technical walkthrough, the gate sign-offs, and the root README row.
 ## Architecture
 
 One data path, one write lane. The browser never touches a log, a fold,
-or a backend module — it is a consumer of `/v1/` like any other:
+or a backend module — it is a consumer of `/v1/` like any other.
 
-```mermaid
-flowchart LR
-    subgraph LANES["run artifacts — sidecars, never the canonical log"]
-        CANON["canonical log<br/>m1 run/events.jsonl<br/>sacred · sha256-gated"]
-        INGEST["ingest log<br/>m3 artifact"]
-        ENERGY["energy sidecar<br/>virtual meter · regenerable"]
-        LIVE["live feed<br/>m4-live: NOMINAL / DRIFT / RECOVERY"]
-        DISC["discovery lane<br/>device_discovered records"]
-    end
-
-    TWIN["twin — m4-api :8799<br/>one fold over all lanes<br/>/v1/ routes: events · kpis · alarms ·<br/>devices · hierarchy · findings · ask"]
-
-    subgraph EDGE["m6 gateway :8798 — the only edge"]
-        RBAC["authn + RBAC<br/>policies.json decides what arrives"]
-        AUDIT[("audit lane<br/>run/audit.jsonl · append-only")]
-    end
-
-    subgraph UI["web — the operator surface"]
-        SHELL["shell: sidebar · KPI strip"]
-        FLOOR["floor: Babylon plan view · clock · panels<br/>(named failure when WebGL is absent)"]
-        POPS["pop-ups: P1 P2 P5 P7 P8 P9 · P10–P13 devices"]
-    end
-
-    CANON --> TWIN
-    INGEST --> TWIN
-    ENERGY --> TWIN
-    LIVE -->|"twin --live-log"| TWIN
-    DISC -->|"twin --discovery-log"| TWIN
-    UI -->|"/v1/ reads (bearer included)"| RBAC
-    RBAC -->|"forwards upstream"| TWIN
-    TWIN -->|"only what the fold computes"| RBAC
-    RBAC -->|"only what arrives"| UI
-    UI -->|"writes: human-approved ack/resolve"| RBAC
-    RBAC -->|"decisions only — append"| AUDIT
-    AUDIT -.->|"ack state readable back through the edge"| TWIN
-```
+![milestone-7-app architecture — the run lanes (canonical log, ingest, energy, live, discovery) folding into the read-only twin, the m6 gateway as the only edge — authn, RBAC, narrow writes — human-approved decisions terminating at the append-only audit sidecar, and the operator surface consuming only /v1/](./assets/milestone-7-app_architecture.png)
 
 The lanes come in two families. The **canonical log** is sacred —
 sha256-gated, read-only, never written by anything in this app. Everything
