@@ -9,18 +9,21 @@
 > Every gate is verified against explicit criteria with tool output or Mike's
 > sign-off before it closes. **Never self-certify.**
 >
-> **Status (2026-12-29):** O1–O7 are **built** — evidence per gate in the
+> **Status (2026-12-30):** O1–O7 are **built** — evidence per gate in the
 > verification log, all pending Mike's sign-off. Q1–Q8 were decided during
 > the build (shipped outcomes below). The post-gate rulings are built too:
 > #12 datatype inference (`74edefb`), the live feed (`2b30c40` + `924698e`
 > + `4c9413f`), and the `_cap` tail-keeping fix — evidence in the
 > verification log's last row, live-stack smoke green. The UI_REVIEW
-> roll-in (2026-12-30) is mapped in its own section below — the dead
-> top-level side-nav entries are already removed (`8969b4a`); what
-> remains there is scope decisions, all Mike's. What's left for Mike:
-> the open flagged decisions, the UI_REVIEW roll-in's open decisions,
-> the Exit staging pick, the walkthrough, the sign-offs, and the
-> README row.
+> roll-in (2026-12-30) is mapped in its own section below; Mike's
+> same-evening response is recorded there, the dead top-level side-nav
+> entries are removed (`8969b4a`), and the logo placeholder shipped
+> (`6fcd4e4`). Everything deferred to milestone 8 — SQLite, MQTT/
+> Sparkplug, login, the KPI fulfillment fold, file-driven floor plans —
+> is described in the **Milestone 8 pickup brief** below, ready for the
+> next session. The standing list stays open for now (Mike, 2026-12-30):
+> the flagged decisions, the Exit staging pick, the walkthrough, the
+> sign-offs, and the README row.
 
 ---
 
@@ -887,6 +890,11 @@ then milestone 8 = SQLite + MQTT + login together** — the Exit evidence
 rides the jsonl log + audit sidecar, and migrating the storage mid-Exit
 would shake it. Sequencing is Mike's call.
 
+**Follow-up (later 2026-12-30):** Mike picked the KPI metric —
+**material fulfillment** — and asked for everything deferred to m8 to be
+described in one place, ready for the next session: see the **Milestone 8
+pickup brief** below. The standing list stays open for now (his word).
+
 1. **Timeline** — stays. Already ruled (#13(a)); not re-opened.
 2. **SQLite as the single source of truth** — **direction approved**,
    milestone-8 scope: all data that comes in — sensors, invoices, bills,
@@ -925,7 +933,8 @@ would shake it. Sequencing is Mike's call.
    The honest near-term metric from the existing vocabulary: **material
    fulfillment — boxes shipped at the gate ÷ boxes received**
    (`box_in` / `box_out` counts already flow through the log). Final
-   metric choice: Mike's pick; the fold is backend-computed,
+   metric choice: **Mike picked it — material fulfillment** (2026-12-30
+   follow-up); the fold is backend-computed,
    basis-declared, per Q2's discipline. One ruling covers Main 4's
    windowed throughput too (same math).
 5. **One clock** — confirmed. Nothing changes.
@@ -983,6 +992,214 @@ would shake it. Sequencing is Mike's call.
     from disk). **Rebuilt this session**: new bundle verified (old-nav
     markers: 0; devices tree + logo present). Reload after the rebuild;
     the ghost is gone.
+
+---
+
+## Milestone 8 — production readiness (pickup brief)
+
+> **Written 2026-12-30 for the next session.** Mike's response to the
+> UI_REVIEW roll-in (recorded above) approved the production-readiness
+> pivots; this brief is everything deferred there, described so a cold
+> start can pick it up without re-litigating. **Cluster shape (Mike):
+> SQLite + MQTT/Sparkplug + login are one push** — the DB is where the
+> broker's data lands, login is where the accountability lands. Items
+> 1–3 travel together; 4–8 are independent picks. **Sequencing:** the
+> recorded recommendation is Exit m7 first (the Exit evidence rides the
+> jsonl log + audit sidecar; migrating storage mid-Exit would shake it)
+> — Mike's nod still pending, the brief is written either way. The
+> **standing list stays open for now** (Mike, 2026-12-30); nothing here
+> discharges it.
+
+### 1. SQLite as the single source of truth — direction approved
+
+**What:** the live store becomes SQLite. All data that comes in — sensor
+telemetry, invoices, bills, display names, placements, users — is held
+in SQL (Mike, 2026-12-30: the import step toward the production app).
+
+**Guardrails (the ruling meets the non-negotiables — all four hold):**
+
+- The **canonical log stays the immutable record** (non-negotiable #1).
+  SQLite is the live store + write surface, never a replacement for the
+  log. The sha gate (`b828439a…`, 263 lines) keeps passing before/after
+  every m8 write path — the same proof discipline as O4's ack row.
+- **Parameterized queries, not string sanitization.** Mike asked for
+  sanitization; parameterization is the mechanism that does the job —
+  recorded here so his intent is honored and the implementation is
+  right. `sqlite3` supports it natively; the repo has no SQL today, so
+  the DB is greenfield: build it right from day one.
+- The **`names.json` → SQL migration keeps the shipped wire contract**:
+  set 201 · stale 409 (naming the current version) · clear 201 · empty
+  400, and the `override ?? layout label ?? device id` resolution order
+  (#13(b)). The wire tests move; the behavior doesn't.
+- **Decision writes still terminate at the audit sidecar** — ack/
+  resolve/approve rows land there first, as today; SQL mirrors state,
+  the lane stays the record of decisions.
+
+**Shape (proposal, not locked):** one SQLite file in the run-artifact
+family (`run/twin.db`?), schema versioned like the JSON docs
+(`schema: "sqlite/1"`), migration from the jsonl sidecars as an explicit
+import step with a row-count reconciliation. **Invoices/bills are new
+data classes** — no vocabulary exists for them yet; their schema is
+designed when the first invoice source is named (open question for
+Mike).
+
+**Acceptance:** the live surface reads names/placements/users from SQL
+with byte-identical wire behavior (the O7 wire tests re-run green
+against SQL); canonical sha unchanged across a full session; an
+injection probe (`'; DROP TABLE names; --` as a name value) is stored
+as inert data and served back verbatim.
+
+### 2. MQTT / Sparkplug lane — direction approved
+
+**What:** the PoC connects to the real world. Broker config ships via
+`.env.example` (committed `2301c63`; the live logins stay in the
+gitignored `.env`) — any broker can be pointed at; the INSTAR camera
+broker is the test target (Mike, 2026-12-30).
+
+**Architecture (as Mike drew it, recorded):**
+
+- **Paho MQTT client in the gateway** connects to the broker — the
+  gateway is the stack's only public surface, so the broker connection
+  lives there, not in the twin.
+- **The sim client publishes sensor topics under the Sparkplug
+  convention** — NBIRTH / NDEATH / NDATA lifecycle. JSON encoding for
+  the PoC; protobuf (Sparkplug B's native encoding) when real devices
+  arrive. The camera itself won't speak Sparkplug — the broker is the
+  test target and the sim client supplies the sensors. Named, not
+  hidden.
+- The gateway writes what arrives to **SQL** (item 1 — the two travel
+  together: the broker's data needs a home).
+- The **UI never touches the broker.** It keeps consuming `/v1/`, fed
+  by the event stream over the SQL-backed state. "Every surface
+  consumes `/v1/`" holds.
+
+**React: no — closed question.** The shell is vanilla TS with a package
+registry; real-time is an **SSE** (or WebSocket) stream over the
+existing `/v1/` surface. A React rewrite is cost without functional
+gain (rationale in the roll-in, Mike's response #3 — recorded so it
+doesn't resurface). If a framework ever belongs here, it's its own
+milestone decision.
+
+**Acceptance:** sim client → broker → gateway → SQL → event stream →
+the floor updates without a page reload; NBIRTH/NDEATH land in the
+discovered pool (P12); broker-down renders a named error state, never a
+silent fallback; canonical sha untouched; `.env` never enters git (the
+template carries placeholders only).
+
+### 3. Login + username accountability — deferred, recorded as coming
+
+**What:** real sessions. Today: bearer token (one dev token), roles are
+UI scope, and the audit lane carries the gateway subject (`ops`), not a
+person. Mike's framing (2026-12-30): **leaving the PoC state, every
+decision is logged against a username — accountability at the edge.**
+
+**The verdict on "roll it in now":** the *roster* exists (`users.json` —
+every user binds to one gateway subject); the *session/authn layer* does
+not, and that's the part that matters. A half-rolled login is worse
+than a clean deferral. Recommendation: it rides the m8 cluster.
+
+**Shape (proposal):** a gateway session endpoint (login → per-user
+token); the surface presents a login screen instead of the role
+switcher; the audit lane's actor becomes the username (bound subject
+behind it); logout revokes. The smaller shippable step if Mike ever
+wants named users before Exit: bind the role switcher to `users.json`
+(pick a user → the surface renders their level); the per-user subject
+swap stays flag #3's named scope change.
+
+**Acceptance:** decisions land in the audit lane with a username; a
+revoked token → 401 at the edge, named; the Viewer fail-closed default
+survives (`registry/roles.ts` unchanged in substance).
+
+### 4. KPI: material fulfillment fold — approved, metric picked
+
+**What:** replace the modeled **Energy Today** tile with a real,
+backend-computed efficiency metric. **Mike picked it (2026-12-30
+follow-up): material fulfillment — boxes shipped at the gate ÷ boxes
+received** (`box_in` / `box_out` counts already flow through the log's
+vocabulary). Backend-computed, basis-declared, per Q2's discipline; the
+tile says what it measures where the eye lands.
+
+**The constraint, named so it doesn't leak in:** the m4 KPI fold is
+**single-order** (declared; raises loudly on a second order id). A true
+incoming-orders/shipped-orders *ratio* needs an order stream — an emitter
+scope decision, separate from this fold. Material fulfillment works
+within the declared single-order contract.
+
+**Same ruling covers Main 4's windowed throughput** (roll-in): the
+throughput fold + the windowed chart (24 h / 6 h / 1 h / 30 m / 10 m /
+1 m selector) are one build — backend fold, client renders the banded
+timeseries per §5's grammar. The UI-side-count variant stays
+**rejected**: two sources of truth for one fact is how numbers drift.
+
+**Related open finding (still Mike's disposition):** on a fresh boot
+the WIP/TP/gate panel rows never build — the live flood pushes
+`entity_step_passed` out of the `/v1/events` window (200 default /
+1000 max, tail-keeping since `2b30c40`). The windowed-rate shape fixes
+the overflow class of problem; the fresh-boot row-building gap wants
+its own fix or ruling.
+
+**Acceptance:** the energy tile is replaced (Mike's word: replace); the
+new tile computes from the fold, never the client; web + m4 tests
+green; `basis` honest. Independent of items 1–3 — shippable any time
+after Exit.
+
+### 5. File-driven floor plans — planned, later
+
+**What:** layout read from file at runtime — human-added floors, a
+reload button, load-time validation naming violations (pydantic-style,
+per the review).
+
+**The cost, recorded:** the parity oracle pins `/v1/layout`
+byte-identical to m2 (O2's gate discipline); a runtime reload moves the
+source of truth from tested code to runtime data, and the oracle's
+foundation moves with it. Own milestone, oracle re-based, contract
+enforced at load with violations named. The #13(b) override layer stays
+**above** the file either way — one fact, one truth; never a second
+name source inside the layout file. **Multi-floor** (roll-in Side 2's
+toggle) rides here — a layout-contract change, not a step.
+
+### 6. Ack-triggers-mitigation — open scope decision, Mike's call
+
+**The intent (Mike, roll-in #6):** Ack = a recorded issue ("temperature
+too high in cold storage") — Ack it and it goes silent. Approve = an
+automatic mitigation is about to start, like replacing an item from
+emergency storage.
+
+**Today's truth:** the distinction is by **target kind** in the
+gateway's `DECISION_MATRIX` — `ack`/`resolve` on violations/findings
+(recorded issues), `approve` on recommendations (AI advice). Mike's
+model maps. **But approve records consent only — no mitigation runs
+automatically behind it.** If "approve starts the mitigation" is the
+intent, that automation is a named m8 scope decision: the gateway
+executes the approved action through the lane's write path (the
+emergency-stock swap is already m5's `Recommendation` shape — the
+execution seam is new). Not built, not assumed.
+
+### 7. Per-placement icons — small UI gap, flagged
+
+P11's config pop-up ships ranges / alert schedule / severity tiers /
+duration debounce; the icon rides the profile. Icon **picking** per
+placement (the review's Main 3 "icon" field) is a UI addition — flagged
+in the roll-in, never built. Small; picks up whenever Mike wants it.
+
+### 8. Simulator retest — immediate (Mike, 2026-12-30)
+
+Mike hit issues with the simulator while testing on 2026-12-30; parked
+for a later talk. He retests after this session's changes and gives
+feedback. If it still misbehaves: dig into the sim lane with the log —
+scenario menu, lane mailbox (`lane.ts`), what-if fold, and the P1
+named-gap states are the suspects in order. Baseline: web **219**
+green, live stack green at `b6aa84f`.
+
+### What this brief does NOT carry
+
+The standing list stays open for now (Mike, 2026-12-30): O1–O7
+sign-offs, the Exit staging pick, the unaided walkthrough, the root
+README row, the flagged decisions (#1 P2 pills, #2 `Culling/ray.js`,
+#3 per-user subject swap, #6 `max_tokens`, #7 AI docking, #8 O6
+deviations), the P11 recipient dropdown, the WIP/TP/gate-rows finding,
+and the 10 untracked O7 PNGs. None of it is discharged by m8 work —
+the Exit comes first or in parallel; that sequencing nod is Mike's.
 
 ---
 
@@ -1053,16 +1270,16 @@ left is all Mike's:
 5. **Untracked gate-evidence PNGs** — 10 `milestone-7-app_o7_*.png` sit in
    `assets/` uncommitted; commit as gate evidence or drop, Mike's call
    (O7's note 1: three were stale/black frames under swiftshader).
-6. **UI_REVIEW roll-in — Mike's 2026-12-30 response is in** (recorded at
-   the end of the roll-in section): timeline stays; SQLite-as-source +
-   MQTT/Sparkplug + login approved as the milestone-8 production cluster
-   (Exit-first sequencing is Mike's call); KPI swap approved — exact
-   metric is his pick (material fulfillment = the recorded
-   recommendation); logo placeholder shipped; file-driven floor plans
-   recorded as later. Still open: the KPI metric pick, the m8
-   sequencing nod, per-placement icons, the ack-triggers-mitigation
-   question, and the sim retest (Mike hit issues on 2026-12-30, will
-   retest after this session). Screenshots retake deferred until the
+6. **UI_REVIEW roll-in — closed out; the m8 work is briefed.** Timeline
+   stays; the logo shipped (`6fcd4e4`); the KPI metric is **picked —
+   material fulfillment** (Mike, 2026-12-30 follow-up); everything
+   deferred to milestone 8 — SQLite, MQTT/Sparkplug, login, the KPI
+   fulfillment fold, file-driven floor plans, ack-triggers-mitigation,
+   per-placement icons, the sim retest — is described in the
+   **Milestone 8 pickup brief** above, ready for the next session.
+   Mike's remaining calls: the m8 sequencing nod (Exit-first
+   recommended) and the standing list (items 1–5) — kept open for now
+   per his 2026-12-30 word. Screenshots retake deferred until the
    approved UI fixes land.
 
 *Sources: `DRAFT.md` (roll-up) · `DESIGN.md` (UI catalog, 33/41 Nexus
