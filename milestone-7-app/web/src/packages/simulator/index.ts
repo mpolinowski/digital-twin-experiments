@@ -321,13 +321,17 @@ const whatifOpener: PopupOpener = (args, ctx) => {
     } else {
       const list = el("div", "sim-cite-list");
       for (const c of report.citations) {
-        const btn = el(
-          "button",
-          "sim-cite",
-          c.shows !== undefined && c.shows !== "" ? c.shows : c.event_id,
-        );
+        // O6 lane honesty ("named at all times", flag #8c): the SIM- id
+        // leads the chip's FACE — the "SIM-" prefix names the lane at a
+        // glance, so the id is visible without a hover, not tooltip-only.
+        // What the citation shows + the event type ride the tooltip; the
+        // id stays the drill-in reference (the click opens P7 on it).
+        const btn = el("button", "sim-cite", c.event_id);
         btn.type = "button";
-        btn.title = `${c.event_id}${c.type !== undefined ? ` · ${c.type}` : ""}`;
+        const detail = [c.shows, c.type]
+          .filter((v): v is string => v !== undefined && v !== "")
+          .join(" · ");
+        btn.title = detail !== "" ? detail : c.event_id;
         btn.addEventListener("click", () => {
           ctx.openPopup("P7", { eventId: c.event_id });
         });
