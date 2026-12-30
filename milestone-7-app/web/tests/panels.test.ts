@@ -18,7 +18,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseAtMs } from "../src/packages/floor/position.ts";
-import { parseLog, type EventRecord } from "../src/packages/floor/log.ts";
+import {
+  mergeEventRows,
+  parseLog,
+  type EventRecord,
+} from "../src/packages/floor/log.ts";
 import {
   escalationsAt,
   findingsAt,
@@ -151,6 +155,62 @@ test("gatesAt captures conditional and fail gates in the non_pass list", () => {
     score_total: 5.5, reasons: ["discolouration"],
   });
   assert.equal(g.non_pass[1].gate, "fail");
+});
+
+// --- the fresh-boot gap regression (MISSION.md finding, 2026-12-30) ----------------
+//
+// The live flood pushes the canonical head out of /v1/events' tail
+// window (MAX_LIMIT 1000), so a fresh boot folded a HEADLESS window:
+// the WIP/TP/gate rows built from nothing and reported zero — silently
+// wrong. The store now seeds the full fold history at boot
+// (HISTORY_SEED_TYPES) and merges the window on top (mergeEventRows).
+// These pin the folds over the seeded union: the canonical counts land
+// even though the window no longer carries them — and the old
+// headless-window behavior is pinned beside them, so the regression can
+// never come back quietly.
+
+test("throughputAt over the seeded union counts canonical rows the window pushed out", () => {
+  // GIVEN a fresh boot onto a long live log — the seed carries the
+  // canonical step rows, the window carries only flood telemetry:
+  const seed: EventRecord[] = [
+    { line: 12, at: "2026-12-25T07:00:00", event_id: "EV-S1", type: "entity_step_passed", payload: { step: "cut" } },
+    { line: 13, at: "2026-12-25T07:01:00", event_id: "EV-S2", type: "entity_step_passed", payload: { step: "cut" } },
+    { line: 14, at: "2026-12-25T07:02:00", event_id: "EV-S3", type: "entity_step_passed", payload: { step: "ship" } },
+  ];
+  const windowed: EventRecord[] = [
+    { line: 3025, at: "2026-12-25T13:00:00", event_id: "EV-W1", type: "telemetry_read", payload: {} },
+    { line: 3026, at: "2026-12-25T13:00:30", event_id: "EV-W2", type: "telemetry_read", payload: {} },
+  ];
+
+  // WHEN the store merges seed + window (the boot write):
+  const seeded = mergeEventRows(seed, windowed);
+
+  // THEN the TP fold counts the canonical rows:
+  const tp = throughputAt(seeded, parseAtMs("2026-12-25T14:00:00"));
+  assert.equal(tp["cut"], 2);
+  assert.equal(tp["ship"], 1);
+
+  // AND the regression itself, pinned: folding the window ALONE (the
+  // old behavior) reports nothing — that zero is the bug.
+  assert.deepEqual(throughputAt(windowed, parseAtMs("2026-12-25T14:00:00")), {});
+});
+
+test("gatesAt over the seeded union counts canonical inspections the window pushed out", () => {
+  const seed: EventRecord[] = [
+    { line: 50, at: "2026-12-25T08:00:00", event_id: "EV-G1", type: "inspection_recorded", payload: { entity_id: "PIN-001", step: "quality", gate: "pass", score_total: 9.1, reasons: [] } },
+    { line: 51, at: "2026-12-25T08:01:00", event_id: "EV-G2", type: "inspection_recorded", payload: { entity_id: "CAN-001", step: "canning", gate: "pass", score_total: 8.8, reasons: [] } },
+  ];
+  const windowed: EventRecord[] = [
+    { line: 3100, at: "2026-12-25T13:00:00", event_id: "EV-G3", type: "inspection_recorded", payload: { entity_id: "PIN-900", step: "quality", gate: "fail", score_total: 3.0, reasons: ["seal"] } },
+  ];
+
+  const seeded = mergeEventRows(seed, windowed);
+  const g = gatesAt(seeded, parseAtMs("2026-12-25T14:00:00"));
+
+  // THEN the canonical passes count AND the window's own fail still lands:
+  assert.deepEqual(g.counts, { pass: 2, conditional: 0, fail: 1 });
+  assert.equal(g.non_pass.length, 1);
+  assert.equal(g.non_pass[0].entity_id, "PIN-900");
 });
 
 // --- findings (replaces test_findings_panel_log_outranks_sidecar_status

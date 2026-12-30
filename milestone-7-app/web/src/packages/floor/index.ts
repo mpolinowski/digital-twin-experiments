@@ -37,7 +37,15 @@ import {
 } from "./curve.ts";
 
 import { fetchLayout, type Layout } from "./layout.ts";
-import { fetchEvents, fetchFindings, type EventRecord, type EventsEnvelope } from "./log.ts";
+import {
+  fetchEvents,
+  fetchFindings,
+  fetchHistorySeed,
+  mergeEventRows,
+  type EventRecord,
+  type EventsEnvelope,
+  type HistorySeed,
+} from "./log.ts";
 import { buildPaths, zoneAt, wipAt, TRAVEL_MIN, type Sim } from "./position.ts";
 import {
   escalationsAt,
@@ -86,6 +94,11 @@ const COLD_BAND_MAX = 6.0;
 
 const POLL_MS = 2000;
 const STALE_AFTER = 3; // consecutive failed polls before "stale" (m2)
+
+/** The steady-state poll's placeholder seed: no rows, no gaps. A real
+ * seed is a fresh object — the reference check on ``historyTruncated``
+ * tells "the seed ran and found gaps" apart from "no seed ran". */
+const EMPTY_SEED: HistorySeed = { rows: [], gaps: [] };
 
 // --- the package ------------------------------------------------------------------
 
@@ -337,6 +350,12 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   let pollTimer: number | null = null;
   let pollInFlight = false;
   let pollFailures = 0;
+  // The fresh-boot fix (MISSION.md finding, 2026-12-30): boot and every
+  // lane switch seed the FULL fold history before the window merges on
+  // top (the tail cap would otherwise fold a headless window). Steady-
+  // state polls skip the seed and just merge. A remount onto a store
+  // that already holds facts needs no seed — the singleton remembers.
+  let needSeed = replay.get().events.length === 0;
   let clock: ClockHandle | null = null;
   let mounted: MountedFloor | null = null;
   let lastPanelMin = Number.NaN;
@@ -356,12 +375,14 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       s.sidecar = [];
       s.findingsNote = null;
       s.eventsTruncated = false;
+      s.historyTruncated = false; // the new lane's seed speaks for itself
       s.badge = "booting";
       s.mode = "live"; // scrubbing a lane just left is not a thing
     });
     clock?.setTail(0);
     lastPanelMin = Number.NaN;
     lastColdSig = "";
+    needSeed = true; // the new lane's history seeds itself like a boot's
     void loadSimIndex(); // retry only if the first attempt failed
     void poll();
   };
@@ -383,6 +404,14 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       // warning instead of pretending a complete replay (flagged to
       // Mike at O2).
       warnings.appendChild(el("p", "panel-warning", t("floor.truncatedWarn")));
+    }
+    if (st.historyTruncated) {
+      // The boot seed itself came up short (a type failed or truncated):
+      // the cumulative rows may understate. Named, never silent — the
+      // console carries the exact types.
+      warnings.appendChild(
+        el("p", "panel-warning", t("floor.historyIncomplete")),
+      );
     }
     if (st.findingsNote !== null) {
       warnings.appendChild(el("p", "panel-note", st.findingsNote));
@@ -716,27 +745,47 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       // adapter below cannot tell the lanes apart — and neither can the
       // fold. Physical lane: no param at all, byte-identical to before.
       const simLane = isSim();
-      const [env, findingsEnv] = await Promise.all([
-        fetchEvents(simLane ? { lane: "sim", scenario: getScenario() } : undefined),
+      const laneParams = simLane
+        ? { lane: "sim" as const, scenario: getScenario() }
+        : undefined;
+      // The seed rides the same Promise.all as the window: boot and lane
+      // switches seed the full fold history (needSeed), steady-state
+      // polls merge the window onto what the store already holds. If the
+      // fetches reject, needSeed stays armed — the next poll retries.
+      const [env, findingsEnv, seed] = await Promise.all([
+        fetchEvents(laneParams),
         // Findings are PHYSICAL-ONLY (O6): the gateway refuses
         // /v1/findings on the sim lane by name, and a 400 storm would
         // stamp the badge stale on a lane that is working as designed.
         // The named state replaces the sidecar — never an empty list
         // dressed up as "clean".
         simLane ? Promise.resolve(null) : fetchFindings(),
+        needSeed ? fetchHistorySeed(laneParams) : Promise.resolve(EMPTY_SEED),
       ]);
+      needSeed = false;
       if (disposed) return;
+      if (seed.gaps.length > 0) {
+        console.warn(
+          "history seed incomplete — types:",
+          seed.gaps.join(", "),
+        );
+      }
       const st = replay.get();
       const sidecarChanged =
         findingsEnv !== null &&
         JSON.stringify(findingsEnv.findings) !== JSON.stringify(st.sidecar);
-      const eventsChanged = JSON.stringify(env.events) !== JSON.stringify(st.events);
+      // Union by line: the seed's head, whatever the store already
+      // holds, then the window's tail. Reference equality is the change
+      // signal — mergeEventRows returns the same array when nothing is
+      // new, so a steady-state poll costs no stringify and no rebuild.
+      const merged = mergeEventRows(mergeEventRows(st.events, seed.rows), env.events);
+      const eventsChanged = merged !== st.events;
 
       if (eventsChanged && st.layout !== null) {
         const sim =
-          env.events.length === 0 ? null : await buildPaths(env.events, st.layout);
+          merged.length === 0 ? null : await buildPaths(merged, st.layout);
         replay.mutate((s) => {
-          s.events = env.events;
+          s.events = merged;
           s.sim = sim;
           if (findingsEnv !== null) {
             s.sidecar = findingsEnv.findings;
@@ -746,8 +795,13 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
             s.findingsNote = t("floor.findingsSimLane");
           }
           s.eventsTruncated = env.truncated;
+          // Only a real seed speaks for the flag — EMPTY_SEED (a
+          // steady-state poll) must not erase a named gap.
+          if (seed !== EMPTY_SEED) {
+            s.historyTruncated = seed.gaps.length > 0;
+          }
           if (s.badge === "booting" || s.badge === "stale") {
-            s.badge = env.events.length === 0 ? "waiting" : "live";
+            s.badge = merged.length === 0 ? "waiting" : "live";
           }
         });
         if (sim !== null) {
@@ -845,14 +899,23 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   async function boot(): Promise<void> {
     let layout: Layout;
     let env: EventsEnvelope;
+    let seed: HistorySeed;
     // Boot respects the lane mailbox like the poll does (O6): the app
     // boots on the physical lane by default, but the fold asks the same
     // question either way — no special case for "first load".
     const simLane = isSim();
+    const laneParams = simLane
+      ? { lane: "sim" as const, scenario: getScenario() }
+      : undefined;
     try {
-      [layout, env] = await Promise.all([
+      // The history seed rides the boot fetches (the fresh-boot fix):
+      // the store's first write is the FULL fold history unioned with
+      // the window — never a headless window the cumulative rows then
+      // fold into silence.
+      [layout, env, seed] = await Promise.all([
         fetchLayout(),
-        fetchEvents(simLane ? { lane: "sim", scenario: getScenario() } : undefined),
+        fetchEvents(laneParams),
+        fetchHistorySeed(laneParams),
       ]);
     } catch (err) {
       // The shell stays alive: a floor that cannot boot renders its
@@ -884,14 +947,22 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     }
     if (disposed) return;
 
+    // Seed first, window on top — one set of events, complete history.
+    const seededEvents = mergeEventRows(seed.rows, env.events);
+    needSeed = false; // boot seeded; the poll loop merges from here
+    if (seed.gaps.length > 0) {
+      console.warn("history seed incomplete — types:", seed.gaps.join(", "));
+    }
+
     replay.mutate((s) => {
       s.ready = true;
       s.layout = layout;
-      s.events = env.events;
+      s.events = seededEvents;
       s.sidecar = findings;
       s.findingsNote = findingsNote;
       s.eventsTruncated = env.truncated;
-      s.badge = env.events.length === 0 ? "waiting" : "live";
+      s.historyTruncated = seed.gaps.length > 0;
+      s.badge = seededEvents.length === 0 ? "waiting" : "live";
     });
 
     mounted = tryMountFloor(layout);
@@ -900,7 +971,8 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     });
     syncDeviceMarkers();
 
-    const sim = env.events.length === 0 ? null : await buildPaths(env.events, layout);
+    const sim =
+      seededEvents.length === 0 ? null : await buildPaths(seededEvents, layout);
     if (disposed) {
       mounted?.renderer.dispose();
       return;

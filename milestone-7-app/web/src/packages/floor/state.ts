@@ -32,6 +32,11 @@ export interface ReplayState {
   /** /v1/events' truncated flag — a log longer than the limit renders the
    * warning instead of pretending a complete replay. */
   eventsTruncated: boolean;
+  /** The boot history seed came up short (a type's fetch failed or
+   * truncated): the cumulative rows (WIP/TP/gate) MAY understate — the
+   * warnings name it instead of letting a silent zero stand (the
+   * fresh-boot fix, MISSION.md finding 2026-12-30). */
+  historyTruncated: boolean;
   sim: Sim | null;
   mode: ClockMode;
   badge: BadgeState;
@@ -60,6 +65,7 @@ function createStore(): ReplayStore {
     sidecar: [],
     findingsNote: null,
     eventsTruncated: false,
+    historyTruncated: false,
     sim: null,
     mode: "live",
     badge: "booting",
