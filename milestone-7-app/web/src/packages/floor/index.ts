@@ -49,6 +49,7 @@ import {
   type SidecarFinding,
 } from "./panels.ts";
 import { mountClock, type ClockHandle } from "./clock.ts";
+import { violationWindow } from "./violations.ts";
 import { mountFloor, type FloorPick, type MountedFloor } from "./renderer.ts";
 import { replay, type BadgeState, type ReplayState } from "./state.ts";
 import { setScope } from "../../scope.ts";
@@ -1473,15 +1474,24 @@ const zoneOpener: PopupOpener = (args, ctx) => {
       .then((res) => {
         if (disposedPopup(ctx.handle)) return;
         alarmHost.replaceChildren();
-        if (res.violations.length === 0) {
+        // The window, not the wall: the route is the full truth, the
+        // pop-up is a summary (violations.ts). The overflow count is
+        // honest and points at P9 — never a silent truncation.
+        const win = violationWindow(res.violations);
+        if (win.shown.length === 0) {
           alarmHost.appendChild(el("p", "panel-note", t("popup.p2.noViolations")));
           return;
         }
-        for (const v of res.violations) {
+        for (const v of win.shown) {
           const facts = Object.entries(v)
             .map(([k, val]) => `${k}: ${String(val)}`)
             .join(" · ");
           alarmHost.appendChild(el("p", "violation-chip", `▲ ${facts}`));
+        }
+        if (win.hidden > 0) {
+          alarmHost.appendChild(
+            el("p", "panel-note", t("popup.p2.moreViolations", { n: win.hidden })),
+          );
         }
       })
       .catch((err) => {

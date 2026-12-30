@@ -167,6 +167,7 @@
       "timeseries": "Time series",
       "violations": "Alarm violations",
       "noViolations": "No violations at this cursor.",
+      "moreViolations": "{n} more not shown — open the alarm bell (P9) for the full list.",
       "alarmsFailed": "The alarms route could not be reached — violations are unknown."
     },
     "p3": {
