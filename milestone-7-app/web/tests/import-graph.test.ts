@@ -114,7 +114,7 @@ test("every relative import resolves inside src (no escaping the boundary)", () 
 });
 
 test("the shell modules import only from the approved infrastructure set", () => {
-  // Approved set today: api client, i18n, format, nav, kpi readers,
+  // Approved set today: api client, i18n, format, kpi readers,
   // perception readers, popup, styles. Domain packages (orders, floor,
   // …) join this list ONLY via an explicit, reviewed edit — never
   // silently. perception.ts joined via that review on the O1 health-route
@@ -152,11 +152,13 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // and shell chrome by the same test: no DOM, no fetching, no plant
   // knowledge. It is a pure state mailbox (the ONE fetched /v1/devices
   // doc: main.ts writes, the sidebar and the devices pop-ups read), a
-  // layout-probe helper, a reading formatter, and the nav fold that
+  // layout-probe helper, a reading formatter, and the devices fold that
   // groups placed devices by the room the BACKEND derived. The rooms
-  // tree is nav.ts's category — hierarchy-shape knowledge, not domain
+  // tree is devices.ts's category — hierarchy-shape knowledge, not domain
   // logic: the shell renders the fold, it never re-derives containment
   // (two sources of truth for one fact is how rooms drift).
+  // (nav.ts left the approved set on 2026-12-30: the inert hierarchy
+  // list it fed was removed from the sidebar per the UI_REVIEW roll-in.)
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -165,8 +167,6 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "../../i18n/index.ts",
     "./format.ts",
     "../format.ts",
-    "./nav.ts",
-    "../nav.ts",
     "./devices.ts",
     "../devices.ts",
     "./kpi.ts",

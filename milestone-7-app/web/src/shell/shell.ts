@@ -32,7 +32,6 @@
 // edge (policies.json) still makes the real decisions.
 
 import { t } from "../i18n/index.ts";
-import { buildNav, type NavModel } from "../nav.ts";
 import {
   buildDevicesNav,
   deviceDisplayName,
@@ -706,20 +705,16 @@ function unassignedItem(
   return li;
 }
 
-function sidebar(nav: NavModel, hierarchy: HierarchyResponse, devices: DevicesDoc, rooms: RoomLabel[] | null, cb: ShellCallbacks): HTMLElement {
+function sidebar(hierarchy: HierarchyResponse, devices: DevicesDoc, rooms: RoomLabel[] | null, cb: ShellCallbacks): HTMLElement {
   const aside = el("aside", "sidebar");
-  aside.appendChild(el("div", "nav-heading", t("shell.nav")));
 
+  // No top-level chrome here: the old "Navigation" heading, the inert
+  // "Overview" item, and the raw /v1/hierarchy node list were display-only
+  // duplicates of what the devices tree below shows — every one of those
+  // <li> had no click path. Removed per the UI_REVIEW roll-in (Mike,
+  // 2026-12-30). The hierarchy doc is still fetched and still earns its
+  // keep in the footer version badge below.
   const list = el("ul", "nav-list");
-  const overview = el("li", "nav-item nav-overview", t("nav.overview"));
-  list.appendChild(overview);
-  for (const node of nav.nodes) {
-    const item = el("li", "nav-item", node.name);
-    item.dataset.level = node.level;
-    item.style.paddingLeft = `${0.75 + node.depth * 0.9}rem`;
-    item.title = `${node.id} · ${node.level}`;
-    list.appendChild(item);
-  }
 
   // Devices (O7): the rooms-folded sensor tree, data-driven throughout —
   // room order/labels from the layout, membership from the doc's derived
@@ -922,13 +917,12 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
 export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbacks): void {
   destroyShell();
   shellCallbacks = cb;
-  const nav = buildNav(data.hierarchy);
 
   root.replaceChildren();
   root.appendChild(header(data, cb));
 
   const body = el("div", "shell-body");
-  body.appendChild(sidebar(nav, data.hierarchy, data.devices, data.rooms, cb));
+  body.appendChild(sidebar(data.hierarchy, data.devices, data.rooms, cb));
   const content = el("div", "content");
   content.appendChild(kpiStrip(data.kpis));
 
