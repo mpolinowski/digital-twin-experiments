@@ -59,3 +59,18 @@ export function fmtClock(iso: string): string {
   }
   return `${match[4]}:${match[5]}`;
 }
+
+/** "2026-12-28T09:14:56.789Z" -> "09:14:56" in the string's own frame.
+ * The live lane's seconds: two readings a minute apart are a fact the
+ * operator can act on, so the ingestion readout keeps them (m8 T2).
+ * Same UTC-frame rule as fmtClock — the plant's wall clock, never the
+ * browser's timezone. Fractional seconds are dropped, not rounded: the
+ * second is the resolution the lane observes at. An unparseable stamp
+ * rides verbatim — the wire's own word, never a guess. */
+export function fmtClockSeconds(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(iso);
+  if (match === null) {
+    return iso;
+  }
+  return `${match[4]}:${match[5]}:${match[6]}`;
+}

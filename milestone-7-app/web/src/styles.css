@@ -1618,6 +1618,47 @@ button.lane-badge.lane-sim {
   border-color: #6b5326;
 }
 
+/* The live-feed badge (m8 T2) — the ingestion lane's health, next to
+   the lane pill. The state classes carry the color; the badge never
+   renders a confident green before the hub has spoken (flag #8b).
+   Starting and unconfigured are the dim family on purpose: "not yet"
+   and "never wired here" are facts, not errors — the red belongs to a
+   lane that WAS up and is now down, and the amber to a lane whose
+   state is temporarily unknown. */
+.feed-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  white-space: nowrap;
+}
+
+.feed-badge.feed-running {
+  color: #7fd6a0;
+  border-color: #2c5a41;
+}
+
+.feed-badge.feed-down {
+  color: #d97f7f;
+  border-color: #4a2f2a;
+}
+
+.feed-badge.feed-reconnecting,
+.feed-badge.feed-unreachable {
+  color: #d9b36c;
+  border-color: #4a3f2a;
+}
+
+/* Unconfigured: the dashed border is the difference — a stable fact
+   about this edge (no hub injected), not a transient arm of a lane
+   that is supposed to be here. */
+.feed-badge.feed-unconfigured {
+  border-style: dashed;
+}
+
 /* Simulator nav item — a surface, like Logs and Ask: clickable when the
    package is registered, inert (named, dimmed) when it is not. */
 .nav-sim {
@@ -2340,6 +2381,38 @@ button.lane-badge.lane-sim {
   font-size: 0.72rem;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
+}
+
+/* The lifecycle verdict chip (m8 T2): online/offline/unknown, the
+   store's word — colored by state, dim for a device no wire has ever
+   announced ("unknown" is a fact about observation, not an alarm). A
+   state outside the closed vocabulary rides dim verbatim. */
+.devices-state {
+  display: inline-block;
+  font-size: 0.64rem;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--panel-border);
+  border-radius: 3px;
+  padding: 0 0.3rem;
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+
+.devices-state-online {
+  color: #7fd6a0;
+  border-color: #2c5a41;
+}
+
+.devices-state-offline {
+  color: #d9b36c;
+  border-color: #4a3f2a;
+}
+
+/* The latest-readings row (m8 T2): latest-wins per metric, each with
+   the timestamp it was observed at. The "dim" arm is the online-but-
+   silent case — born, not yet observed — stated, never an empty row. */
+.devices-pool-readings.dim {
+  opacity: 0.7;
 }
 
 /* The binding preview: metric -> topic -> primitive state. */

@@ -1,27 +1,38 @@
-"""The stack's gateway entry (m8 T1+T3): the stdlib-only edge, the live
-store, and the session layer.
+"""The stack's gateway entry (m8 T1+T2+T3): the stdlib-only edge, the
+live store, the session layer, and the MQTT ingestion lane.
 
 gateway.py is standalone BY DISCIPLINE — its AST gate forbids ANY
 internal or third-party import, anywhere in the tree (lazy imports
-included). The live store and the session registry cannot live inside
-it; this entry point is the seam. It imports both, and hands them to
-``gateway.serve()`` by injection: the edge gains a mirror capability
-and a session capability it never names.
+included). The live store, the session registry, and the MQTT bridge
+cannot live inside it; this entry point is the seam. It imports all
+three, and hands them to ``gateway.serve()`` by injection: the edge
+gains a mirror capability, a session capability, and a live-stream
+capability it never names.
 
 The store is NOT built here. ``m8-migrate`` is the explicit import
 step, and a gateway that silently rebuilt the projection at startup
 would turn every restart into a state-wipe. A missing store is a named
 error, not a surprise; a populated one is simply opened (schema is
 asserted per-op — a stranger stamp is refused by name).
+
+The lane is NOT configured here either: no MQTT config anywhere means
+the bridge never starts and /v1/live answers 503 by name (the honest
+"not configured" state). Config that IS present must start: a typo'd
+config or a dead broker at startup is a named refusal, never a silent
+half-serve.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 
 from milestone_6_app.deploy.gateway import gateway
+from milestone_8_app.bridge import MqttBridge
+from milestone_8_app.config import ConfigError, load_mqtt_config
+from milestone_8_app.live import LiveHub
 from milestone_8_app.session import SessionRegistry
 from milestone_8_app.store import LiveStore, StoreError
 
@@ -88,23 +99,61 @@ def main(argv: list[str] | None = None) -> int:
     # memory: they die with this process (named seam in session.py).
     sessions = SessionRegistry(roster_provider=store.roster)
 
+    # m8 T2: the ingestion lane — config, hub, bridge. The lane is
+    # OPTIONAL: no MQTT config anywhere means NOT CONFIGURED (named,
+    # honest — /v1/live answers 503 by name, the Live badge renders
+    # that, no silent fallback). A config ERROR (placeholder, bad
+    # port, half credential) is fatal at startup: a typo'd
+    # configuration that silently disables the lane is worse than a
+    # refusal. A configured broker that is unreachable AT STARTUP is
+    # also a named refusal — the operator configured the lane, and a
+    # lane that cannot start says so instead of half-serving.
+    try:
+        mqtt_config = load_mqtt_config()
+    except ConfigError as exc:
+        print(f"refused to serve: {exc}", file=sys.stderr)
+        return 1
+
+    hub: LiveHub | None = None
+    bridge: MqttBridge | None = None
+    if mqtt_config is not None:
+        hub = LiveHub()
+        bridge = MqttBridge(mqtt_config, store, hub)
+        try:
+            bridge.start()
+        except (ConnectionRefusedError, OSError) as exc:
+            print(f"refused to serve: live lane configured "
+                  f"({mqtt_config.describe()}) but the broker is "
+                  f"unreachable at startup: {exc}", file=sys.stderr)
+            return 1
+
     server = gateway.serve(policies, tokens, args.upstream,
                            host=args.host, port=args.port,
                            audit_path=args.audit_log,
                            llm_url=args.llm_url, llm_model=args.llm_model,
                            sim_root=args.sim_root,
-                           store=store, sessions=sessions)
+                           store=store, sessions=sessions,
+                           live=hub if bridge is not None else None)
+    lane = (f"live lane on {mqtt_config.describe()}"
+            if bridge is not None else
+            "live lane NOT CONFIGURED (no MQTT config — /v1/live "
+            "answers 503 by name)")
     print(f"m8-gateway: authn+RBAC on http://{args.host}:{args.port} -> "
           f"{args.upstream} — {len(tokens)} token(s), "
           f"{len(policies['subjects'])} subject(s), fail-closed, "
           f"live-store mirror on {db}, session layer (login/logout/me) "
-          f"on /v1/auth/", file=sys.stderr)
+          f"on /v1/auth/, {lane}", file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        if bridge is not None:
+            bridge.stop()
+            print(f"m8-gateway: lane summary "
+                  f"{json.dumps(bridge.summary(), sort_keys=True)}",
+                  file=sys.stderr)
     return 0
 
 

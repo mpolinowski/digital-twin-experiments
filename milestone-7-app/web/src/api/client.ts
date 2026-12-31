@@ -377,6 +377,28 @@ export interface DiscoveredDevice {
   profile: string | null;
   /** Metric names that bound to nothing — named, not guessed. */
   unbound: string[];
+  /** The lifecycle lane's verdict (m8 T2): "online" / "offline" from
+   * the store's devices table, or "unknown" for a device no wire has
+   * ever announced (a historical import — the store never guesses
+   * "offline"). Identical fields in BOTH fold modes: the read-only
+   * edge answers "unknown"/null/{} and says so by shape, never by a
+   * missing field. */
+  state: string;
+  /** The latest reading's timestamp, or null when nothing was ever
+   * observed — never back-filled. */
+  last_seen: string | null;
+  /** Latest reading per metric ({value, ts}) — a missing metric is
+   * absent, never a zero (the store's latest-wins rule, folded). */
+  readings: Record<string, LiveReading>;
+}
+
+/** One metric's latest reading — the value the store holds, stated
+ * with the timestamp it was observed at. The value is a JSON scalar
+ * (number / string / boolean): the wire says what it is, surfaces
+ * render it through fmtReadingValue and never re-type it. */
+export interface LiveReading {
+  value: unknown;
+  ts: string;
 }
 
 /** A placed device. ``placement_id`` is the ITEM's UUID — Mike's ruling
@@ -463,6 +485,63 @@ export interface DevicesResponse {
     snap_grid_m: number;
     notes: DevicesNotes;
   };
+}
+
+// --- the live lane (m8 T2) — /v1/live's wire contract ---------------------------------
+//
+// The SSE lane's payload shapes. The gateway streams frames as
+// ``event: <type>\ndata: <json>\n\n``; the FIRST frame is the snapshot
+// (the hub's full state at subscribe time, atomically), then deltas in
+// the hub's 7-event vocabulary. These types are the contract both ends
+// are tested against — the bridge/hub emit them (milestone-8-app), the
+// client (api/live.ts) consumes them, and nothing re-derives a field.
+//
+// Honesty rules the shapes carry: a gap is named with its window and
+// NEVER back-filled; the transport's state says what the BRIDGE's link
+// is doing and nothing about any device (connection is not
+// observation); refusals do NOT ride the lane — they land in the
+// store's lifecycle table (the audit record), separable from malformed
+// wire garbage.
+
+/** The bridge's link state — a first-class fact, three words only.
+ * ``detail`` names the failure when there is one (the broker's own
+ * words where the wire carries them), null otherwise. */
+export interface LiveTransport {
+  state: "connecting" | "connected" | "down";
+  at: string;
+  detail: string | null;
+}
+
+/** One device row in the snapshot — the hub's mirror of the store's
+ * lifecycle verdict plus its latest readings. ``state`` is "online" /
+ * "offline" / null (never observed live); the readings map is
+ * latest-wins per metric, a missing metric simply absent. */
+export interface LiveDeviceRow {
+  device_id: string;
+  state: string | null;
+  last_seen: string | null;
+  emitter: string | null;
+  metrics: string[];
+  readings: Record<string, LiveReading>;
+}
+
+/** One OPEN blind window — declared at the loss (transport down, or a
+ * restart rescan), closed only at the device's next NBIRTH. ``from``
+ * is null when the loss has no last observation to window from; the
+ * window is named while it is open, accounted at rebirth, never
+ * back-filled. */
+export interface LiveGap {
+  device_id: string;
+  from: string | null;
+  reason: string;
+}
+
+/** The snapshot frame's payload — the hub's full state at subscribe
+ * time (and what a reconnecting client gets again). */
+export interface LiveSnapshot {
+  transport: LiveTransport;
+  devices: LiveDeviceRow[];
+  gaps: LiveGap[];
 }
 
 /** The device write body (O7) — the gateway's write:devices contract.

@@ -2,13 +2,18 @@
 //
 // Two responsibilities, both pure:
 //
-//   1. The mailbox. main.ts is the ONE writer (the load Promise.all and
-//      the post-write refetch); the floor package and the devices
-//      pop-ups read through it. Same discipline as the replay store:
-//      one fetcher, one set of bytes — packages cannot drift from each
-//      other because there is nothing to drift from. No DOM, no fetching
-//      in here; this module is a mailbox, and main.ts's wiring is what
-//      puts the writer and the readers on the same singleton.
+//   1. The mailbox. main.ts is the writer of the FOLD (the load
+//      Promise.all and the post-write refetch — whole-doc,
+//      authoritative); api/live.ts is the writer of the LIFECYCLE
+//      DELTAS (the hub's now — birth/death/reading, lifecycle fields
+//      only; see the delta section below). The floor package and the
+//      devices pop-ups read through it. One doc, one set of bytes —
+//      packages cannot drift from each other because there is nothing
+//      to drift from, and the two write paths cannot drift either:
+//      the store is the durable truth both converge on. No DOM, no
+//      fetching in here; this module is a mailbox, and main.ts's
+//      wiring is what puts the writer and the readers on the same
+//      singleton.
 //
 //   2. The nav fold. buildDevicesNav groups the placed lane by the room
 //      the BACKEND derived (the placements fold already did the
@@ -88,18 +93,95 @@ export function getDevices(): DevicesDoc | null {
   return current;
 }
 
-/** The ONE write path (main.ts): install a freshly folded doc and
+/** The fold write path (main.ts): install a freshly folded doc and
  * notify. A null install is the boot's error path — the mailbox goes
  * quiet rather than keeping a stale doc alive. */
 export function setDevices(doc: DevicesDoc | null): void {
   current = doc;
-  // Snapshot: a listener may unsubscribe while being notified.
-  for (const fn of [...listeners]) fn();
+  notify();
 }
 
 export function onDevicesChange(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+function notify(): void {
+  // Snapshot: a listener may unsubscribe while being notified.
+  for (const fn of [...listeners]) fn();
+}
+
+// --- the live lane's lifecycle deltas (m8 T2) ---------------------------------
+//
+// The mailbox's second write path — and the reason it is still ONE
+// source of truth: main.ts's refetches install the FOLD (authoritative,
+// whole-doc), the live lane installs DELTAS (the hub's now, lifecycle
+// fields only). Both converge on the same doc, and they cannot drift:
+// the store is the durable truth the hub mirrors (the bridge writes the
+// store BEFORE publishing), so a refetch landing after a delta carries
+// the delta's fact in the fold anyway.
+//
+// What deltas NEVER touch: placements, profiles, users, names, the
+// versions — those are fold/config facts the hub does not know. The
+// discovered row's ``metrics`` stay the fold's bound metrics (the
+// hub's birth carries metric NAMES; binding is the fold's derivation,
+// never re-derived here). A delta for a device the doc does not carry
+// is a no-op: the next refetch converges (the store is the durable
+// truth — the doc is its projection, and the projection never guesses
+// a row into existence).
+
+/** One lifecycle delta off the lane — the hub's device_birth /
+ * device_death / reading events, mapped to the fields the doc owns. */
+export type LiveDeviceDelta =
+  | {
+      kind: "birth";
+      device_id: string;
+      at: string;
+      emitter: string | null;
+      metrics: string[];
+    }
+  | { kind: "death"; device_id: string; at: string; reason: string }
+  | {
+      kind: "reading";
+      device_id: string;
+      metric: string;
+      value: unknown;
+      ts: string;
+    };
+
+/** Apply one lifecycle delta to the current doc and notify. Pure
+ * mailbox work: no fetching, no DOM — api/live.ts is the only caller
+ * (the ONE writer of the lane side of this mailbox). */
+export function applyLiveDelta(delta: LiveDeviceDelta): void {
+  const doc = current;
+  if (doc === null) return; // no doc yet — the load's fold carries it
+  const row = doc.discovered.find((d) => d.device_id === delta.device_id);
+  if (row === undefined) return; // not in the pool — the refetch converges
+
+  if (delta.kind === "birth") {
+    // NBIRTH: the device spoke. Online, and its last_seen is the
+    // birth's own timestamp (the hub's rule, mirrored — a birth IS an
+    // observation).
+    row.state = "online";
+    row.last_seen = delta.at;
+  } else if (delta.kind === "death") {
+    // NDEATH: the device said goodbye. Offline — but last_seen keeps
+    // the LAST OBSERVATION, never the death's timestamp: the death is
+    // an announcement, not a reading. Never back-filled.
+    row.state = "offline";
+  } else {
+    // A reading: latest-wins by ts — a late-arriving older reading
+    // never rewinds the readout (the store enforces the same rule,
+    // and so does the hub; this is the third copy of one discipline,
+    // stated once here so the doc agrees with both).
+    const existing = row.readings[delta.metric];
+    if (existing !== undefined && existing.ts >= delta.ts) return;
+    row.readings[delta.metric] = { value: delta.value, ts: delta.ts };
+    if (row.last_seen === null || delta.ts > row.last_seen) {
+      row.last_seen = delta.ts;
+    }
+  }
+  notify();
 }
 
 // --- pending placement (O7) -------------------------------------------------------------

@@ -24,6 +24,10 @@ m8-migrate = "milestone_8_app.migrate:main"
 # joined HERE by injection — the gateway's source never names this
 # package (its AST gate scans the whole tree, lazy imports included).
 m8-gateway = "milestone_8_app.stack:main"
+# The T2 sim client: SIM- sensors on the wire under the Sparkplug
+# convention (JSON PoC), NBIRTH/NDATA/NDEATH lifecycle, rebirth on
+# reconnect. Named lane on the wire, never in the canonical log.
+m8-sim = "milestone_8_app.sim:main"
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]

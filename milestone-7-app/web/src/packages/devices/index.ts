@@ -3,10 +3,12 @@
 // dialogue, P13's users menu.
 //
 // WHAT THIS PACKAGE READS AND NOTHING ELSE FETCHES:
-//   - the devices mailbox (src/devices.ts): main.ts is the ONE writer
-//     (the load Promise.all + the post-write refetch); every opener
-//     reads the doc through getDevices(). No second /v1/devices
-//     fetcher — two pollers would be two sources of truth for one fold.
+//   - the devices mailbox (src/devices.ts): main.ts writes the FOLD
+//     (the load Promise.all + the post-write refetch), the live lane
+//     writes LIFECYCLE DELTAS (m8 T2 — api/live.ts, birth/death/
+//     reading); every opener reads the doc through getDevices(). No
+//     second /v1/devices fetcher — two pollers would be two sources of
+//     truth for one fold.
 //   - the replay store (floor/state.ts) for P10's history strips: the
 //     same store orders reads, same discipline — telemetry history is a
 //     pure fold over (events, t), never a second clock.
@@ -37,7 +39,7 @@
 //     setpoint, ever.
 
 import { t } from "../../i18n/index.ts";
-import { fmtClock, fmtHhmm } from "../../format.ts";
+import { fmtClock, fmtClockSeconds, fmtHhmm } from "../../format.ts";
 import { postJson, ApiError } from "../../api/client.ts";
 import type {
   DeviceProfile,
@@ -49,6 +51,7 @@ import {
   deviceDisplayName,
   fmtReadingValue,
   getDevices,
+  onDevicesChange,
   setPendingPlacement,
   type DevicesDoc,
 } from "../../devices.ts";
@@ -566,10 +569,19 @@ const configOpener: PopupOpener = (args, ctx) => {
 
 // --- P12: the add-device dialogue --------------------------------------------------------------
 
+/** The lifecycle chip's locale keys (m8 T2) — the closed vocabulary:
+ * online/offline from the bridge's verdicts, "unknown" for a device no
+ * wire has ever announced. A state outside it rides verbatim, dim —
+ * the client renders what arrives, never relabels it. */
+const P12_STATE_KEYS: Record<string, string> = {
+  online: "devices.p12.stateOnline",
+  offline: "devices.p12.stateOffline",
+  unknown: "devices.p12.stateUnknown",
+};
+
 const addDeviceOpener: PopupOpener = (_args, ctx) => {
   const body = ctx.handle.body();
-  const doc = getDevices();
-  if (doc === null) {
+  if (getDevices() === null) {
     honestNote(body, t("devices.p12.noDoc"));
     return;
   }
@@ -582,6 +594,15 @@ const addDeviceOpener: PopupOpener = (_args, ctx) => {
   let profileChoice: string | null = null;
 
   const paint = (): void => {
+    // The doc is read FRESH on every paint (m8 T2): the live lane's
+    // deltas install into the mailbox while this dialogue is open, and
+    // a repaint from the open-time snapshot would render yesterday's
+    // lifecycle. A null mailbox (sign-out mid-open) leaves the last
+    // good paint on screen — the body detaches a moment later, and the
+    // self-cleaning subscription at the end of this opener leaves on
+    // the next notification.
+    const doc = getDevices();
+    if (doc === null) return;
     body.replaceChildren();
     const placedIds = new Set(doc.placed.map((p) => p.device_id));
 
@@ -610,6 +631,26 @@ const addDeviceOpener: PopupOpener = (_args, ctx) => {
       }
       row.appendChild(head);
       const sub = el("div", "devices-pool-sub");
+      // The lifecycle verdict (m8 T2) first: the store's state, named.
+      // The vocabulary is closed — online/offline from the bridge's
+      // verdicts, "unknown" for a device no wire has ever announced —
+      // but the client renders what arrives: a state outside the
+      // vocabulary rides verbatim, dim, never relabeled.
+      const stateKey = P12_STATE_KEYS[d.state];
+      sub.appendChild(
+        el(
+          "span",
+          stateKey !== undefined
+            ? `devices-state devices-state-${d.state}`
+            : "devices-state",
+          stateKey !== undefined ? t(stateKey) : d.state,
+        ),
+      );
+      const seen =
+        d.last_seen !== null
+          ? t("devices.p12.lastSeen", { time: fmtClockSeconds(d.last_seen) })
+          : t("devices.p12.neverSeen");
+      sub.appendChild(el("span", "", seen));
       const when =
         d.discovered_at !== null ? fmtClock(d.discovered_at) : t("devices.p12.unknownWhen");
       sub.appendChild(el("span", "", `${when} · ${d.emitter}`));
@@ -625,6 +666,35 @@ const addDeviceOpener: PopupOpener = (_args, ctx) => {
         sub.appendChild(el("span", "devices-chip", d.profile));
       }
       row.appendChild(sub);
+      // The latest readings (m8 T2): latest-wins per metric, each with
+      // the timestamp it was observed at. A metric with no reading is
+      // absent, never zero — the row says what the store holds. Online
+      // with nothing yet is named (born, not yet observed); any other
+      // state with no readings stays quiet — the sub-line above already
+      // tells that story, and a second silence is noise.
+      const readingMetrics = Object.keys(d.readings).sort();
+      if (readingMetrics.length > 0) {
+        const rRow = el("div", "devices-pool-sub devices-pool-readings");
+        for (const metric of readingMetrics) {
+          const r = d.readings[metric];
+          rRow.appendChild(
+            el(
+              "span",
+              "",
+              `${metric} ${fmtReadingValue(r.value)} @ ${fmtClockSeconds(r.ts)}`,
+            ),
+          );
+        }
+        row.appendChild(rRow);
+      } else if (d.state === "online") {
+        row.appendChild(
+          el(
+            "div",
+            "devices-pool-sub devices-pool-readings dim",
+            t("devices.p12.noReadingsYet"),
+          ),
+        );
+      }
       const picked = d.device_id;
       row.addEventListener("click", () => {
         selected = picked;
@@ -827,6 +897,21 @@ const addDeviceOpener: PopupOpener = (_args, ctx) => {
   };
 
   paint();
+
+  // The live lane's deltas repaint the pool while this dialogue is open
+  // (m8 T2 — NBIRTH/NDEATH and readings visible without a reload; the
+  // floor moves, so does the pool). Same self-cleaning subscription the
+  // simulator's scenario menu uses: PopupHandle has no teardown hook, so
+  // the listener leaves on the first notification after the body detaches
+  // (bounded, self-healing — the popup primitive removes the element on
+  // close).
+  const unsubDoc = onDevicesChange(() => {
+    if (!body.isConnected) {
+      unsubDoc();
+      return;
+    }
+    paint();
+  });
 };
 
 // --- P13: the users menu ------------------------------------------------------------------------

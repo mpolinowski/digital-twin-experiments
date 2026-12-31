@@ -25,6 +25,7 @@ import {
 import { register } from "./registry/registry.ts";
 import { onRoleChange, setRole, roleFromLevel } from "./registry/roles.ts";
 import { login, logout, me } from "./api/auth.ts";
+import { openLiveLane, closeLiveLane } from "./api/live.ts";
 import { currentSession, signOut, onSessionChange } from "./session.ts";
 import { setDevices, toRoomLabels, type RoomLabel } from "./devices.ts";
 import { floorPackage } from "./packages/floor/index.ts";
@@ -300,6 +301,13 @@ async function load(root: HTMLElement): Promise<void> {
       }
     };
     renderShell(root, data, callbacks);
+    // The live lane opens WITH the shell (m8 T2): the feed badge has a
+    // screen to report to, and the SSE stream has an authenticated
+    // session to ride (?token=). Idempotent — a refresh re-runs this
+    // path and the already-open lane stays open. The catch arm above
+    // never gets here: a failed load has no shell, and the retry
+    // re-runs the whole path.
+    openLiveLane();
   } catch (err) {
     lastData = null;
     rerender = null;
@@ -414,6 +422,13 @@ function boot(): void {
     if (session !== null) return;
     lastData = null;
     rerender = null;
+    // The live lane closes with the session (m8 T2): no session = no
+    // credential to authenticate the stream, and the badge's story
+    // resets to its honest default rather than keeping a dead lane's
+    // verdict on screen. The deltas stop with it — applyLiveDelta on
+    // a nulled mailbox is a no-op either way, but a closed lane is the
+    // honest fact, not a silent one.
+    closeLiveLane();
     setDevices(null);
     showLogin(root);
   });

@@ -360,3 +360,31 @@ def test_wire_doc_identical_in_fold_and_sql_modes(tmp_path, corpus_sidecar):
     # Byte identity: same serialization, key order and all. Dict ==
     # alone would pass on reordered keys; dumps equality does not.
     assert json.dumps(folded) == json.dumps(sql)
+
+
+def test_store_mode_binds_name_metrics_from_live_births(seeded_store):
+    """T2 regression: the bridge's NBIRTH lands metric NAMES in the
+    store (the hub's dialect — the sim's wire shape, normalized by the
+    bridge), while the discovery fold holds OBJECTS. The doc must bind
+    BOTH dialects identically — before the seam normalization this
+    folded names into ``metric["name"]`` and crashed the whole
+    /v1/devices route on the first live birth (found in the T2 drill,
+    the store's first real corpus)."""
+    at = "2026-12-31T12:00:00.000+00:00"
+    seeded_store.note_birth(
+        {"device_id": "SIM-COLD-STORE-TEMP", "emitter": "m8-sim",
+         "metrics": ["temp_c"]}, None, at)
+    doc = read_devices([], {}, store=seeded_store, discovery_path=None,
+                       audit_path=None)
+    discovered = doc["devices"]["discovered"]
+    assert len(discovered) == 1
+    device = discovered[0]
+    assert device["device_id"] == "SIM-COLD-STORE-TEMP"
+    # The name bound to the profile that declares it — the binding is
+    # the proof the seam normalized; an unbound fold would name it.
+    assert device["profile"] == "cold-store-temp"
+    assert device["unbound"] == []
+    # The lifecycle verdict rides the same row (T2's wire contract).
+    assert device["state"] == "online"
+    assert device["last_seen"] == at
+    assert device["readings"] == {}

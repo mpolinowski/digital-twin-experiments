@@ -247,6 +247,20 @@ LANE_SIM = "sim"
 LANES = (LANE_PHYSICAL, LANE_SIM)
 SIM_PATH = "/v1/sim"
 SIM_ACTION = "read:sim"
+# m8 T2: the live lane — the edge's OWN read surface, streaming the
+# MQTT bridge's hub over SSE. The named decision: it rides the EXISTING
+# read:devices grant (the twin's /v1/devices route already carries it) —
+# the floor that renders devices is the floor that watches them arrive;
+# contractor's narrow allow list has no device read, so the live lane
+# stays out for it, same as the devices doc. NOT in ACTION_MAP — same
+# discipline as SIM_PATH and ASK_PATH (the edge's own surfaces, never
+# twin routes). The handler STREAMS; decide() only decides.
+LIVE_PATH = "/v1/live"
+LIVE_ACTION = "read:devices"
+# The keep-alive cadence: a comment on the stream every N seconds, so
+# proxies that reap idle connections do not kill a quiet lane (and
+# EventSource never sees a comment — it is not an event).
+LIVE_KEEPALIVE_S = 15.0
 # The ONE twin route the lane param folds. Every other /v1/ route answers
 # from the twin's own physical fold; asking for lane=sim on those would
 # silently serve the physical lane under a SIM badge — refused by name.
@@ -1636,6 +1650,26 @@ def decide(method: str, auth_header: str | None, path: str,
                         "subject": subject, "action": SIM_ACTION}, why)
         return row(subject, SIM_ACTION, "allow", 200, {}, why)
 
+    # 1d. the live lane (m8 T2) — the edge's OWN read surface: GET-only,
+    #     action read:devices (the EXISTING grant — named decision above).
+    #     Same shape as the sim index: the brain decides, the handler
+    #     acts. The hub being unconfigured is the HANDLER's 503 by name
+    #     (this brain stays duck-typed and file-free, same discipline as
+    #     the sim root). NOT in ACTION_MAP — same as SIM_PATH.
+    if path == LIVE_PATH:
+        if method != "GET":
+            return row(subject, LIVE_ACTION, "method_not_allowed", 405,
+                       {"error": "method not allowed",
+                        "detail": "the live lane is GET-only — it streams "
+                                  "the hub's state, it writes nothing"},
+                       "the live lane is GET-only")
+        allowed, why = authorize(policies, subject, LIVE_ACTION)
+        if not allowed:
+            return row(subject, LIVE_ACTION, "forbidden", 403,
+                       {"error": "forbidden", "detail": why,
+                        "subject": subject, "action": LIVE_ACTION}, why)
+        return row(subject, LIVE_ACTION, "allow", 200, {}, why)
+
     # 2. the write paths — O4's alarm decisions and O7's device/user
     #    lanes terminate HERE, before any forwarding. Method first
     #    (every write path is POST-only), then authz, then body
@@ -1942,6 +1976,12 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     # layer: the auth family answers 503 by name, and every decision
     # rides the static path's unchanged bytes.
     sessions: object | None = None
+    # m8 T2: the live hub (duck-typed — anything with the
+    # subscribe/unsubscribe/status surface). INJECTED, never imported —
+    # same discipline as the store and the sessions. None = the live
+    # lane is not configured: /v1/live answers 503 by name, never a
+    # silent empty stream.
+    live: object | None = None
     # O5: the local model's address — deployment data, never hard-coded
     # (set by serve() from --llm-url / --llm-model).
     llm_url: str = LLM_URL_DEFAULT
@@ -1990,6 +2030,15 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             status, body, ctype, log_row = self._decide_and_land(
                 method, parsed, body)
 
+        # m8 T2: the live lane STREAMS — no Content-Length, no buffer,
+        # one thread per connection (ThreadingHTTPServer), and the log
+        # row lands ONCE the stream ends. decide() already decided;
+        # everything past here is the hub's state and this client's
+        # patience.
+        if status == 200 and ctype == "text/event-stream":
+            self._stream_live(log_row)
+            return
+
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -2025,7 +2074,19 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         if self.sessions is not None and (
                 parsed.path == AUTH_LOGIN_PATH or parsed.path == "/v1/users"):
             roster, roster_error = self.sessions.roster()
-        decision = decide(method, self.headers.get("Authorization"),
+        # m8 T2: the live lane is EventSource — the browser cannot set
+        # headers on it, so its token rides ?token=. Synthesize the SAME
+        # Authorization shape decide() already understands and let the
+        # ONE auth authority decide: no second gate, no special case
+        # past this line. (decide()'s log row carries path only — the
+        # query never lands there — and log_message redacts the token
+        # on the request line, so no credential rides any log.)
+        auth_header = self.headers.get("Authorization")
+        if auth_header is None and parsed.path == LIVE_PATH:
+            query_tokens = parse_qs(parsed.query).get("token") or []
+            if len(query_tokens) == 1 and query_tokens[0]:
+                auth_header = f"Bearer {query_tokens[0]}"
+        decision = decide(method, auth_header,
                           parsed.path, self.policies, self.tokens, body,
                           parsed.query, versions,
                           sessions=self.sessions, roster=roster,
@@ -2119,6 +2180,29 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                 log_row["why"] = payload["detail"]
             body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
             ctype = "application/json"
+        elif status == 200 and parsed.path == LIVE_PATH:
+            # m8 T2: the live lane — the edge's OWN read surface. The
+            # hub is INJECTED (same discipline as the store/sessions):
+            # unconfigured answers 503 BY NAME, never a silent empty
+            # stream. Configured: decide() already authorized (GET-only,
+            # read:devices) — the handler STREAMS from here. The empty
+            # body + SSE ctype is _handle's cue to take over; no
+            # Content-Length, no buffer, no twin in sight.
+            if self.live is None:
+                status, payload = 503, {
+                    "error": "service unavailable",
+                    "detail": "the live lane is not configured on this "
+                              "edge — no hub is injected (the stack wires "
+                              "the MQTT bridge's hub here; without it "
+                              "there is nothing to stream)"}
+                log_row["status"] = status
+                log_row["decision"] = "refused"
+                log_row["why"] = payload["detail"]
+                body = json.dumps(payload, indent=2,
+                                  sort_keys=True).encode("utf-8")
+                ctype = "application/json"
+            else:
+                body, ctype = b"", "text/event-stream"
         elif status == 200 and lane == LANE_SIM:
             # O6: lane=sim on /v1/events — the fold happens HERE, from
             # the m5 artifacts. decide() already enforced the path and
@@ -2444,8 +2528,64 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         except SimLaneError as exc:
             return exc.status, sim_error_payload(exc)
 
+    def _stream_live(self, log_row: dict) -> None:
+        """The SSE lane (m8 T2): subscribe ATOMICALLY (snapshot + queue
+        — a delta can never land between the two), stream until the
+        client goes away or the hub drops this consumer by name, then
+        log the row ONCE.
+
+        The hub is duck-typed (this module never imports it): anything
+        with subscribe()/unsubscribe() will do. A slow consumer is
+        dropped BY NAME at the hub (its EventSource reconnects and gets
+        a fresh snapshot) — the stream simply ends here, no error, no
+        silent throttle. The keep-alive comment is invisible to
+        EventSource and keeps quiet lanes warm through idle-reaping
+        proxies.
+        """
+        sub, snapshot = self.live.subscribe()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self._sse_write("snapshot", snapshot)
+            while not sub.closed:
+                event = sub.get(timeout=LIVE_KEEPALIVE_S)
+                if event is None:
+                    self.wfile.write(b": keep-alive\n\n")
+                else:
+                    self._sse_write(event["type"], event)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the client went away — the subscription dies with it
+        except Exception as exc:  # named on stderr — never silent
+            print(f"m8-gateway: live stream ended unexpectedly: {exc}",
+                  file=sys.stderr, flush=True)
+        finally:
+            self.live.unsubscribe(sub)
+            # One JSON line per request — denials land here with the
+            # policy row that caused them; the live lane's row lands
+            # when its stream ends (the decision was made before it).
+            print(json.dumps(log_row, sort_keys=True), flush=True)
+
+    def _sse_write(self, event: str, data: dict) -> None:
+        """One SSE frame: the event NAME (the client's addEventListener
+        key) and the JSON payload. The hub's events are JSON-clean by
+        construction (the store validates every scalar); default=str is
+        a tripwire, not a serializer."""
+        payload = json.dumps(data, sort_keys=True, default=str).encode("utf-8")
+        self.wfile.write(b"event: " + event.encode("utf-8")
+                         + b"\ndata: " + payload + b"\n\n")
+
     def log_message(self, fmt, *args) -> None:  # quiet but honest
-        print(f"m6-gateway: {self.address_string()} {fmt % args}",
+        line = fmt % args
+        # m8 T2: the live lane's query-token never rides the access log
+        # (EventSource cannot set headers, so its credential is a query
+        # param — the ONE place a credential is allowed there). Redact
+        # at the single choke point every log line passes through.
+        line = re.sub(r"token=[^&\s\"]+", "token=REDACTED", line)
+        print(f"m6-gateway: {self.address_string()} {line}",
               file=sys.stderr)
 
 
@@ -2456,7 +2596,8 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
           llm_model: str = LLM_MODEL_DEFAULT,
           sim_root: str | Path | None = None,
           store: object | None = None,
-          sessions: object | None = None) -> ThreadingHTTPServer:
+          sessions: object | None = None,
+          live: object | None = None) -> ThreadingHTTPServer:
     _GatewayHandler.policies = policies
     _GatewayHandler.tokens = tokens
     _GatewayHandler.upstream = upstream
@@ -2473,6 +2614,9 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
     # the static edge: the auth family answers 503 by name, and every
     # decision rides the static path's unchanged bytes.
     _GatewayHandler.sessions = sessions
+    # m8 T2: the live hub, INJECTED — same discipline again. None =
+    # the live lane answers 503 by name (nothing to stream).
+    _GatewayHandler.live = live
     server = ThreadingHTTPServer((host, port), _GatewayHandler)
     return server
 
@@ -2562,4 +2706,6 @@ __all__ = [
     "build_sim_index", "LANE_PARAM", "SCENARIO_PARAM", "LANES",
     "LANE_PHYSICAL", "LANE_SIM", "SIM_PATH", "SIM_ACTION",
     "SIM_FOLD_PATH", "SIM_SCENARIO_RE",
+    # m8 T2 — the live lane (decide() decides; the handler streams):
+    "LIVE_PATH", "LIVE_ACTION", "LIVE_KEEPALIVE_S",
 ]

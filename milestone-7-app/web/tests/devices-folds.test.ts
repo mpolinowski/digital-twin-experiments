@@ -63,6 +63,11 @@ function discovered(device_id: string): DiscoveredDevice {
     metrics: [],
     profile: null,
     unbound: [],
+    // The fold's honest defaults (m8 T2): no wire has announced this
+    // device, so it is unknown, never observed, and holds no readings.
+    state: "unknown",
+    last_seen: null,
+    readings: {},
   };
 }
 

@@ -154,6 +154,9 @@ test("discovered devices ride the model for the add-device dialogue", () => {
         metrics: [],
         profile: null,
         unbound: ["temp_c"],
+        state: "unknown",
+        last_seen: null,
+        readings: {},
       },
     ],
   });

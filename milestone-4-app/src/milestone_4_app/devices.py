@@ -531,6 +531,28 @@ READ_PRIMITIVES = ("float", "int", "str", "bool", "snapshot")
 INFERRED_PRIMITIVE = {p: p for p in READ_PRIMITIVES}
 
 
+def _discovered_metric_objects(metrics) -> list[dict]:
+    """The seam's two dialects, one language.
+
+    The discovery fold holds metric OBJECTS (``{"name": ...}`` — what
+    a canonical NBIRTH record carries); the store's live lane holds
+    NAMES (strings — the bridge normalizes NBIRTH to names, and the
+    hub speaks names). ``bind_metrics`` speaks the object dialect, so
+    the merge normalizes here: names become ``{"name": ...}``, objects
+    ride through untouched (the fold's own filter shape), anything
+    else is dropped — the fold drops it too, by name. Without this the
+    store mode folds names into ``metric["name"]`` and crashes on the
+    first live birth (T2's first drill, found live).
+    """
+    out: list[dict] = []
+    for m in metrics or []:
+        if isinstance(m, str) and m.strip():
+            out.append({"name": m.strip()})
+        elif isinstance(m, dict) and isinstance(m.get("name"), str):
+            out.append(m)
+    return out
+
+
 def bind_metrics(metrics: list[dict], profiles: list[dict]) -> dict:
     """Auto-match a device's metric names against the profile vocabulary.
 
@@ -700,17 +722,33 @@ def read_devices(records: list, args: dict, *,
                             + [w["version"] for w in name_writes])
 
     profile_list = profiles_doc["profiles"]
+    # T2: the lifecycle lane's verdict rides the discovered rows. SQL
+    # mode carries it from the store (the bridge's births/deaths and
+    # latest readings); fold mode answers honestly "unknown"/null/{} —
+    # the read-only edge models no lifecycle today (flag #8b's premise,
+    # discharged by the broker lane). Identical fields in BOTH modes:
+    # the doc never drifts by mode, and the UI never branches on one.
+    live_readings = st["readings"] if store is not None else {}
     discovered = []
     for device in sorted(discovered_raw,
                          key=lambda d: (d.get("discovered_at") or "",
                                         d["device_id"])):
-        binding = bind_metrics(device["metrics"], profile_list)
+        binding = bind_metrics(_discovered_metric_objects(
+            device["metrics"]), profile_list)
         discovered.append({"device_id": device["device_id"],
                            "discovered_at": device["discovered_at"],
                            "emitter": device["emitter"],
                            "metrics": binding["metrics"],
                            "profile": binding["profile"],
-                           "unbound": binding["unbound"]})
+                           "unbound": binding["unbound"],
+                           # The bridge's verdict: online/offline, or
+                           # "unknown" for a device no wire has ever
+                           # announced (a historical import — the store
+                           # never guesses "offline").
+                           "state": device.get("state") or "unknown",
+                           "last_seen": device.get("last_seen"),
+                           "readings": (live_readings.get(
+                               device["device_id"]) or {})})
 
     # Live readings: a placed device's room joins the telemetry zone;
     # each bound metric name joins the metric. A device in no room, or
@@ -748,9 +786,19 @@ def read_devices(records: list, args: dict, *,
                   "writes, and the canonical log is untouched by any of it",
     }
     if disc_source is None:
-        notes["discovered"] = ("no discovery log configured — start m4-api "
-                               "with --discovery-log; no births have been "
-                               "seen, which is not the same as no devices")
+        if discovered:
+            # Store mode, built without a discovery lane: every row here
+            # is a LIVE birth the bridge recorded — the note must not
+            # claim "no births have been seen" while they ride the same
+            # doc (T2: the first real corpus caught this lie).
+            notes["discovered"] = (f"{len(discovered)} device(s) in the "
+                                   "live store — the bridge's NBIRTH lane "
+                                   "(no discovery log folded at build)")
+        else:
+            notes["discovered"] = ("no discovery log configured — start "
+                                   "m4-api with --discovery-log; no births "
+                                   "have been seen, which is not the same "
+                                   "as no devices")
     else:
         notes["discovered"] = (f"{len(discovered)} device(s) folded from "
                                f"{disc_source}")

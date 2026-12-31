@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # m8 dev loop: the twin's /v1/ edge (m4-api, :8799) + the m8 gateway
-# (authn + RBAC + the SQLite live-store mirror + the session layer,
-# :8798) + Vite (:5173). The topology production runs — the browser
+# (authn + RBAC + the SQLite live-store mirror + the session layer +
+# the MQTT ingestion lane, :8798) + a loopback broker + the T2 sim
+# client + Vite (:5173). The topology production runs — the browser
 # talks ONLY to the gateway, which forwards to the twin.
 #
-#   run/dev.sh          # twin + live feed + gateway + Vite; Ctrl-C stops them
+#   run/dev.sh          # twin + live feed + broker + sim + gateway + Vite; Ctrl-C stops them
 #
 # What m8 adds over the m7 loop:
 #   - The gateway is m8-gateway: it mirrors the write lanes into the
@@ -21,9 +22,14 @@
 #     /v1/users lane — the documented first-user path. The record
 #     lands in the audit sidecar with actor "ops", like any other
 #     write. An existing roster is left exactly as it is.
-#   - No broker yet: the MQTT lane (:18883) arrives with T2; the broker
-#     itself rides m6's compose stack. Everything that exists today
-#     comes up here.
+#   - The broker lane (T2): a run-scoped loopback mosquitto (:18883,
+#     anonymous, persistence off — m6's config discipline minus compose)
+#     plus the m8-sim client publishing SIM- sensors under the
+#     Sparkplug convention (NBIRTH/NDATA/NDEATH, rebirth on reconnect).
+#     This is the LOCAL DEFAULT: if .env declares MQTT_BROKER, the
+#     edges follow .env instead (the INSTAR test-target path — no stray
+#     listener here, and an unreachable test-target broker is the
+#     gateway's named startup refusal).
 #
 # Credential story (dev stands in for the real one): every bindable
 # subject gets its own static token, because the gateway swaps a
@@ -56,6 +62,9 @@ TWIN_PORT="${M8_TWIN_PORT:-8799}"
 # The gateway port keeps the M7 name on purpose: vite.config.ts reads
 # M7_GATEWAY_PORT, and the two must never disagree.
 GATEWAY_PORT="${M7_GATEWAY_PORT:-8798}"
+# The broker lane's port (T2): the loopback mosquitto's listener — used
+# only when the lane resolves to THIS box (the config section decides).
+BROKER_PORT="${M8_MQTT_PORT:-18883}"
 
 DEV_TOKEN_BASE="${M8_DEV_TOKEN:-local-dev-token}"
 OPS_TOKEN="${DEV_TOKEN_BASE}-ops"
@@ -67,10 +76,10 @@ done
 # --- preflight: named refusals, never a half-up stack -------------------
 if [[ ! -x "$M8_PY" ]]; then
   echo "error: milestone-8-app venv not found — run 'uv sync' in milestone-8-app first" >&2
-  echo "       (the composite dev venv carries every entry point: m4-api, m4-live, m8-gateway, m8-migrate)" >&2
+  echo "       (the composite dev venv carries every entry point: m4-api, m4-live, m8-gateway, m8-migrate, m8-sim)" >&2
   exit 1
 fi
-for bin in m4-api m4-live m8-gateway m8-migrate; do
+for bin in m4-api m4-live m8-gateway m8-migrate m8-sim; do
   if [[ ! -x "$M8_BIN/$bin" ]]; then
     echo "error: $bin not found at $M8_BIN/$bin — run 'uv sync' in milestone-8-app first" >&2
     exit 1
@@ -79,6 +88,46 @@ done
 if [[ ! -f "$EVENTS" ]]; then
   echo "error: canonical log not found at $EVENTS" >&2
   exit 1
+fi
+
+# --- the lane's config, asked of the ONE authority (T2) -------------------
+# The edges resolve MQTT config through config.py (env wins over .env,
+# named refusals either way) — so the shell asks THAT, instead of
+# guessing at .env with grep. A copied-template .env (placeholder
+# broker), a bad port, a half credential: refused HERE, by name, before
+# a single edge starts. "unconfigured" is not an error — it means no
+# MQTT_BROKER anywhere, and the loopback default below supplies it.
+LANE_LINE="$("$M8_PY" - <<'PY'
+from milestone_8_app.config import ConfigError, load_mqtt_config
+try:
+    cfg = load_mqtt_config()
+except ConfigError as exc:
+    print(f"refused\t{exc}")
+else:
+    print(f"{cfg.broker}\t{cfg.port}" if cfg else "unconfigured\t")
+PY
+)"
+LANE_HOST="${LANE_LINE%%$'\t'*}"
+if [[ -z "$LANE_HOST" ]]; then
+  echo "error: the lane config query produced no answer — the venv's milestone_8_app is broken" >&2
+  exit 1
+fi
+if [[ "$LANE_HOST" == "refused" ]]; then
+  echo "error: the MQTT lane's config was refused before any edge started:" >&2
+  echo "  ${LANE_LINE#*$'\t'}" >&2
+  exit 1
+fi
+if [[ "$LANE_HOST" == "unconfigured" ]]; then
+  # The local default: loopback, anonymous — the m6 broker's discipline,
+  # run-scoped (the config file is written per run, below).
+  export MQTT_BROKER=127.0.0.1
+  export MQTT_PORT="$BROKER_PORT"
+  LANE_HOST=127.0.0.1
+  LANE_PORT="$BROKER_PORT"
+  LANE_NOTE="loopback default (no MQTT_BROKER in env or .env)"
+else
+  LANE_PORT="${LANE_LINE#*$'\t'}"
+  LANE_NOTE="declared (${LANE_HOST}:${LANE_PORT})"
 fi
 
 # --- the live store: build it if missing, NEVER rebuild an existing one --
@@ -122,11 +171,60 @@ read -r ROSTER_COUNT USERS_VERSION <<< "$ROSTER_LINE"
 
 # --- the edges -----------------------------------------------------------
 cleanup() {
-  for pid in "${TWIN_PID:-}" "${LIVE_PID:-}" "${GATEWAY_PID:-}"; do
+  for pid in "${TWIN_PID:-}" "${LIVE_PID:-}" "${GATEWAY_PID:-}" \
+           "${SIM_PID:-}" "${BROKER_PID:-}"; do
     [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
   done
 }
 trap cleanup EXIT INT TERM
+
+# --- the broker lane (T2) --------------------------------------------------
+# Run a mosquitto for THIS loop only when the lane resolves to THIS box
+# (the default, or a .env that declares 127.0.0.1). A declared REMOTE
+# broker (the INSTAR test target) gets no stray listener — the edges
+# connect to it directly, and an unreachable one is the gateway's named
+# startup refusal. ("localhost" is deliberately NOT matched: it can
+# resolve to ::1 first, and a listener bound to 127.0.0.1 alone would
+# miss it — a declared broker gets exactly what it declared, nothing
+# more.) The config is run-scoped: loopback-bound, anonymous,
+# persistence off (m6's discipline minus compose — the dev broker
+# forgets, so a restart never inherits yesterday's plant).
+if [[ "$LANE_HOST" == "127.0.0.1" ]]; then
+  if ! command -v mosquitto >/dev/null 2>&1; then
+    echo "error: mosquitto not found — the broker lane needs it (the loopback default can't start without it)" >&2
+    exit 1
+  fi
+  BROKER_CONF="$M8_DIR/run/mosquitto-dev.conf"
+  cat > "$BROKER_CONF" <<CONF
+# Generated by run/dev.sh — do not edit; regenerated every run.
+listener ${LANE_PORT} 127.0.0.1
+protocol mqtt
+allow_anonymous true
+persistence false
+log_dest stdout
+log_type error
+log_type warning
+CONF
+  : > "$M8_DIR/run/mosquitto-dev.log"
+  mosquitto -c "$BROKER_CONF" >> "$M8_DIR/run/mosquitto-dev.log" 2>&1 &
+  BROKER_PID=$!
+  # Wait for the listener to accept — the gateway's bridge connects at
+  # startup, and a broker that is not there yet is a named refusal.
+  BROKER_UP=0
+  for _ in $(seq 1 50); do
+    if (exec 3<>"/dev/tcp/127.0.0.1/${LANE_PORT}") 2>/dev/null; then
+      BROKER_UP=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ "$BROKER_UP" -ne 1 ]]; then
+    echo "error: the dev broker never accepted on 127.0.0.1:${LANE_PORT} — see run/mosquitto-dev.log" >&2
+    exit 1
+  fi
+  echo "broker lane: mosquitto on 127.0.0.1:${LANE_PORT} (run-scoped config, log: run/mosquitto-dev.log)"
+fi
+echo "live lane: ${LANE_NOTE} — the gateway's bridge follows it"
 
 # The twin edge — the ONE data path. --db serves /v1/devices off the
 # live store (the T1 read path); the audit lane is the SAME sidecar the
@@ -167,6 +265,34 @@ LIVE_PID=$!
   --db "$DB" &
 GATEWAY_PID=$!
 
+# --- the sim client, gated on the lane answering (T2) ----------------------
+# The bridge subscribes inside on_connect; a NBIRTH published BEFORE
+# that subscribe is lost (no retained messages — Sparkplug state is
+# ephemeral by design, and the bridge's restart rescan is the honest
+# answer to a missed birth). So the sim starts only when /v1/live's
+# snapshot says the transport is CONNECTED — the lane's own word, not a
+# sleep. Up to 10s; then a named refusal (the broker or .env is wrong —
+# the gateway banner above says which). The curl captures first: with
+# pipefail, a --max-time timeout would poison a piped grep.
+echo "waiting for the live lane to answer (transport connected)…"
+LANE_UP=0
+for _ in $(seq 1 50); do
+  SNAP="$(curl -sN --max-time 2 \
+            -H "Authorization: Bearer ${OPS_TOKEN}" \
+            "http://127.0.0.1:${GATEWAY_PORT}/v1/live" 2>/dev/null || true)"
+  if [[ "$SNAP" == *'"state": "connected"'* ]]; then
+    LANE_UP=1
+    break
+  fi
+  sleep 0.2
+done
+if [[ "$LANE_UP" -ne 1 ]]; then
+  echo "error: the live lane never reached transport=connected — the broker lane (${LANE_NOTE}) or the .env declaration is wrong; see the gateway banner above" >&2
+  exit 1
+fi
+"$M8_BIN/m8-sim" --interval "${M8_SIM_INTERVAL:-2}" &
+SIM_PID=$!
+
 # --- the first-user bootstrap (only on an empty roster) ------------------
 LOGIN_HINT="login lane ready — ${ROSTER_COUNT} user(s) on the roster; sign in by username (no passwords in the dev loop)."
 if [[ "$ROSTER_COUNT" -eq 0 ]]; then
@@ -196,7 +322,7 @@ if [[ "$ROSTER_COUNT" -eq 0 ]]; then
   LOGIN_HINT="login lane ready — sign in as 'dev' (engineer, bound to ops). The script bootstrapped it on an empty roster; the write is recorded in run/audit.jsonl."
 fi
 
-echo "twin /v1/ on :${TWIN_PORT} (live store: ${DB}) + gateway on :${GATEWAY_PORT} (login/logout/me on /v1/auth/) + live feed — Vite starting…"
+echo "twin /v1/ on :${TWIN_PORT} (live store: ${DB}) + gateway on :${GATEWAY_PORT} (login/logout/me on /v1/auth/, live lane on /v1/live) + broker (${LANE_NOTE}) + sim client — Vite starting…"
 echo "$LOGIN_HINT"
 export M7_GATEWAY_PORT="$GATEWAY_PORT"
 cd "$WEB_DIR"

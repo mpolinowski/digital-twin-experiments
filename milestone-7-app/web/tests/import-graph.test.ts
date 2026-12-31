@@ -170,6 +170,16 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // only from main.ts): the shell never fetches. The login VIEW lives
   // in main.ts, the same precedent as the error-state/loading-state
   // DOM already there.
+  //
+  // m8 T2 review: ../feed.ts joins the set — the live-feed mailbox is
+  // shell chrome by the same test as lane.ts and session.ts: no DOM, no
+  // fetching, no plant knowledge. It is a pure state mailbox (the feed
+  // badge's whole vocabulary: starting/running/down/reconnecting/
+  // unconfigured/unreachable, plus the hub's latest snapshot); the SSE
+  // transport (src/api/live.ts, reached only from main.ts) is the ONE
+  // writer, the header's badge the reader — the same split as auth.ts
+  // and session.ts. The badge says "running" only after the hub has
+  // spoken: the mailbox never fabricates a confident state (flag #8b).
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -194,6 +204,7 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "../registry/registry.ts",
     "../registry/roles.ts",
     "../session.ts",
+    "../feed.ts",
   ]);
   const violations: string[] = [];
   for (const file of tsFilesUnder(join(SRC, "shell"))) {

@@ -31,9 +31,13 @@ Three disciplines, inherited and load-bearing:
    lag; a projection that cannot say what it applied is a lie.
 
 Schema versioning (m6's discipline): the store stamps ``meta.schema``
-with ``"sqlite/1"`` and refuses — by name — any database stamped with a
-version this build does not serve. Unknown versions are named, never
-guessed.
+with the version it serves and refuses — by name — any database stamped
+with a version this build does not serve. Unknown versions are named,
+never guessed. ``sqlite/2`` (T2) adds the ingestion lane's tables —
+``readings`` (latest-wins per device+metric) and ``lifecycle``
+(NBIRTH/NDEATH/gap records, m3 discipline) — plus the devices table's
+``state``/``last_seen`` columns. A ``sqlite/1`` store is refused by name
+and rebuilt (the projection is regenerable; the record lives elsewhere).
 """
 from __future__ import annotations
 
@@ -42,7 +46,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA = "sqlite/1"
+SCHEMA = "sqlite/2"
 
 # The version floors — the seeds ARE version 1. Mirrors m4's
 # USER_VERSION_DEFAULT / NAMES_VERSION_DEFAULT and the gateway's
@@ -112,7 +116,27 @@ _SCHEMA_STATEMENTS = (
         discovered_at TEXT,
         emitter       TEXT,
         metrics       TEXT NOT NULL,
-        source_line   INTEGER
+        source_line   INTEGER,
+        state         TEXT,
+        last_seen     TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS readings (
+        device_id TEXT NOT NULL,
+        metric    TEXT NOT NULL,
+        value     TEXT NOT NULL,
+        ts        TEXT NOT NULL,
+        PRIMARY KEY (device_id, metric)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS lifecycle (
+        seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+        at        TEXT NOT NULL,
+        device_id TEXT,
+        event     TEXT NOT NULL,
+        detail    TEXT
     )
     """,
     """
@@ -456,6 +480,179 @@ class LiveStore:
                 (device["device_id"], device.get("discovered_at"),
                  device.get("emitter"),
                  _dumps(device.get("metrics") or []), line))
+
+    # -- T2: the ingestion lane's write surface ----------------------------
+    # The gateway-writes-to-SQL is the bridge's ONLY write path: these
+    # tables are written by the MQTT bridge and nothing else, and the
+    # canonical log is never touched (the bridge reads the WIRE, not the
+    # log). One fact = one transaction — a device row and its lifecycle
+    # record can never disagree about what happened.
+
+    def _lifecycle(self, conn: sqlite3.Connection, at: str,
+                   device_id: str | None, event: str,
+                   detail: dict | None) -> None:
+        """One lifecycle record — the lane's own accounting (birth,
+        death, gap, transport, malformed). The canonical log stays
+        untouched; THIS is the record of the bridge's lane."""
+        conn.execute(
+            "INSERT INTO lifecycle (at, device_id, event, detail) "
+            "VALUES (?, ?, ?, ?)",
+            (at, device_id, event,
+             _dumps(detail) if detail is not None else None))
+
+    def note_birth(self, device: dict, line: int | None, at: str) -> None:
+        """The bridge's NBIRTH: the device is discovered AND online.
+
+        Latest-wins per device (the fold's rule — rebirth UPDATES the
+        row, never duplicates it), plus the lifecycle facts: state
+        online, last_seen the birth's own stamp. ``at`` is the stamp the
+        bridge observed the birth under — the wire's word, not the
+        store's clock."""
+        with self._conn(writer=True) as conn:
+            self._assert_schema(conn)
+            conn.execute(
+                "INSERT INTO devices (device_id, discovered_at, emitter, "
+                "metrics, source_line, state, last_seen) "
+                "VALUES (?, ?, ?, ?, ?, 'online', ?) "
+                "ON CONFLICT(device_id) DO UPDATE SET discovered_at = "
+                "excluded.discovered_at, emitter = excluded.emitter, "
+                "metrics = excluded.metrics, source_line = "
+                "excluded.source_line, state = 'online', "
+                "last_seen = excluded.last_seen",
+                (device["device_id"], device.get("discovered_at") or at,
+                 device.get("emitter"),
+                 _dumps(device.get("metrics") or []), line, at))
+            self._lifecycle(conn, at, device["device_id"], "birth",
+                            {"emitter": device.get("emitter")})
+
+    def note_death(self, device_id: str, at: str, reason: str) -> None:
+        """NDEATH — or a transport-loss declaration: the device is
+        offline, and the reason rides the record. Never a silent flip:
+        the lane says WHY a device left the pool."""
+        with self._conn(writer=True) as conn:
+            self._assert_schema(conn)
+            conn.execute(
+                "UPDATE devices SET state = 'offline' WHERE device_id = ?",
+                (device_id,))
+            self._lifecycle(conn, at, device_id, "death",
+                            {"reason": reason})
+
+    def note_reading(self, device_id: str, metric: str, value,
+                     ts: str) -> None:
+        """One NDATA metric: latest-wins per (device, metric); the
+        device's last_seen advances only FORWARD — a late-arriving older
+        reading never rewinds the clock.
+
+        Fail-closed: a reading for a device the store has never seen
+        announced is refused BY NAME, and so is one from a device that
+        is not online (rebirth first). Data alone never invents a
+        device and never revives one that left the pool — the birth is
+        the announcement (m3's discipline: connection is not
+        observation; neither is data).
+
+        The value rides as a JSON scalar — the PoC's encoding (protobuf
+        is a named seam, not built). A nested shape is a shape change,
+        named here rather than stored as an unqueryable blob.
+        """
+        if isinstance(value, bool) or isinstance(value, (int, float, str)):
+            blob = _dumps(value)  # allow_nan=False: NaN is not a reading
+        else:
+            raise StoreError(
+                f"reading value for {device_id!r}/{metric!r} is not a "
+                "JSON scalar — the lane carries scalars, not shapes")
+        with self._conn(writer=True) as conn:
+            self._assert_schema(conn)
+            row = conn.execute(
+                "SELECT state FROM devices WHERE device_id = ?",
+                (device_id,)).fetchone()
+            if row is None:
+                raise StoreError(
+                    f"reading for unknown device {device_id!r} — the lane "
+                    "is fail-closed: a device enters the pool by BIRTH, "
+                    "never by data alone")
+            if row["state"] != "online":
+                raise StoreError(
+                    f"reading from {device_id!r} while it is not online "
+                    f"(state={row['state']!r}) — data flows only from a "
+                    "born-and-online device; rebirth (NBIRTH) first, "
+                    "the lane is fail-closed and never renders a "
+                    "confident value from a device that left the pool")
+            conn.execute(
+                "INSERT INTO readings (device_id, metric, value, ts) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(device_id, metric) DO UPDATE SET "
+                "value = excluded.value, ts = excluded.ts "
+                "WHERE excluded.ts > readings.ts",
+                (device_id, metric, blob, ts))
+            conn.execute(
+                "UPDATE devices SET last_seen = ? WHERE device_id = ? "
+                "AND (last_seen IS NULL OR last_seen < ?)",
+                (ts, device_id, ts))
+
+    def note_transport(self, event: str, at: str,
+                       detail: str | None = None) -> None:
+        """A transport fact — up or down — as a lifecycle record. The
+        bridge's OWN state, nothing about devices: m3's discipline keeps
+        connection and observation apart, and the record keeps both
+        honest."""
+        if event not in ("transport_up", "transport_down"):
+            raise StoreError(
+                f"unknown transport event {event!r} — the lane records "
+                "'transport_up' and 'transport_down', nothing else")
+        with self._conn(writer=True) as conn:
+            self._assert_schema(conn)
+            self._lifecycle(conn, at, None, event,
+                            {"detail": detail} if detail else None)
+
+    def note_gap(self, at: str, gap_start: str | None, gap_end: str | None,
+                 reason: str, device_id: str | None = None) -> None:
+        """A named blind window — the accounting m3's gap record carries,
+        in SQL because the canonical log is untouched. NEVER backfilled:
+        the window is recorded as MISSED, and whatever happened inside
+        it is gone — the lane never invents it."""
+        with self._conn(writer=True) as conn:
+            self._assert_schema(conn)
+            self._lifecycle(conn, at, device_id, "gap",
+                            {"from": gap_start, "to": gap_end,
+                             "reason": reason, "device_id": device_id})
+
+    def note_malformed_live(self, at: str, topic: str,
+                            detail: str) -> None:
+        """A wire message the bridge could not shape — recorded, named,
+        fail-closed (the message is dropped, never guessed at). The
+        lane's own malformed count; the discovered lane's keeps its own
+        (``discovered_malformed``)."""
+        with self._conn(writer=True) as conn:
+            self._assert_schema(conn)
+            self._lifecycle(conn, at, None, "malformed",
+                            {"topic": topic, "detail": detail})
+
+    def note_refused(self, at: str, topic: str, detail: str) -> None:
+        """A WELL-FORMED wire message the lane refused BY NAME (unknown
+        device, device not online, non-scalar value, hub divergence):
+        a policy refusal, NOT malformed wire — its own event, so an
+        audit can tell 'the message was garbage' from 'the message was
+        fine but the device earned no write'. Same fail-closed drop."""
+        with self._conn(writer=True) as conn:
+            self._assert_schema(conn)
+            self._lifecycle(conn, at, None, "refused",
+                            {"topic": topic, "detail": detail})
+
+    def stale_online_devices(self) -> list[dict]:
+        """Devices the store claims are ONLINE from a previous life.
+
+        The bridge's restart rescan (m3's ``_resume_scan`` discipline):
+        a new process has observed NOTHING, so a prior 'online' claim
+        is stale. The bridge declares each one offline (fail-closed)
+        and waits for the device to speak again — the store lists, it
+        never declares on its own."""
+        with self._conn() as conn:
+            self._require_stamp(conn)
+            return [{"device_id": row["device_id"],
+                     "last_seen": row["last_seen"]}
+                    for row in conn.execute(
+                        "SELECT device_id, last_seen FROM devices "
+                        "WHERE state = 'online' ORDER BY device_id")]
 
     def note_malformed(self, key: str, count: int) -> None:
         """A count the doc's notes must carry (sidecar_skipped per lane,
@@ -805,7 +1002,31 @@ class LiveStore:
                 "emitter": row["emitter"],
                 "metrics": json.loads(row["metrics"]),
                 "line": row["source_line"],
+                # T2 lifecycle: the bridge's verdict (online/offline)
+                # and when the device was last heard from. NULL state =
+                # never observed live (a historical import) — the wire
+                # says "unknown", never guesses "offline".
+                "state": row["state"],
+                "last_seen": row["last_seen"],
             } for row in conn.execute("SELECT * FROM devices")]
+            # T2 readings: latest-wins per (device, metric), keyed for
+            # the doc's merge — a value is a JSON scalar, a ts is the
+            # wire's own word.
+            readings: dict[str, dict] = {}
+            for row in conn.execute("SELECT * FROM readings"):
+                readings.setdefault(row["device_id"], {})[row["metric"]] = {
+                    "value": json.loads(row["value"]),
+                    "ts": row["ts"],
+                }
+            # T2 lifecycle: the lane's own accounting, in record order.
+            lifecycle = [{
+                "seq": row["seq"],
+                "at": row["at"],
+                "device_id": row["device_id"],
+                "event": row["event"],
+                "detail": (json.loads(row["detail"])
+                           if row["detail"] is not None else None),
+            } for row in conn.execute("SELECT * FROM lifecycle ORDER BY seq")]
             unapplied_users = [row["reason"] for row in conn.execute(
                 "SELECT reason FROM writes WHERE lane = ? AND applied = 0 "
                 "AND reason IS NOT NULL ORDER BY seq", (LANE_USERS,))]
@@ -847,6 +1068,10 @@ class LiveStore:
                 "source_discovery": source_discovery,
                 "unapplied_users": unapplied_users,
                 "unapplied_names": unapplied_names,
+                # T2: the ingestion lane's state — latest readings per
+                # device+metric, and the lane's lifecycle accounting.
+                "readings": readings,
+                "lifecycle": lifecycle,
             }
 
     # -- reconciliation ----------------------------------------------------
@@ -860,7 +1085,7 @@ class LiveStore:
             # caller input — so interpolation here is safe; every VALUE
             # binding in this module goes through a parameter.
             for table in ("rooms", "placements", "users", "names",
-                          "devices", "writes"):
+                          "devices", "readings", "lifecycle", "writes"):
                 out[table] = conn.execute(
                     f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
             return out

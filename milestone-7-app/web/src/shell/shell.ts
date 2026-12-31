@@ -62,6 +62,7 @@ import {
   type Role,
 } from "../registry/roles.ts";
 import { currentSession } from "../session.ts";
+import { getFeedState, onFeedChange } from "../feed.ts";
 import { getLane, getScenario, setLane, onLaneChange } from "../lane.ts";
 import { openPopup as openPopupPrimitive, type PopupHandle } from "./popup.ts";
 import { mergeBell, mountBell, type BellHandle } from "./bell.ts";
@@ -158,6 +159,10 @@ let bellHandle: BellHandle | null = null;
 // Lane mailbox subscriptions (O6): the header pill repaints itself on a
 // lane/scenario change. Torn down with the render, like the badge watchers.
 let laneUnsubscribers: (() => void)[] = [];
+// Live-feed badge subscriptions (m8 T2): the header badge repaints on a
+// feed-state change. Same home and same teardown as the lane watchers —
+// the badge is chrome, and chrome tears down with the render.
+let feedUnsubscribers: (() => void)[] = [];
 // The current render's callbacks (O7): the pop-up and panel ctxs carry
 // reloadDevices, and the ctxs are built by module-level helpers — they
 // reach the callbacks the same way they reach popupHost, through render
@@ -178,6 +183,8 @@ export function destroyShell(): void {
   badgeUnsubscribers = [];
   for (const unsub of laneUnsubscribers) unsub();
   laneUnsubscribers = [];
+  for (const unsub of feedUnsubscribers) unsub();
+  feedUnsubscribers = [];
   badgeSpans = new Map();
   activePopup?.close();
   activePopup = null;
@@ -891,6 +898,57 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
   head.appendChild(center);
 
   const right = el("div", "topbar-right");
+
+  // Live-feed badge (m8 T2) — the ingestion lane's honest state: is the
+  // bridge's broker link up, and has the hub spoken? This is NOT the
+  // lane pill (that is attention: which world to look at); it is the
+  // feed's own health, and the two stay distinct on purpose. The badge
+  // says "running" ONLY after the hub has spoken — a lane that opened
+  // but never streamed is not running (O6 flag #8b, discharged here).
+  // The transport's own detail rides the tooltip when the lane is down:
+  // the named error state, never a generic failure.
+  const feedBadge = el("span", "feed-badge");
+  feedBadge.setAttribute("role", "status");
+  const paintFeed = (): void => {
+    const s = getFeedState();
+    feedBadge.className = `feed-badge feed-${s.kind}`;
+    switch (s.kind) {
+      case "running":
+        feedBadge.textContent = t("feed.running");
+        feedBadge.title = `${t("feed.runningHint")} · ${s.at}`;
+        break;
+      case "down":
+        feedBadge.textContent = t("feed.down");
+        feedBadge.title =
+          s.detail !== null
+            ? `${t("feed.downHint")} — ${s.detail}`
+            : t("feed.downHint");
+        break;
+      case "reconnecting":
+        feedBadge.textContent = t("feed.reconnecting");
+        feedBadge.title = t("feed.reconnectingHint");
+        break;
+      case "unconfigured":
+        feedBadge.textContent = t("feed.unconfigured");
+        // The gateway's own words when it has them; the chrome's hint
+        // otherwise. The 503's detail is the edge speaking — rendered
+        // verbatim, never paraphrased.
+        feedBadge.title =
+          s.detail !== null ? s.detail : t("feed.unconfiguredHint");
+        break;
+      case "unreachable":
+        feedBadge.textContent = t("feed.unreachable");
+        feedBadge.title = s.detail;
+        break;
+      case "starting":
+        feedBadge.textContent = t("feed.starting");
+        feedBadge.title = t("feed.startingHint");
+        break;
+    }
+  };
+  paintFeed();
+  feedUnsubscribers.push(onFeedChange(paintFeed));
+  right.appendChild(feedBadge);
 
   // Lane pill (O6) — LIVE. The surface's lane switch: LIVE = the physical
   // fold, SIM = the sim lane (the scenario names itself after the pill

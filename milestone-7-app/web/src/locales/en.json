@@ -18,6 +18,20 @@
     "asOf": "As of",
     "refresh": "Refresh"
   },
+  "feed": {
+    "starting": "FEED STARTING",
+    "running": "FEED RUNNING",
+    "down": "FEED DOWN",
+    "reconnecting": "FEED RECONNECTING",
+    "unconfigured": "FEED UNCONFIGURED",
+    "unreachable": "FEED UNREACHABLE",
+    "startingHint": "The live ingestion lane is opening — the hub has not spoken yet",
+    "runningHint": "Devices are arriving over the broker lane",
+    "downHint": "The bridge's broker link is down — the lane is blind until it recovers; gaps are named, never back-filled",
+    "reconnectingHint": "The stream dropped; the browser is retrying — the last known state is not re-asserted during the outage",
+    "unconfiguredHint": "The live lane is not configured on this edge",
+    "unreachableHint": "The gateway did not answer the lane"
+  },
   "auth": {
     "title": "Sign in",
     "usernamePlaceholder": "username",
@@ -512,7 +526,13 @@
       "noRoom": "no room",
       "noProfile": "no profile",
       "selectHint": "Select a discovered device to bind it to a profile.",
-      "profilesNote": "Profiles are authored in the repo (profiles.json) — the UI binds existing ones only."
+      "profilesNote": "Profiles are authored in the repo (profiles.json) — the UI binds existing ones only.",
+      "stateOnline": "online",
+      "stateOffline": "offline",
+      "stateUnknown": "unknown",
+      "lastSeen": "last seen {time}",
+      "neverSeen": "never observed",
+      "noReadingsYet": "no readings yet"
     },
     "p13": {
       "title": "Users",
