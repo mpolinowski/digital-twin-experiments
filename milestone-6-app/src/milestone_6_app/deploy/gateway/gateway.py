@@ -27,8 +27,10 @@ Decision order per request — fail-closed at every step:
    record is on disk. The O7 lanes ALSO carry optimistic concurrency:
    the write's ``base_version`` must still match the audit sidecar's
    current version (folded BEFORE decide() runs — the brain stays
-   file-free) or the write is a 409 naming the current one. No lock,
-   no queue. Every other write method is 405 at the edge (the twin is
+   file-free) or the write is a 409 naming the current one. The fold +
+   staleness check + append are ONE atomic step under a write lock —
+   the 409 contract holds under concurrency, not just in sequence.
+   Every other write method is 405 at the edge (the twin is
    read-only by construction too — the edge refuses first, loudly).
    O5 (Mike-approved LLM scope) extends the O4 lane's vocabulary:
    ``approve`` on a ``recommendation`` target (the ADVISORY-approval
@@ -69,13 +71,14 @@ import math
 import os
 import re
 import sys
+import threading
 import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import ParseResult, parse_qs, urlparse
 
 # Path -> policy action. Mirrors the twin's ROUTES (api/server.py);
 # tests/test_r1.py asserts the two maps never drift. /v1/entities/<id>
@@ -153,7 +156,9 @@ NAME_TARGET_KINDS = ("room", "device")
 # O7 optimistic concurrency (Mike's ruling): every device/user/name
 # write carries a base_version; the handler folds the audit sidecar into
 # the CURRENT versions before decide() runs, and a stale base is a 409
-# naming the current version — no lock, no queue. The per-device
+# naming the current version. The fold + check + append are atomic
+# under _WRITE_LOCK — a declared contract must hold under concurrency,
+# not just in sequence. The per-device
 # placement counter starts at 0 (a device no record has touched); the
 # users doc starts at 1, mirroring the seed's users.json — the seed IS
 # version 1. The names doc follows the users doc: ONE counter over the
@@ -161,6 +166,15 @@ NAME_TARGET_KINDS = ("room", "device")
 DEVICE_VERSION_DEFAULT = 0
 USER_VERSION_DEFAULT = 1
 NAMES_VERSION_DEFAULT = 1
+
+# The write lock: fold + staleness check + audit append are ONE atomic
+# step (the 409 contract above). Two concurrent writes carrying the
+# same base_version must not both fold the same state, both pass, and
+# both append — that is a vanished edit with no 409 anywhere. Writes
+# are rare and single-operator; the lock costs nothing measurable, and
+# a write never holds it across network I/O (write paths terminate at
+# the edge — they never forward).
+_WRITE_LOCK = threading.Lock()
 
 # The narrow write's whole vocabulary. Q7 default (O4): ack + resolve —
 # nothing else for alarms/findings. O5 (Mike-approved, gate-mandated):
@@ -641,7 +655,24 @@ def _validate_name_write(
     return fields, None
 
 
-def _sidecar_versions(audit_path: Path | None) -> dict | None:
+# The fold cache: ONE entry per audit path — (stat key, folded state).
+# The sidecar is append-only and every writer goes through _WRITE_LOCK,
+# so a cached fold cannot go stale between requests: any landed write
+# changes mtime AND size, the key misses, and the fold re-runs. Keeps a
+# write lane from re-reading its whole history on every write.
+_SIDECAR_FOLD_CACHE: dict[str, tuple[tuple[int, int], dict | None]] = {}
+
+
+def _sidecar_stat_key(audit_path: Path) -> tuple[int, int]:
+    """(mtime_ns, size) — the fold cache key. Missing file -> (0, 0)."""
+    try:
+        st = audit_path.stat()
+    except OSError:
+        return (0, 0)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _fold_sidecar_file(audit_path: Path) -> dict | None:
     """The audit sidecar folded into CURRENT versions. (fold, or None).
 
     The O7 lanes' optimistic concurrency needs ONE fact from the lane:
@@ -683,8 +714,6 @@ def _sidecar_versions(audit_path: Path | None) -> dict | None:
     are malformed too. The twin's fold names those records in the
     doc's notes — this fold only counts.
     """
-    if audit_path is None:
-        return None
     if not audit_path.exists():
         return {"devices": {}, "users": USER_VERSION_DEFAULT,
                 "names": NAMES_VERSION_DEFAULT}
@@ -758,6 +787,25 @@ def _sidecar_versions(audit_path: Path | None) -> dict | None:
                     and target["id"].strip():
                 names = max(names, version)
     return {"devices": devices, "users": users, "names": names}
+
+
+def _sidecar_versions(audit_path: Path | None) -> dict | None:
+    """_fold_sidecar_file, memoized per (mtime_ns, size) — same result,
+    fewer re-reads on a write lane that grows with every placement.
+
+    The cache is honest because the fold is a pure parse of an
+    append-only file and every writer goes through _WRITE_LOCK: a stat
+    hit cannot be stale.
+    """
+    if audit_path is None:
+        return None
+    key = _sidecar_stat_key(audit_path)
+    cached = _SIDECAR_FOLD_CACHE.get(str(audit_path))
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    versions = _fold_sidecar_file(audit_path)
+    _SIDECAR_FOLD_CACHE[str(audit_path)] = (key, versions)
+    return versions
 
 
 # ---------------------------------------------------------------------------
@@ -1440,8 +1488,10 @@ def decide(method: str, auth_header: str | None, path: str,
         # O7: the device/user lanes — same append discipline, plus
         # optimistic concurrency (Mike's ruling): the base_version the
         # client read must still be the sidecar's current version, or
-        # the write is a 409 naming the current one. No lock, no queue —
-        # the fold is the single source of truth. Body SHAPE is
+        # the write is a 409 naming the current one. The fold is the
+        # single source of truth — and the handler holds _WRITE_LOCK
+        # across fold + check + append, so the truth cannot move
+        # mid-write. Body SHAPE is
         # validated first (a 400 is about the request); the lane check
         # and the staleness check follow.
         if path == "/v1/devices/placements":
@@ -1631,12 +1681,44 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         # the connection rather than leave unread bytes to poison
         # keep-alive.
         body = self._read_body() if method in WRITE_METHODS else None
-        # O7: the write lanes carry optimistic concurrency. The handler
-        # folds the audit sidecar HERE — the brain stays file-free — so
-        # decide() can name a stale base (409) or refuse a lane it
-        # cannot verify (503) without touching a file itself. Only the
-        # device/user lanes consume the fold; O4's decision path
-        # ignores it.
+        # O7: the write lanes carry optimistic concurrency — fold +
+        # staleness check + audit append are ONE atomic step under
+        # _WRITE_LOCK (the 409 contract must hold under concurrency,
+        # not just in sequence). Only writes take the lock, and it is
+        # released before the response hits the wire — nothing holds
+        # it across network I/O. Writes are rare and single-operator:
+        # the lock costs nothing measurable.
+        if parsed.path in WRITE_PATHS and method in WRITE_METHODS:
+            with _WRITE_LOCK:
+                status, body, ctype, log_row = self._decide_and_land(
+                    method, parsed, body)
+        else:
+            status, body, ctype, log_row = self._decide_and_land(
+                method, parsed, body)
+
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+        # One JSON line per request — denials land here with the policy
+        # row that caused them (the R1 gate's evidence, in the log).
+        print(json.dumps(log_row, sort_keys=True), flush=True)
+
+    def _decide_and_land(self, method: str, parsed: ParseResult,
+                         body: bytes | None) -> tuple[int, bytes, str, dict]:
+        """decide() the request and land an allowed write. -> (status,
+        body, ctype, log row); the caller sends the response.
+
+        Everything between "request fully read" and "response ready":
+        the sidecar fold, decide(), the O6 lane re-parse, the ask/sim
+        branches, the forward, and the audit append for allowed writes.
+        For write requests the caller holds _WRITE_LOCK across this
+        call — fold, staleness check, and append are one atomic step,
+        and the 409 contract holds under concurrency, not just in
+        sequence.
+        """
         versions = None
         if parsed.path in WRITE_PATHS and method in WRITE_METHODS:
             versions = _sidecar_versions(self.audit_path)
@@ -1726,16 +1808,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                     log_row["why"] = payload["detail"]
             body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
             ctype = "application/json"
-
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-        # One JSON line per request — denials land here with the policy
-        # row that caused them (the R1 gate's evidence, in the log).
-        print(json.dumps(log_row, sort_keys=True), flush=True)
+        return status, body, ctype, log_row
 
     def _read_body(self) -> bytes | None:
         """The request body, capped at MAX_BODY_BYTES. None = no body.

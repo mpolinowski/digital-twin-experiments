@@ -1261,6 +1261,83 @@ def test_device_lane_end_to_end_versions_roster_and_the_sacred_log(
             s.server_close()
 
 
+def test_concurrent_moves_on_one_item_land_one_and_409_the_other(
+        policies, tokens, tmp_path):
+    # The race (REPORT.md #1), the serve-level proof: fold + staleness
+    # check + audit append are ONE atomic step under _WRITE_LOCK. Two
+    # clients hold the SAME base_version and fire at the same item —
+    # without the lock both can fold the same state, both pass the
+    # staleness check, and both append: a vanished edit with no 409
+    # anywhere. With the lock, exactly one lands and the other's 409
+    # names the winner's version.
+    #
+    # The race window (fold -> append) is microseconds wide, so the
+    # barrier alone cannot force an overlap on every run — the rounds
+    # below multiply the odds. With the lock, every round is
+    # deterministic by contract: one 201, one 409, every time.
+    lane = tmp_path / "audit.jsonl"
+    # Writes terminate at the edge — the twin never sees one — so the
+    # upstream address is a placeholder that is never dialed:
+    gw_server = gateway.serve(policies, tokens, "http://127.0.0.1:1",
+                              host="127.0.0.1", port=0, audit_path=lane)
+    gw_port = gw_server.server_address[1]
+    serve_thread = threading.Thread(target=gw_server.serve_forever,
+                                    daemon=True)
+    serve_thread.start()
+    base = f"http://127.0.0.1:{gw_port}"
+    try:
+        for round_no in range(6):
+            # GIVEN a fresh item at version 1 — place can never be
+            # stale (it starts a NEW item at 0), so move is the race
+            # vector, same as the stale-write tests above:
+            place = json.dumps({"action": "place", "device_id": "wc-01",
+                                "point": {"x": 3.0, "y": 0.5},
+                                "base_version": 0})
+            status, record = _post(f"{base}/v1/devices/placements",
+                                   "tok-ops", place)
+            assert status == 201
+            pid = record["placement_id"]
+
+            # WHEN two clients move it against the SAME base (1) at
+            # the same instant:
+            results = []
+            barrier = threading.Barrier(2)
+
+            def racer(x: float) -> None:
+                body = json.dumps({"action": "move", "device_id": "wc-01",
+                                   "placement_id": pid,
+                                   "point": {"x": x, "y": 0.75},
+                                   "base_version": 1})
+                barrier.wait(timeout=5)
+                results.append(_post(f"{base}/v1/devices/placements",
+                                     "tok-ops", body))
+
+            threads = [threading.Thread(target=racer, args=(x,))
+                       for x in (3.25, 3.5)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+            assert all(not t.is_alive() for t in threads)
+
+            # THEN exactly ONE move landed, and the other was refused
+            # with a 409 naming the CURRENT (the winner's) version:
+            statuses = sorted(r[0] for r in results)
+            assert statuses == [201, 409], (round_no, results)
+            winner = next(r for r in results if r[0] == 201)[1]
+            loser = next(r for r in results if r[0] == 409)[1]
+            assert winner["version"] == 2 and winner["base_version"] == 1
+            assert f"item {pid!r} is at version 2" in loser["detail"]
+            # AND the lane grew by exactly ONE line — the loser's
+            # write never entered it:
+            lines = lane.read_text(encoding="utf-8").splitlines()
+            assert len(lines) == 2 * (round_no + 1)
+            assert json.loads(lines[-1]) == winner
+    finally:
+        gw_server.shutdown()
+        gw_server.server_close()
+
+
 def test_names_lane_end_to_end_overrides_fold_and_the_sacred_log(
         policies, tokens, tmp_path):
     # The names lane's hard proof, over real sockets: a room's and a
