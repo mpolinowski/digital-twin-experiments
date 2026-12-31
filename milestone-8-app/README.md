@@ -34,6 +34,20 @@ gone — username-only, and the edge's refusals render verbatim.
 
 ![T3 login surface — the username-only sign-in card on the dark shell](./assets/milestone-8-app_login.png)
 
+The walkthrough's evidence shots (2026-12-31, Mike): the chip in place of
+the switcher, a decision against a username, the roster lane, a viewer's
+rung, and the lockout guard.
+
+![T3 — the identity chip: username, level pill, sign-out; the role switcher is gone](./assets/milestone-8-app_engineer_user_logged_in.png)
+
+![T3 — ack/resolve: the decision lands in the audit lane against the username and its bound subject](./assets/milestone-8-app_alerts_ack_resolve.png)
+
+![T3 — the roster lane: add/rename/remove over the users_version guard](./assets/milestone-8-app_user-management.png)
+
+![T3 — a viewer-level sign-in: the rung gates the offered surface; the bell's lanes are refused by the edge, by name](./assets/milestone-8-app_viewer_user_logged_in.png)
+
+![T3 — the last-engineer guard: removing the only engineer is a named 403 at the edge](./assets/milestone-8-app_user-management-lockout-protection.png)
+
 ## How to run
 
 Once the gates land: `run/dev.sh` brings up the full stack (twin :8799,
