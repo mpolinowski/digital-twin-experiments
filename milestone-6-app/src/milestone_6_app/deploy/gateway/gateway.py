@@ -800,23 +800,27 @@ def _fold_sidecar_file(audit_path: Path) -> dict | None:
                 and version >= 1):
             continue  # not a versioned write record — nothing to count
         action = rec.get("action")
-        if action in DEVICE_WRITE_ACTIONS:
-            pid = rec.get("placement_id")
-            device_id = rec.get("device_id")
-            # The counter tracks exactly what the twin's fold applies:
-            # a device_id AND a placement_id, both non-empty. A record
-            # missing either is malformed to the twin — counting it
-            # here would make the 409 name a version the doc never
-            # reached. (No placement_id: pre-UUID legacy — it keys no
-            # item.)
-            if isinstance(pid, str) and pid.strip() \
-                    and isinstance(device_id, str) and device_id.strip():
-                if version > devices.get(pid, DEVICE_VERSION_DEFAULT):
-                    devices[pid] = version
-            # No placement_id: pre-UUID legacy — it keys no item. The
-            # edge refuses shapeless writes with a 400, so nothing
-            # legacy can arrive here again; the twin's fold counts it
-            # in the doc's notes.
+        pid = rec.get("placement_id")
+        device_id = rec.get("device_id")
+        # Shape decides the lane, never action alone — the twin's
+        # discipline. "remove" lives in BOTH write vocabularies, so a
+        # device branch that claims by action first swallows every user
+        # removal (no device shape -> counted nowhere): the users doc
+        # then lags a version behind the lane, and every later user
+        # write 409s as stale against a counter the lane disproves.
+        # The counter tracks exactly what the twin's fold applies: a
+        # device_id AND a placement_id, both non-empty. A record
+        # missing either is malformed to the twin — counting it would
+        # make the 409 name a version the doc never reached. (No
+        # placement_id: pre-UUID legacy — it keys no item. The edge
+        # refuses shapeless writes with a 400, so nothing legacy can
+        # arrive here again; the twin's fold counts it in the doc's
+        # notes.)
+        if action in DEVICE_WRITE_ACTIONS \
+                and isinstance(pid, str) and pid.strip() \
+                and isinstance(device_id, str) and device_id.strip():
+            if version > devices.get(pid, DEVICE_VERSION_DEFAULT):
+                devices[pid] = version
         elif action in USER_WRITE_ACTIONS:
             username = rec.get("username")
             if isinstance(username, str) and username.strip():

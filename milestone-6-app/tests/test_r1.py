@@ -894,6 +894,39 @@ def test_sidecar_versions_fold_is_honest(tmp_path, capsys):
     assert "corrupt" in capsys.readouterr().err
 
 
+def test_user_removal_advances_the_users_counter(tmp_path):
+    # Regression (m8 T3 runtime drill, 2026-12-31): "remove" lives in
+    # BOTH write vocabularies (DEVICE_WRITE_ACTIONS and
+    # USER_WRITE_ACTIONS). The fold once dispatched on action alone —
+    # the device branch claimed every removal first, found no device
+    # shape, and counted it nowhere. The users doc then lagged one
+    # version behind the lane, and every later user write 409'd as
+    # stale against a counter the lane itself disproves. Shape decides
+    # (the twin's discipline): a removal carrying a username advances
+    # the users counter; a removal carrying a device shape advances
+    # that placement. Neither lane steals the other's record.
+    lane = tmp_path / "audit.jsonl"
+    pid = str(uuid.uuid4())
+
+    # GIVEN a lane holding a user add, a user removal AND a device
+    # removal:
+    lane.write_text(
+        json.dumps({"action": "add", "username": "jo", "version": 2})
+        + "\n"
+        + json.dumps({"action": "remove", "username": "jo", "version": 3})
+        + "\n"
+        + json.dumps({"action": "remove", "device_id": "wc-01",
+                      "placement_id": pid, "version": 4})
+        + "\n",
+        encoding="utf-8")
+
+    # WHEN the handler folds the lane for its write gates:
+    versions = gateway._sidecar_versions(lane)
+
+    # THEN both removals count, each in its own lane:
+    assert versions == {"devices": {pid: 4}, "users": 3, "names": 1}
+
+
 def test_gateway_write_vocabularies_match_the_twin_devices_module():
     # The devices module promises it: the gateway mirrors the write
     # vocabularies (it cannot import them — standalone by discipline),
