@@ -138,9 +138,14 @@ body {
 .bell-medium { filter: drop-shadow(0 0 4px rgba(224, 163, 74, 0.85)); }
 .bell-low { filter: drop-shadow(0 0 3px rgba(215, 221, 230, 0.5)); }
 
+/* Error is NOT disabled: a grayscaled bell reads as "off", and this bell
+ * is very much on — the click path is the only surface that names which
+ * lane is closed and renders the edge's verbatim refusal, and deactivating
+ * it would swallow that refusal. The red "!" badge plus a faint red ring
+ * carry the error instead; the icon stays fully alive. (Mike's
+ * walkthrough, 2026-12-31: the gray affordance lied.) */
 .bell-error {
-  filter: grayscale(1) contrast(1.15);
-  opacity: 1;
+  filter: drop-shadow(0 0 3px rgba(217, 127, 127, 0.6));
 }
 
 .bell-badge {
@@ -2210,6 +2215,14 @@ button.lane-badge.lane-sim {
   border-color: var(--warn);
   color: #10141a;
   font-weight: 600;
+}
+
+/* The armed fill sets its own text color, so the danger hover rule
+ * (higher specificity) must not win over it: amber text on the amber
+ * fill is the moment of doubt made UNreadable. Same pattern as
+ * .devices-btn.primary:hover — a filled button pins its hover text. */
+.devices-btn.danger.armed:hover:not(:disabled) {
+  color: #10141a;
 }
 
 .devices-row-actions {
