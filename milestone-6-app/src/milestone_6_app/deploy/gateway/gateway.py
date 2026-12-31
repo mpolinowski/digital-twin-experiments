@@ -205,10 +205,20 @@ ASK_MAX_QUESTION = 2000
 # loopback, already loaded. Configurable so the endpoint is deployment
 # data, never a hard-coded dependency. A reasoning model thinks before
 # it answers: the timeout is generous, the question cap is not.
+# 4096, not 1024 (Mike's 2026-12-31 go-ahead on the parked experiment,
+# with the evidence below): at 1024 the reasoning model truncated
+# mid-sentence on the live O5 ask (finish_reason "length"); 2048 ALSO
+# truncated it — reproduced twice (once at a pathological 83s, ~25
+# tok/s, near this timeout). 4096 completes the same ask at 2514
+# tokens in ~18s (~136 tok/s). VRAM measured flat (23457 MiB, peak =
+# floor) across every generation at every cap — the engine's int8 KV
+# pool is pre-sized at load, so the cap bounds the stop condition,
+# never the memory. Re-proved live end-to-end 2026-12-31; evidence in
+# MISSION O5 flag #6's addendum.
 LLM_URL_DEFAULT = "http://127.0.0.1:18600"
 LLM_MODEL_DEFAULT = "qwen4-35b-a3b-balanced"
 LLM_TIMEOUT_S = 90
-LLM_MAX_TOKENS = 1024
+LLM_MAX_TOKENS = 4096
 
 # O6: the simulation lane (m7 MISSION, Mike-approved "lane param"). The
 # m5 sim artifacts are read-only files; the EDGE serves them, the twin

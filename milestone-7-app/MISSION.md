@@ -546,6 +546,13 @@ Mike's is at the bottom.
    The raise experiment (one-line change + second live call to re-prove)
    is parked in `milestone-7-app/TODO.md`, gitignored (verified via
    `git check-ignore`, `.gitignore:6`), to run after the coding session.
+   **ADDENDUM (2026-12-31): the experiment RAN on Mike's go-ahead and
+   the cap is now 4096** — 1024 (and, twice live, 2048) truncated the
+   ask; 4096 completes it. VRAM measured flat across every cap; the
+   change lives in the gateway constant, NOT the Strata backend (the
+   bridge passes `max_tokens` through; the engine's own 1024 flag is
+   vision-only). Full evidence + the O5 end-to-end re-proof: ledger
+   entry 15. TODO.md deleted per its own end rule.
 7. **O5 — AI panel docking. RESOLVED (Mike's 2026-12-30 ruling):** the
    17.5rem column is accepted — no restyle, no layout surgery. The
    deviation from DESIGN §10's literal right-dock stands, named here.
@@ -654,6 +661,39 @@ Mike's is at the bottom.
     overridden. (f) m4/m6 app READMEs still pin old counts (90/84) —
     noted, outside this review's scope, same treatment next time
     someone touches them.
+15. **O5 `max_tokens` raise — RUN AND SHIPPED (Mike's 2026-12-31
+    go-ahead; TODO.md retired per its own end rule):** the parked
+    experiment ran against the post-update Strata engine. Verified
+    BEFORE changing anything: (a) *still necessary, and it lives HERE* —
+    the bridge (`strata-bridge/proxy.mjs`) is a pure passthrough (no
+    max_tokens handling at all; it injects the API key, pipes the
+    response), and the engine honors the per-request value: the
+    instance's `--max-tokens 1024` belongs to the VISION component
+    only; the text server carries no cap flag (`--max-context 131072`,
+    `--kv int8`, `--kv-grow`). The engine update neither caused nor
+    fixed the truncation — 1024 reproduced it verbatim (`finish_reason`
+    "length", mid-sentence). No env/CLI override exists for the
+    constant; the web never sees it. (b) *VRAM/latency* — VRAM measured
+    FLAT at 23457 MiB (peak = floor) across four generations at
+    1024/2048/4096 on the RTX 5090 Laptop: the int8 KV pool is pre-sized
+    at load (`--kv-grow` already spent), so the cap bounds the stop
+    condition, never the memory. Completed answers run ~13–19 s at
+    ~114–136 tok/s against the 90 s timeout. **Why 4096, not the TODO's
+    2048:** 2048 completed one probe (1701 tokens, 13.3 s) but
+    truncated the LIVE ask twice — once at a pathological 83 s
+    (~25 tok/s, near the timeout; the conversation-cache eviction era,
+    engine logged evictions=10) — while 4096 completed the same ask at
+    2514 tokens in 18.5 s, `finish_reason` "stop". The experiment's own
+    step-5 rule applied: a cap that still truncates the ask it exists
+    to fix is not good. **O5 re-proved end-to-end (live gateway,
+    restarted on the new constant):** `POST /v1/ask` → 200 in 17.0 s ·
+    3210-char answer ending on a full sentence · 25 citations ALL
+    resolving against the real log · `ungrounded: false` · findings lane
+    honestly 0 · canonical log untouched. m6 suite 174 green after the
+    change. The 83 s outlier is noted, not chased: a generation-speed
+    pathology any cap can hit, not a cap effect — if it recurs, the
+    honest levers are the conversation cache or the timeout, not this
+    knob.
 
 ---
 
