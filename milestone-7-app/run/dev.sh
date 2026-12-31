@@ -65,6 +65,17 @@ if [[ ! -f "$ENERGY" ]]; then
     || { echo "error: could not write $ENERGY" >&2; exit 1; }
 fi
 
+# The live lane is a RUN ARTIFACT — every dev.sh run is a fresh shift.
+# Truncate it before the twin opens it: /v1/events caps at 1000 rows
+# (tail retention), so a lane inherited across sessions grows past the
+# cap and the typed history seed gaps — entity_created, entity_rejected
+# and inspection_recorded exceed it first (~21 h of continuous feed at
+# the dev cadence) — and the floor panel then warns "history incomplete"
+# with under-counted WIP/gate numbers. The canonical log, the audit
+# sidecar and the discovery lane are untouched; only the emitter's
+# ephemeral tail resets. (2026-12-31: a 25 h-old lane hit 10× the cap.)
+: > "$LIVE_LANE"
+
 # The twin edge — the ONE data path. ops role so the shell sees everything
 # policies.json allows; nothing here is UI-side privilege. The twin serves
 # the audit lane (--audit-log) in BOTH its routes map and its ACTION_MAP,
@@ -97,13 +108,21 @@ LIVE_PID=$!
 # --port is explicit ON PURPOSE: the gateway's default (8799) collides
 # with the twin. The audit lane is the SAME sidecar the twin serves, so a
 # decision written through the edge is readable back through it.
+# --sim-root wires the O6 sim lane: the gateway serves the m5 artifact
+# root read-only (sim-run/events.jsonl + the whatif-*/ scenarios +
+# deviation reports). Without it EVERY sim-lane request answers 503 by
+# name — the unit-detail plan curve, the scenario menu and the sim
+# popup all die together. The value is the PARENT of sim-run (the
+# scanner appends "sim-run" itself). (2026-12-31: dev.sh never passed
+# it, so every shot taken against a dev.sh stack showed the 503.)
 "$M6_PY" -m milestone_6_app.deploy.gateway.gateway \
   --upstream "http://127.0.0.1:${TWIN_PORT}" \
   --policy "$M6_POLICY" \
   --host 127.0.0.1 \
   --port "$GATEWAY_PORT" \
   --tokens "ops:${M7_DEV_TOKEN}" \
-  --audit-log "$AUDIT_LANE" &
+  --audit-log "$AUDIT_LANE" \
+  --sim-root "$REPO_ROOT/milestone-5-app" &
 GATEWAY_PID=$!
 
 cleanup() { kill "$GATEWAY_PID" "$TWIN_PID" "$LIVE_PID" 2>/dev/null || true; }
