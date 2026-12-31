@@ -372,6 +372,30 @@ def fold_placements(seed: dict, writes: list[dict], rooms: dict,
     return out
 
 
+# The wire's canonical placement key order — ONE order for BOTH modes
+# (m8 T1): the fold carries the seed file's key order (dict(p) keeps
+# it), the store carries its column order; identical content,
+# different order. Parsed JSON does not care, but one canonical order
+# makes the fold/SQL agreement byte-clean instead of merely equal.
+_PLACEMENT_KEY_ORDER = ("placement_id", "device_id", "point", "profile_id",
+                        "config", "version", "inputs_used", "room",
+                        "grid_aligned", "readings")
+
+
+def _ordered_placement(record: dict) -> dict:
+    """Rebuild one placement record in the canonical key order.
+
+    Keys outside the vocabulary (a seed item's extras — ``dict(p)``
+    keeps them, the store refuses them at build, by name) ride along
+    LAST, in their own order. Nothing is added, dropped, or renamed.
+    """
+    out = {k: record[k] for k in _PLACEMENT_KEY_ORDER if k in record}
+    for key, value in record.items():
+        if key not in out:
+            out[key] = value
+    return out
+
+
 def fold_users(seed: dict, writes: list[dict]) -> tuple[list[dict], list[str]]:
     """Apply user writes over the seed roster, in sidecar order.
 
@@ -585,7 +609,8 @@ def _latest_telemetry(records: list) -> dict[tuple[str, str], dict]:
 
 def read_devices(records: list, args: dict, *,
                  discovery_path: str | Path | None = None,
-                 audit_path: str | Path | None = None) -> dict:
+                 audit_path: str | Path | None = None,
+                 store=None) -> dict:
     """The /v1/devices doc — discovered, placed, profiles, users, notes.
 
     Pure fold of (canonical records, the two sidecars, the three repo
@@ -608,20 +633,72 @@ def read_devices(records: list, args: dict, *,
     the whole doc, mirroring the gateway's count. A name is an
     override: the wire carries the overrides, the UI resolves
     ``display_name ?? fallback`` and never re-derives anything else.
+
+    ``store`` (m8 T1) is the SQLite live projection — duck-typed: only
+    ``read_state()`` is ever called. Given it, the write lanes (placed,
+    roster, names) and the discovered pool come from there instead of
+    the sidecar fold; EVERYTHING ELSE IS IDENTICAL — the repo seeds
+    still ride the wire (profiles and the user-menu vocabulary are
+    config, never state: the store never carries them), the readings
+    still fold from the canonical log, and the assembly below is one
+    path for both modes, so the two docs agree field for field. The
+    twin never imports the store package — the stack injects the
+    object; without it the doc folds the sidecars, exactly as before.
     """
     profiles_doc = load_profiles(args.get("profiles_path"))
     placements_doc = load_placements(args.get("placements_path"))
     users_doc = load_users(args.get("users_path"))
     names_doc = load_names(args.get("names_path"))
 
-    device_writes, user_writes, name_writes, skipped = _fold_writes(audit_path)
-    placed = fold_placements(placements_doc, device_writes,
-                             placements_doc["rooms"],
-                             placements_doc["snap_grid_m"])
-    roster, unapplied_users = fold_users(users_doc, user_writes)
-    names, unapplied_names = fold_names(names_doc, name_writes)
+    rooms = placements_doc["rooms"]
+    grid = placements_doc["snap_grid_m"]
 
-    discovered_raw, malformed = _fold_discovered(discovery_path)
+    if store is not None:
+        # SQL mode (m8 T1): the STATE comes from the projection; the
+        # config (profiles, rooms extents, snap grid, the user-menu
+        # vocabulary) still comes from the repo seeds — config is
+        # never state, and the store never carries it.
+        st = store.read_state()
+        placed_raw = st["placements"]
+        roster = st["users"]
+        unapplied_users = st["unapplied_users"]
+        names = st["names"]
+        unapplied_names = st["unapplied_names"]
+        discovered_raw = st["discovered"]
+        malformed = st["discovered_malformed"]
+        skipped = st["sidecar_skipped"]
+        users_version = st["users_version"]
+        names_version = st["names_version"]
+        # The discovered lane's notes speak the STORE's memory of its
+        # build-time source — a projection never guesses. Never stamped
+        # (hand-built store): the runtime arg is all there is. "" =
+        # built without a discovery lane: honestly unconfigured.
+        if st["source_discovery"] is None:
+            disc_source = discovery_path
+        else:
+            disc_source = st["source_discovery"] or None
+    else:
+        device_writes, user_writes, name_writes, skipped = \
+            _fold_writes(audit_path)
+        placed_raw = fold_placements(placements_doc, device_writes,
+                                     rooms, grid)
+        roster, unapplied_users = fold_users(users_doc, user_writes)
+        names, unapplied_names = fold_names(names_doc, name_writes)
+        discovered_raw, malformed = _fold_discovered(discovery_path)
+        disc_source = discovery_path
+        # users_version mirrors the gateway's _sidecar_versions users
+        # count (the max of USER_VERSION_DEFAULT and every folded user
+        # record's version — the same shape filter _fold_writes already
+        # applied), so the write body's base_version comes from the doc
+        # and the edge agrees on every number. names_version does the
+        # same for the display-names doc — ONE counter over the whole
+        # doc (a name write on any room or device advances it), same
+        # mirror discipline.
+        users_version = max([USER_VERSION_DEFAULT]
+                            + [w["version"] for w in user_writes])
+        names_version = max([NAMES_VERSION_DEFAULT]
+                            + [w["version"] for w in name_writes])
+
     profile_list = profiles_doc["profiles"]
     discovered = []
     for device in sorted(discovered_raw,
@@ -644,9 +721,16 @@ def read_devices(records: list, args: dict, *,
     telemetry = _latest_telemetry(records)
     profile_metrics = {p["id"]: [r["metric"] for r in p.get("readouts", [])]
                        for p in profile_list}
-    for record in placed:
+    for record in placed_raw:
+        # Derivation rides ONE path for both modes: fold_placements
+        # already derived these in fold mode — re-deriving is
+        # idempotent (pure functions over the same point and rooms),
+        # and the store's records arrive bare. The room is never
+        # stored twice: the point is the fact, the room is derived.
+        record["room"] = room_for(record["point"], rooms)
+        record["grid_aligned"] = _grid_aligned(record["point"], grid)
         readings = {}
-        room = record.get("room")
+        room = record["room"]
         if room is not None:
             for metric in profile_metrics.get(record.get("profile_id"), []):
                 hit = telemetry.get((room, metric))
@@ -656,18 +740,20 @@ def read_devices(records: list, args: dict, *,
                                                   "inputs_used")}
         record["readings"] = readings
 
+    placed = [_ordered_placement(record) for record in placed_raw]
+
     notes = {
         "writes": "placements, users and display names fold over the repo "
                   "seeds from the gateway's audit sidecar; the twin never "
                   "writes, and the canonical log is untouched by any of it",
     }
-    if discovery_path is None:
+    if disc_source is None:
         notes["discovered"] = ("no discovery log configured — start m4-api "
                                "with --discovery-log; no births have been "
                                "seen, which is not the same as no devices")
     else:
         notes["discovered"] = (f"{len(discovered)} device(s) folded from "
-                               f"{discovery_path}")
+                               f"{disc_source}")
     if malformed:
         notes["discovered_skipped"] = malformed
     if unapplied_users:
@@ -681,17 +767,8 @@ def read_devices(records: list, args: dict, *,
     # subjects are the seed's declared options, so the UI fills its
     # dropdowns from the wire — never by copying the seed by hand (two
     # vocabularies, two sources of truth, guaranteed drift).
-    # users_version mirrors the gateway's _sidecar_versions users count
-    # (the max of USER_VERSION_DEFAULT and every folded user record's
-    # version — the same shape filter _fold_writes already applied), so
-    # the write body's base_version comes from the doc and the edge
-    # agrees on every number. names_version does the same for the
-    # display-names doc — ONE counter over the whole doc (a name write
-    # on any room or device advances it), same mirror discipline.
-    users_version = max([USER_VERSION_DEFAULT]
-                        + [w["version"] for w in user_writes])
-    names_version = max([NAMES_VERSION_DEFAULT]
-                        + [w["version"] for w in name_writes])
+    # (users_version/names_version mirror the gateway's counts — they
+    # are computed alongside the state they count, in the branch above.)
     return {
         "devices": {
             "discovered": discovered,

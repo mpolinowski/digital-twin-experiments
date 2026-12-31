@@ -20,6 +20,10 @@ milestone-8-app = "milestone_8_app:main"
 # The explicit import step (T1): seeds + sidecars -> run/twin.db,
 # reconciled row-for-row. A step that reports, never a magic side effect.
 m8-migrate = "milestone_8_app.migrate:main"
+# The stack's gateway (T1): the stdlib-only edge + the live store,
+# joined HERE by injection — the gateway's source never names this
+# package (its AST gate scans the whole tree, lazy imports included).
+m8-gateway = "milestone_8_app.stack:main"
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]

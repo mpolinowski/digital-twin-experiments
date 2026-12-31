@@ -695,7 +695,8 @@ class TwinAPI:
                  energy_path: str | Path | None = None,
                  audit_path: str | Path | None = None,
                  discovery_path: str | Path | None = None,
-                 live_path: str | Path | None = None):
+                 live_path: str | Path | None = None,
+                 store=None):
         self.events_path = str(events_path)
         # The live lane (MISSION Next item 6, Mike's unattended directive
         # 2026-12-29): a growing append-only stream the plant's emitter
@@ -731,6 +732,13 @@ class TwinAPI:
         # empty, named in the doc's notes — same optional-stream
         # discipline as --energy-log and --ingest-log.
         self.discovery_path = str(discovery_path) if discovery_path else None
+        # The SQLite live store (m8 T1), INJECTED by the stack — m4
+        # never imports the store package (the seam lives in main()'s
+        # --db branch, and the stack's entry point). Given it,
+        # /v1/devices reads its write lanes and discovered pool from
+        # the projection instead of folding the sidecars; None = fold
+        # mode, exactly as before.
+        self.store = store
 
     # -- the log is alive: contract validation + staleness ----------------
     def _stat_file(self, path: str) -> tuple[int, int] | None:
@@ -948,7 +956,8 @@ class TwinAPI:
                                         devices.read_devices(
                                             self.records, args,
                                             discovery_path=self.discovery_path,
-                                            audit_path=self.audit_path))
+                                            audit_path=self.audit_path,
+                                            store=self.store))
             else:  # telemetry
                 payload = with_evidence(self.records, self.events_path,
                                         read_telemetry(self.records, args))
@@ -1080,17 +1089,46 @@ def main(argv: list[str] | None = None) -> int:
                         "— the twin serves the plant's PRESENT, not just its "
                         "frozen history; without it the surface is "
                         "canonical-only, exactly as before")
+    p.add_argument("--db", default=None,
+                   help="SQLite live store (m8 T1): /v1/devices reads its "
+                        "write lanes and discovered pool from the "
+                        "projection instead of folding the sidecars. Build "
+                        "it FIRST with m8-migrate. Needs the "
+                        "milestone-8-app package installed — m4 itself "
+                        "never imports it (the stack injects the store; "
+                        "this flag is the standalone convenience)")
     args = parser.parse_args(argv)
 
     try:
         tokens = parse_tokens(args.tokens or os.environ.get("M4_API_TOKENS", ""))
         policies = load_policies(args.policies)
+        store = None
+        if args.db:
+            # LAZY on purpose: m4's normal operation stays standalone;
+            # only the --db lane names the store package. A missing
+            # package is a named refusal, not an ImportError mid-boot.
+            try:
+                from milestone_8_app.store import LiveStore, StoreError
+            except ImportError:
+                print("refused to serve: --db needs the milestone-8-app "
+                      "package installed (the live store is m8's; m4 "
+                      "itself never imports it)", file=sys.stderr)
+                return 1
+            try:
+                store = LiveStore(args.db)
+                # Fail at startup, named: a typo'd path must not serve
+                # an empty projection to the plant's only reader.
+                store.require_built()
+            except StoreError as exc:
+                print(f"refused to serve: {exc}", file=sys.stderr)
+                return 1
         app = TwinAPI(args.events, policies, findings_path=args.findings,
                       ingest_path=args.ingest_log,
                       energy_path=args.energy_log,
                       audit_path=args.audit_log,
                       discovery_path=args.discovery_log,
-                      live_path=args.live_log)
+                      live_path=args.live_log,
+                      store=store)
     except (PolicyError, ApiError, kpi.KpiError, StateError,
             hierarchy.HierarchyError) as exc:
         print(f"refused to serve: {exc}", file=sys.stderr)

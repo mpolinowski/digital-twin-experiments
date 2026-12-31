@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+
+# The live store (run/twin.db + its -wal/-shm siblings) is ignored by
+# the ROOT .gitignore (milestone-8-app/run/*, dev.sh excepted) — the
+# store is a REBUILDABLE projection (m8-migrate replays the seeds +
+# sidecars); the record lives in the canonical log + audit lanes.
+
+# .env is ignored by the ROOT .gitignore too — templates carry
+# placeholders only (.env.example); live broker/session values never
+# enter git (non-negotiable #6).

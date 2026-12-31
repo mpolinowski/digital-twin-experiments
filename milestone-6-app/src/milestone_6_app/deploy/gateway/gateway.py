@@ -1658,6 +1658,12 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     tokens: dict = {}              # set by serve()
     upstream: str = ""             # set by serve()
     audit_path: Path | None = None  # set by serve() (O4/O7: --audit-log)
+    # m8 T1: the SQLite live store (duck-typed — anything with the
+    # apply_* mirror surface). INJECTED, never imported: this module
+    # stays standalone by discipline (the r1 AST gate scans the whole
+    # tree, lazy imports included). None = no store configured; the
+    # lane lands the record and nothing else.
+    store: object | None = None
     # O5: the local model's address — deployment data, never hard-coded
     # (set by serve() from --llm-url / --llm-model).
     llm_url: str = LLM_URL_DEFAULT
@@ -1846,12 +1852,28 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         configured -> 503 (the edge refuses to record what it cannot
         write); an append that fails -> 500 naming the reason. A decision
         that did not land is not a decision — the response says so.
+
+        A configured live store (m8 T1) mirrors the landed record — the
+        lane is the truth, the store is the projection, and the mirror
+        folds exactly what the lane took (see ``_mirror_to_store``).
         """
         if self.audit_path is None:
             return 503, {"error": "unavailable",
                          "detail": "no audit lane configured — start the "
                                    "gateway with --audit-log; the edge "
                                    "refuses to record what it cannot write"}
+        # The physical line this record will occupy — the SAME numbering
+        # _fold_writes stamps on device and name records (1-based
+        # position in the lane). Counted BEFORE the append: the append
+        # is what creates the line. A lane that cannot be counted still
+        # lands the record; the journal then states an unknown line
+        # rather than guessing one.
+        try:
+            line = self.audit_path.read_text(encoding="utf-8").count("\n") + 1
+        except FileNotFoundError:
+            line = 1  # the append creates line 1
+        except OSError:
+            line = None
         try:
             with self.audit_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, sort_keys=True) + "\n")
@@ -1861,7 +1883,54 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                                    f"{exc} — the audit lane is append-only; "
                                    f"a decision that did not land is not a "
                                    f"decision"}
+        self._mirror_to_store(record, line)
         return 201, record
+
+    def _mirror_to_store(self, record: dict, line: int | None) -> None:
+        """Fold ONE landed write record into the live store (m8 T1).
+
+        The classification is ``_fold_writes``' shape chain, VERBATIM —
+        a record belongs to a lane by its shape, never by its action
+        alone ('remove' lives in two lanes; the chain's order decides).
+        Alarm decisions (ack/resolve) carry no lane's shape: the lane
+        takes them, the store holds nothing for them.
+
+        A mirror failure never fails the decision: the record is on the
+        lane (the truth) and the projection is rebuildable (m8-migrate).
+        The failure is named on stderr — a projection that silently
+        stopped mirroring is a lie waiting to happen.
+        """
+        store = self.store
+        if store is None:
+            return
+        action = record.get("action")
+        version = record.get("version")
+        known_version = (isinstance(version, int)
+                         and not isinstance(version, bool) and version >= 1)
+        try:
+            if action in DEVICE_WRITE_ACTIONS \
+                    and isinstance(record.get("device_id"), str) \
+                    and record["device_id"].strip() and known_version \
+                    and isinstance(record.get("placement_id"), str) \
+                    and record["placement_id"].strip():
+                store.apply_device_write(record, line)
+            elif action in USER_WRITE_ACTIONS \
+                    and isinstance(record.get("username"), str) \
+                    and record["username"].strip() and known_version:
+                store.apply_user_write(record, line)
+            elif action in NAME_WRITE_ACTIONS \
+                    and isinstance(record.get("target"), dict) \
+                    and record["target"].get("kind") in NAME_TARGET_KINDS \
+                    and isinstance(record["target"].get("id"), str) \
+                    and record["target"]["id"].strip() and known_version:
+                store.apply_name_write(record, line)
+            # else: no lane's shape — nothing for the store to hold.
+        except Exception as exc:  # the projection's failure is a warning
+            print(f"warning: gateway: live store mirror refused the "
+                  f"{action!r} record at lane line {line}: {exc} — the "
+                  "record is on the audit lane (the truth); rebuild the "
+                  "store (m8-migrate) to catch the projection up",
+                  file=sys.stderr)
 
     def _twin_json(self, path: str,
                    auth_header: str | None) -> tuple[dict | None, int, str]:
@@ -2009,7 +2078,8 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
           audit_path: str | Path | None = None,
           llm_url: str = LLM_URL_DEFAULT,
           llm_model: str = LLM_MODEL_DEFAULT,
-          sim_root: str | Path | None = None) -> ThreadingHTTPServer:
+          sim_root: str | Path | None = None,
+          store: object | None = None) -> ThreadingHTTPServer:
     _GatewayHandler.policies = policies
     _GatewayHandler.tokens = tokens
     _GatewayHandler.upstream = upstream
@@ -2017,6 +2087,10 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
     _GatewayHandler.llm_url = llm_url
     _GatewayHandler.llm_model = llm_model
     _GatewayHandler.sim_root = Path(sim_root) if sim_root else None
+    # m8 T1: the live store, INJECTED (this module never imports it —
+    # standalone by discipline). None = the lane lands records and the
+    # projection is somebody else's problem (rebuild via m8-migrate).
+    _GatewayHandler.store = store
     server = ThreadingHTTPServer((host, port), _GatewayHandler)
     return server
 
