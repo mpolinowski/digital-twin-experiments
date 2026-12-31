@@ -61,6 +61,11 @@ export interface PanelCtx {
    * after a successful write, the surface comes back carrying the new
    * fold; a failed refetch rejects and renders honestly. */
   reloadDevices(): Promise<void>;
+  /** The mailbox-only devices refetch (O7's 409 arm): refold + reinstall
+   * in the mailbox, NO re-render — the surface stays put so a banner
+   * reporting the refusal survives, while the next arm reads the
+   * CURRENT version. Rejects when the refetch itself fails. */
+  reloadDevicesMailbox(): Promise<void>;
 }
 
 export interface PanelHandle {

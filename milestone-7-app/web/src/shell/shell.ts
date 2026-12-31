@@ -97,6 +97,10 @@ export interface ShellCallbacks {
    * refetch itself fails; the caller renders THAT honestly (the write
    * landed, the surface did not refresh — ↻ is one click away). */
   onDevicesRefresh(): Promise<void>;
+  /** Refetch the devices doc WITHOUT re-rendering (O7's 409 arm). The
+   * mailbox carries the fresh fold; the rendered surface stays exactly
+   * as it is — for banners that must survive the refusal they report. */
+  onDevicesMailboxRefresh(): Promise<void>;
   /** The display-name write (O7 #11): main.ts owns the transport and
    * the post-write refetch; the shell owns the wording. Resolves —
    * never rejects: a refusal comes back as the edge's words verbatim
@@ -185,6 +189,15 @@ function el<K extends keyof HTMLElementTagNameMap>(
 function reloadDevices(): Promise<void> {
   const cb = shellCallbacks;
   return cb === null ? Promise.resolve() : cb.onDevicesRefresh();
+}
+
+/** The mailbox-only refetch (O7's 409 arm) — same quiet resolve when
+ * no shell is rendered. */
+function reloadDevicesMailbox(): Promise<void> {
+  const cb = shellCallbacks;
+  return cb === null
+    ? Promise.resolve()
+    : cb.onDevicesMailboxRefresh();
 }
 
 /** Open a registered pop-up. One at a time: the primitive's contract, and
@@ -958,6 +971,7 @@ export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbac
     openPopup: (popupId, args) => openRegisteredPopup(popupId, args),
     refresh: recomputeBadges,
     reloadDevices,
+    reloadDevicesMailbox,
   };
   for (const pkg of packages()) {
     for (const mount of pkg.panels ?? []) {

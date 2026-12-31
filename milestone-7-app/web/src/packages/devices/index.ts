@@ -257,12 +257,18 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
     if (reading !== undefined) {
       // Provenance: when and from which canonical log line the reading
       // came. The twin states the source; it never renders an unbacked
-      // number (the gate: derived readouts carry inputs_used).
+      // number (the gate: derived readouts carry inputs_used). An
+      // empty inputs_used means no backing line to name — then the
+      // clock alone tells the truth; the citation is dropped, not
+      // invented.
+      const prov = reading.inputs_used.length > 0
+        ? ` · ${t("devices.p10.line")} ${reading.inputs_used[0].line}`
+        : "";
       row.appendChild(
         el(
           "div",
           "devices-reading-prov",
-          `${fmtClock(reading.ts)} · ${t("devices.p10.line")} ${reading.inputs_used[0].line}`,
+          `${fmtClock(reading.ts)}${prov}`,
         ),
       );
     }
@@ -450,6 +456,14 @@ const configOpener: PopupOpener = (args, ctx) => {
   }
   body.appendChild(legend);
 
+  // Declared BEFORE the notify picker below: the picker's click
+  // handlers write into `status`, so the binding must exist before the
+  // closures that capture it are built. The DOM position is unchanged —
+  // the append stays after the picker (see below), and
+  // .devices-status:empty { margin: 0 } keeps the empty-state layout
+  // identical either way.
+  const status = el("div", "devices-status");
+
   // --- notify recipients (O7 flag #12 tail — Mike's 2026-12-30 ruling) ---------------
   // The rule doc's dropdown, built: recipients are usernames from the
   // users roster — the same mailbox doc the P13 users menu renders, so
@@ -493,7 +507,9 @@ const configOpener: PopupOpener = (args, ctx) => {
   honestNote(notifySection, t("devices.p11.notifyInert"));
   body.appendChild(notifySection);
 
-  const status = el("div", "devices-status");
+  // The append stays HERE — DOM order is the design (status sits below
+  // the notify section, above the actions); only the declaration moved
+  // up to the picker that writes into it.
   body.appendChild(status);
 
   const actions = el("div", "devices-actions");

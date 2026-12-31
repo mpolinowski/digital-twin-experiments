@@ -509,6 +509,23 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     } catch (err) {
       placementError = edgeWords(err);
       syncPlacementBanner();
+      // A stale-base 409 (the race, the UI arm): the doc moved on since
+      // the arm. Refetch WITHOUT re-render — the edge's words must stay
+      // on screen, and a re-render would remount this panel (the
+      // refusal lives in mount-local state and would die with the old
+      // DOM). The mailbox refresh IS the recovery: the next arm reads
+      // the CURRENT version, so the operator's next pick lands instead
+      // of 409ing again.
+      if (err instanceof ApiError && err.status === 409) {
+        void ctx.reloadDevicesMailbox().catch(() => {
+          // The recovery itself failed — say so beside the refusal, or
+          // the operator 409s again on the next pick with no way out
+          // but ↻.
+          placementError =
+            `${edgeWords(err)} ${t("floor.placementStaleRefreshFailed")}`;
+          syncPlacementBanner();
+        });
+      }
       return;
     }
     placementError = null;

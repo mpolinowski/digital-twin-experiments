@@ -130,6 +130,7 @@ async function load(root: HTMLElement): Promise<void> {
     const callbacks = {
       onRefresh: () => void load(root),
       onDevicesRefresh: reloadDevices,
+      onDevicesMailboxRefresh: reloadDevicesMailbox,
       onNameWrite: writeName,
     };
     rerender = () => {
@@ -150,6 +151,18 @@ async function load(root: HTMLElement): Promise<void> {
   }
 }
 
+/** The devices refetch transport (O7) — shared by both reload arms:
+ * refold the doc, carry it into lastData (when a shell exists), and
+ * reinstall it in the mailbox. */
+async function refetchDevices(): Promise<DevicesResponse> {
+  const doc = await getJson<DevicesResponse>("/v1/devices");
+  if (lastData !== null) {
+    lastData = { ...lastData, devices: doc.devices };
+  }
+  setDevices(doc.devices);
+  return doc;
+}
+
 /** The devices refetch (O7): refold the doc, reinstall it in the
  * mailbox, re-render from the new data. A successful write calls this —
  * teardown closes the writing pop-up (acceptable for rare writes) and
@@ -159,10 +172,19 @@ async function load(root: HTMLElement): Promise<void> {
  * the truth. */
 async function reloadDevices(): Promise<void> {
   if (lastData === null) return;
-  const doc = await getJson<DevicesResponse>("/v1/devices");
-  lastData = { ...lastData, devices: doc.devices };
-  setDevices(doc.devices);
+  await refetchDevices();
   rerender?.();
+}
+
+/** The mailbox-only refetch (O7's 409 arm): refold the doc and
+ * reinstall it in the mailbox — NO re-render. The caller is the floor's
+ * placement banner after a stale-base refusal: the edge's words must
+ * stay on screen, and a re-render would remount the panel (the refusal
+ * lives in mount-local state and would die with the old DOM). The
+ * mailbox update IS the recovery: the next arm reads the CURRENT
+ * version, so the operator's next pick lands instead of 409ing again. */
+async function reloadDevicesMailbox(): Promise<void> {
+  await refetchDevices();
 }
 
 /** The display-name write (O7 #11): post it, refetch on success. The

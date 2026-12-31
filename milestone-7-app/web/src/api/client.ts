@@ -391,7 +391,7 @@ export interface DeviceUser {
 export interface DevicesNotes {
   writes: string;
   discovered: string;
-  discovered_skipped?: string;
+  discovered_skipped?: number;
   users_unapplied?: string[];
   names_unapplied?: string[];
   sidecar_skipped?: Record<string, number>;

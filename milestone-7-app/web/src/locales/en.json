@@ -121,7 +121,8 @@
     },
     "placementArmed": "Placement armed: {device} — click a spot on the floor (snapped to the raster).",
     "placementArmedMove": "Move armed: {device} — click its new spot on the floor.",
-    "placementSavedRefreshFailed": "Placed — but the refresh failed. Use ↻ to reload the devices doc."
+    "placementSavedRefreshFailed": "Placed — but the refresh failed. Use ↻ to reload the devices doc.",
+    "placementStaleRefreshFailed": "The devices doc did not refresh — use ↻ to reload it before placing again."
   },
   "popup": {
     "noSelection": "Nothing selected — click an entity or a zone on the floor.",
