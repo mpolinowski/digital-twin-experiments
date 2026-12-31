@@ -138,6 +138,18 @@ WRITE_PATH_NOTES = {
     "/v1/names": "the display-names endpoint is POST-only",
 }
 
+# m8 T3 — the auth family: the edge's OWN identity endpoints (login /
+# logout / me). They grant nothing — identity, not data access — so
+# they are deliberately in NEITHER ACTION_MAP (the drift test pins
+# ACTION_MAP == the twin's ROUTES) nor WRITE_PATHS, and they never
+# reach the twin. They need an injected session registry; with none
+# configured the family answers 503 BY NAME (the paths exist at this
+# edge — a silent 404 would be a lie about the namespace).
+AUTH_LOGIN_PATH = "/v1/auth/login"
+AUTH_LOGOUT_PATH = "/v1/auth/logout"
+AUTH_ME_PATH = "/v1/auth/me"
+AUTH_PATHS = frozenset((AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH))
+
 # O7: the write vocabularies, mirrored in the twin's devices module
 # (milestone-6 mirror of m4's devices.py — the gateway is standalone by
 # discipline and cannot import it); tests/test_r1.py pins the three. The
@@ -544,6 +556,31 @@ def _validate_device_write(
             return None, "a config write needs 'config' to be an object"
         fields["config"] = config
     return fields, None
+
+
+def _validate_login(
+        body: str | bytes | None) -> tuple[str | None, str | None]:
+    """Parse and validate a login body. (username, error).
+
+    m8 T3: the login gate is the ROSTER, and the roster is the edge's
+    data — this validator checks SHAPE only (a username is a non-empty
+    string); the membership decision is decide()'s, against the
+    roster the handler fetched. The credential seam is NAMED in
+    session.py: no password exists anywhere in this repo's data tier,
+    and this endpoint will not pretend one does.
+    """
+    if body is None:
+        return None, "a login needs a JSON body"
+    try:
+        doc = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return None, f"body is not valid JSON: {exc}"
+    if not isinstance(doc, dict):
+        return None, "body must be a JSON object"
+    username = doc.get("username")
+    if not isinstance(username, str) or not username.strip():
+        return None, "'username' must be a non-empty string"
+    return username, None
 
 
 def _validate_user_write(
@@ -1354,7 +1391,10 @@ def decide(method: str, auth_header: str | None, path: str,
            policies: dict, tokens: dict[str, str],
            body: str | bytes | None = None,
            query: str = "",
-           versions: dict | None = None) -> dict:
+           versions: dict | None = None,
+           sessions: object | None = None,
+           roster: list | None = None,
+           roster_error: str | None = None) -> dict:
     """One request, one decision. Pure: (status, payload, log row).
 
     The whole edge in one function — tests drive this directly, no
@@ -1370,21 +1410,122 @@ def decide(method: str, auth_header: str | None, path: str,
     write lanes: a stale base is a 409 naming the current version, and
     None (lane absent or unreadable) refuses the write (503) rather
     than verifies blind. The O4 decision path ignores it.
+
+    m8 T3: ``sessions`` is the INJECTED session registry (duck-typed —
+    this module never imports it), ``roster``/``roster_error`` the
+    roster the HANDLER fetched for the login gate and the lockout rule
+    (same file-free discipline as ``versions``). With ``sessions``
+    None, every session branch is skipped and the decision is today's
+    byte-for-byte — the static-token edge is untouched, not patched.
     """
     at = datetime.now(timezone.utc).isoformat()
 
+    # The principal's username, once authn resolved one (m8 T3). Rows
+    # assembled AFTER that carry it beside the subject: every decision
+    # lands against a person, and the access log says which. Static
+    # principals leave it None — their rows keep today's exact shape.
+    principal_username: str | None = None
+
     def row(subject: str | None, action: str | None, verdict: str,
             status: int, payload: dict, why: str | None = None) -> dict:
-        return {"status": status, "payload": payload, "log": {
-            "at": at, "method": method, "path": path, "subject": subject,
-            "action": action, "decision": verdict, "status": status,
-            "why": why,
-        }}
+        log = {"at": at, "method": method, "path": path, "subject": subject,
+               "action": action, "decision": verdict, "status": status,
+               "why": why}
+        if principal_username is not None:
+            log["username"] = principal_username
+        return {"status": status, "payload": payload, "log": log}
 
-    # 1. authn — bearer token -> subject. Stateless; no routing involved.
-    #    Authn before method discipline: an unauthenticated POST is 401,
-    #    never a method hint to a stranger (m4's edge order, kept).
-    subject = _bearer(tokens, auth_header)
+    # 0. the auth family (m8 T3) — the edge's identity endpoints. They
+    #    grant nothing (no policy action, no ACTION_MAP entry) and never
+    #    reach the twin. With no session layer injected the family is
+    #    UNCONFIGURED — 503 by name, never a silent 404.
+    if path in AUTH_PATHS and sessions is None:
+        detail = ("no session layer is configured on this edge — login "
+                  "is not available here (the gateway serves static "
+                  "tokens only; the session layer is injected by the "
+                  "stack)")
+        return row(None, None, "refused", 503,
+                   {"error": "unavailable", "detail": detail}, detail)
+
+    # 0a. login — THE exception to authn: it answers without a bearer,
+    #     because establishing a bearer is its whole job. It runs
+    #     before the lane-param validation (step 1a) because it folds
+    #     no lane — there is no malformed-lane answer for a request
+    #     that cannot serve one. The ROSTER is the gate: every user
+    #     binds to one subject, and a login proves the caller holds a
+    #     roster name. NO credential check — the credential seam is
+    #     NAMED in session.py: at PoC scale the roster IS the gate;
+    #     passwords are a scope change, not this endpoint's silence.
+    if path == AUTH_LOGIN_PATH:
+        if method != "POST":
+            return row(None, None, "method_not_allowed", 405,
+                       {"error": "method not allowed",
+                        "detail": "login is POST-only — it carries the "
+                                  "username in the body"},
+                       "login is POST-only")
+        if roster_error is not None:
+            detail = (f"the roster could not be read: {roster_error} — "
+                      f"the edge refuses to log anyone in against a "
+                      f"blind roster")
+            return row(None, None, "refused", 503,
+                       {"error": "unavailable", "detail": detail}, detail)
+        username, err = _validate_login(body)
+        if err is not None:
+            return row(None, None, "bad_request", 400,
+                       {"error": "bad request", "detail": err}, err)
+        match = next((u for u in (roster or [])
+                      if isinstance(u, dict)
+                      and u.get("username") == username), None)
+        if match is None:
+            detail = (f"no roster user {username!r} — the login gate is "
+                      f"the roster (users.json folded over the audit "
+                      f"sidecar); names are added through the "
+                      f"write:users lane")
+            return row(None, None, "unauthorized", 401,
+                       {"error": "unauthorized", "detail": detail},
+                       detail)
+        subject = match.get("subject")
+        level = match.get("level")
+        principal_username = username
+        # The token itself is the HANDLER's to mint: the registry is
+        # state, and decide() decides while the handler acts (the ask's
+        # precedent). The binding rides in the payload; the handler
+        # appends the credential behind this decision. The row carries
+        # the username (the closure picks it up) beside the subject.
+        return row(subject, None, "allow", 200,
+                   {"username": username, "subject": subject,
+                    "level": level},
+                   f"allowed: login as {username!r} "
+                   f"(subject {subject!r})")
+
+    # 1. authn — bearer token -> principal. A SESSION token resolves
+    #    FIRST (m8 T3): the registry is the only authority on it, and a
+    #    REVOKED token is named here — never downgraded to "unknown"
+    #    and never silently tried against the static map. A static
+    #    credential then rides its unchanged path (the same bytes as
+    #    before the session layer existed).
+    subject = None
+    username = None
+    level = None
+    if sessions is not None:
+        bearer = _extract_bearer(auth_header)
+        if bearer is not None:
+            state, binding, revoked_at = sessions.resolve(bearer)
+            if state == "revoked":
+                detail = (f"this token was revoked at {revoked_at} — the "
+                          f"revocation is permanent for this edge's life; "
+                          f"log in again for a fresh one")
+                return row(None, None, "unauthorized", 401,
+                           {"error": "unauthorized", "detail": detail,
+                            "revoked_at": revoked_at},
+                           f"revoked token: revoked at {revoked_at}")
+            if state == "active":
+                subject = binding["subject"]
+                username = binding["username"]
+                level = binding.get("level")
+                principal_username = username
+    if subject is None:
+        subject = _bearer(tokens, auth_header)
     if subject is None:
         return row(None, None, "unauthorized", 401,
                    {"error": "unauthorized",
@@ -1415,6 +1556,38 @@ def decide(method: str, auth_header: str | None, path: str,
         return row(subject, None, "bad_request", 400,
                    {"error": "bad request", "detail": detail,
                     "subject": subject}, detail)
+
+    # 1a'. the auth family's session endpoints (m8 T3) — logout and me.
+    #      They answer for SESSION principals only: a static credential
+    #      has no session to revoke and no identity to report (a named
+    #      refusal, never a silent half-answer). A REVOKED bearer died
+    #      at step 1, already named. The lane params ran first, like
+    #      every other authenticated request.
+    if path in (AUTH_LOGOUT_PATH, AUTH_ME_PATH):
+        expected = "POST" if path == AUTH_LOGOUT_PATH else "GET"
+        if method != expected:
+            return row(subject, None, "method_not_allowed", 405,
+                       {"error": "method not allowed",
+                        "detail": f"{path} is {expected}-only"},
+                       f"{path} is {expected}-only")
+        if username is None:
+            detail = (f"{path} answers for sessions only — a static "
+                      f"credential has no session behind it")
+            return row(subject, None, "forbidden", 403,
+                       {"error": "forbidden", "detail": detail,
+                        "subject": subject}, detail)
+        if path == AUTH_LOGOUT_PATH:
+            # The handler revokes (registry state); decide() decided.
+            # The response says who was logged out.
+            return row(subject, None, "allow", 200,
+                       {"username": username},
+                       f"allowed: logout as {username!r}")
+        # me: the binding IS the answer — the surface re-reads who it
+        # is from the edge, never from a UI claim (O3 flag #3).
+        return row(subject, None, "allow", 200,
+                   {"username": username, "subject": subject,
+                    "level": level},
+                   f"allowed: me for {username!r}")
 
     # 1b. the edge-owned grounded ask (O5) — POST-only, like the write
     #     path, and for the same reason: it terminates HERE. decide()
@@ -1490,9 +1663,23 @@ def decide(method: str, auth_header: str | None, path: str,
                 return row(subject, action, "bad_request", 400,
                            {"error": "bad request", "detail": err,
                             "subject": subject, "action": action}, err)
-            record = {"at": at, "actor": subject, **fields, "origin": "ui"}
+            # m8 T3: the actor is the USERNAME when the decision came
+            # through a session — the bound subject rides beside it
+            # (the subject never disappears from the record). A static
+            # credential still records its subject as the actor: the
+            # honest answer, since there is no username behind a shared
+            # token, and today's bytes, untouched.
+            if username is not None:
+                record = {"at": at, "actor": username,
+                          "actor_subject": subject, **fields,
+                          "origin": "ui"}
+                by = f"{username!r} (subject {subject!r})"
+            else:
+                record = {"at": at, "actor": subject, **fields,
+                          "origin": "ui"}
+                by = repr(subject)
             return row(subject, action, "allow", 201, record,
-                       f"allowed: {fields['action']!r} by {subject!r} on "
+                       f"allowed: {fields['action']!r} by {by} on "
                        f"{fields['target']['kind']} "
                        f"{fields['target']['id']!r}")
         # O7: the device/user lanes — same append discipline, plus
@@ -1522,6 +1709,37 @@ def decide(method: str, auth_header: str | None, path: str,
             return row(subject, action, "bad_request", 400,
                        {"error": "bad request", "detail": err,
                         "subject": subject, "action": action}, err)
+        # m8 T3: the lockout rule (Mike-approved scope addition) — the
+        # Engineer-protection verdict on a user write, against the
+        # roster the HANDLER fetched (the brain stays file-free). Only
+        # the session shape has a roster; the standalone edge carries
+        # none and keeps today's bytes. A remove that would strand the
+        # stack with no configure-rung person is refused by NAME — 403,
+        # not 409: a UI that retries on 409 would hammer this forever
+        # against a verdict no retry can change.
+        if path == "/v1/users" and sessions is not None:
+            if roster is None:
+                detail = (f"the roster could not be read: "
+                          f"{roster_error or 'the roster provider returned nothing'} "
+                          f"— the edge refuses a user write whose roster "
+                          f"consequences it cannot verify")
+                return row(subject, action, "refused", 503,
+                           {"error": "unavailable", "detail": detail,
+                            "subject": subject, "action": action}, detail)
+            verdict, detail = sessions.lockout(roster, fields)
+            if verdict == "refused":
+                return row(subject, action, "forbidden", 403,
+                           {"error": "forbidden", "detail": detail,
+                            "subject": subject, "action": action}, detail)
+            if verdict != "allow":
+                # Unknown verdict shape — the registry is ours, but a
+                # stranger's duck-typed stand-in gets named, not guessed.
+                detail = (f"the lockout rule returned an unknown verdict "
+                          f"{verdict!r} — the edge refuses the write "
+                          f"rather than guess what it means")
+                return row(subject, action, "refused", 503,
+                           {"error": "unavailable", "detail": detail,
+                            "subject": subject, "action": action}, detail)
         if versions is None:
             detail = ("the device/user/name write lanes verify base "
                       "versions against the audit sidecar — the lane is "
@@ -1555,10 +1773,25 @@ def decide(method: str, auth_header: str | None, path: str,
             return row(subject, action, "conflict", 409,
                        {"error": "conflict", "detail": detail,
                         "subject": subject, "action": action}, detail)
-        record = {"at": at, "actor": subject, **fields,
-                  "version": fields["base_version"] + 1, "origin": "ui"}
+        # m8 T3: same actor rule as the O4 lane — the username under a
+        # session (subject beside it), the subject under a static
+        # credential. NOTE the user lane's own 'subject' field is the
+        # GRANT (who the added user binds to, the fold consumes it);
+        # 'actor_subject' is the ACTOR's binding — the two are distinct
+        # facts and the record carries both when they diverge.
+        if username is not None:
+            record = {"at": at, "actor": username,
+                      "actor_subject": subject, **fields,
+                      "version": fields["base_version"] + 1,
+                      "origin": "ui"}
+            by = f"{username!r} (subject {subject!r})"
+        else:
+            record = {"at": at, "actor": subject, **fields,
+                      "version": fields["base_version"] + 1,
+                      "origin": "ui"}
+            by = repr(subject)
         return row(subject, action, "allow", 201, record,
-                   f"allowed: {fields['action']!r} by {subject!r} on "
+                   f"allowed: {fields['action']!r} by {by} on "
                    f"{touched}")
 
     # 3. method discipline — every OTHER write is refused before forwarding.
@@ -1617,6 +1850,41 @@ def _bearer(tokens: dict[str, str], header: str | None) -> str | None:
     return None
 
 
+def _extract_bearer(header: str | None) -> str | None:
+    """The raw bearer string, or None. Pure PARSING — no comparison.
+
+    m8 T3: the session registry takes the raw token and does its own
+    constant-time resolution; this helper only lifts it out of the
+    header shape. The static path keeps ``_bearer`` untouched — its
+    compare-and-return loop is one constant-time discipline, not two.
+    """
+    if not header:
+        return None
+    parts = header.split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    return parts[1]
+
+
+def _subject_token(tokens: dict[str, str], subject: str) -> str | None:
+    """A static credential for subject — the first configured one.
+
+    The token map's inversion, for the per-user subject swap (m8 T3,
+    O3 flag #3): the standalone twin re-verifies every bearer itself,
+    so a session principal's registry token must NOT ride toward it —
+    the edge carries the subject's OWN static credential instead.
+    parse_tokens() guarantees unique TOKENS, but several tokens can
+    map to one subject; the inversion picks the first — deterministic
+    in config order. None = the edge holds no credential for this
+    subject, and the swap names that instead of forwarding a token the
+    twin will refuse.
+    """
+    for token, sub in tokens.items():
+        if sub == subject:
+            return token
+    return None
+
+
 # ---------------------------------------------------------------------------
 # stdlib http.server wiring — the only part that touches sockets
 # ---------------------------------------------------------------------------
@@ -1664,6 +1932,12 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     # tree, lazy imports included). None = no store configured; the
     # lane lands the record and nothing else.
     store: object | None = None
+    # m8 T3: the session registry (duck-typed — anything with the
+    # resolve/mint/revoke/lockout/roster surface). INJECTED, never
+    # imported — same discipline as the store. None = no session
+    # layer: the auth family answers 503 by name, and every decision
+    # rides the static path's unchanged bytes.
+    sessions: object | None = None
     # O5: the local model's address — deployment data, never hard-coded
     # (set by serve() from --llm-url / --llm-model).
     llm_url: str = LLM_URL_DEFAULT
@@ -1736,11 +2010,22 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         sequence.
         """
         versions = None
+        roster, roster_error = None, None
         if parsed.path in WRITE_PATHS and method in WRITE_METHODS:
             versions = _sidecar_versions(self.audit_path)
+        # m8 T3: the roster the session layer decides against — the
+        # login gate and the lockout rule both read it. Fetched HERE
+        # (the brain stays file-free), fresh per request: user writes
+        # move the roster, and a stale answer is a guard that guards
+        # nothing. Only the paths that consult it pay for the read.
+        if self.sessions is not None and (
+                parsed.path == AUTH_LOGIN_PATH or parsed.path == "/v1/users"):
+            roster, roster_error = self.sessions.roster()
         decision = decide(method, self.headers.get("Authorization"),
                           parsed.path, self.policies, self.tokens, body,
-                          parsed.query, versions)
+                          parsed.query, versions,
+                          sessions=self.sessions, roster=roster,
+                          roster_error=roster_error)
         status, payload, log_row = (decision["status"], decision["payload"],
                                     decision["log"])
 
@@ -1752,7 +2037,10 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         # Same pure function ran, so success is guaranteed; the except
         # is a tripwire, not a fallback.
         lane, scenario = LANE_PHYSICAL, None
-        if status in (200, 201):
+        # The auth family folds no lane (m8 T3) — its endpoints never
+        # reach the sim branch below; re-parsing their query would only
+        # hand a stray ?lane=sim to a fold that must never see one.
+        if status in (200, 201) and parsed.path not in AUTH_PATHS:
             try:
                 lane, scenario = parse_lane_params(parsed.query)
             except SimLaneError as exc:  # impossible after decide() allowed
@@ -1763,17 +2051,57 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                 log_row["why"] = (f"validated lane params no longer parse: "
                                   f"{exc}")
 
-        if status == 200 and parsed.path == ASK_PATH:
+        # m8 T3: the auth family terminates HERE — decide() decided,
+        # the handler acts. Login mints (the registry is state); logout
+        # revokes; me's payload is already whole; a refused family
+        # request (401/403/405/503) serializes its payload. The family
+        # OWNS its endpoints: the ask/sim/forward chain below can never
+        # pick one up, so no identity answer is ever overwritten by the
+        # twin's 404.
+        if parsed.path in AUTH_PATHS:
+            if status == 200 and parsed.path == AUTH_LOGIN_PATH:
+                token = self.sessions.mint(payload["username"],
+                                           payload["subject"],
+                                           payload["level"])
+                payload = {**payload, "token": token}
+            elif status == 200 and parsed.path == AUTH_LOGOUT_PATH:
+                # Revoke the bearer that logged out. decide() verified
+                # it was ACTIVE (a revoked token died at authn, named);
+                # a concurrent revoke landing in between still leaves
+                # the token dead — the caller's intent held either way.
+                self.sessions.revoke(
+                    _extract_bearer(self.headers.get("Authorization")))
+                payload = {"username": payload["username"],
+                           "status": "revoked"}
+            elif status == 200:
+                # me: the binding IS the answer — no handler I/O.
+                pass
+            # Every family answer — minted, revoked, or refused — is
+            # this edge's own JSON. Never the twin's.
+            body = json.dumps(payload, indent=2,
+                              sort_keys=True).encode("utf-8")
+            ctype = "application/json"
+        elif status == 200 and parsed.path == ASK_PATH:
             # O5: the edge's OWN answer — grounded from the twin, spoken
             # by the local model, citations validated against the real
             # log. decide() already said allow; everything past this
             # point is I/O, and a failure here is a 502, never a guess.
-            status, payload = self._answer_ask(payload["question"],
-                                               self.headers.get("Authorization"))
-            log_row["status"] = status
-            if status != 200:
+            # The grounding reads carry the TWIN's credential (m8 T3
+            # bearer swap) — a session token never rides toward it.
+            twin_auth, swap = self._twin_auth_header(
+                log_row.get("username"), log_row["subject"])
+            if swap is not None:
+                status, payload = 503, swap
+                log_row["status"] = status
                 log_row["decision"] = "refused"
                 log_row["why"] = payload["detail"]
+            else:
+                status, payload = self._answer_ask(payload["question"],
+                                                   twin_auth)
+                log_row["status"] = status
+                if status != 200:
+                    log_row["decision"] = "refused"
+                    log_row["why"] = payload["detail"]
             body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
             ctype = "application/json"
         elif status == 200 and parsed.path == SIM_PATH:
@@ -1805,10 +2133,26 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         elif status == 200:
             qs = parsed.query
             url_path = parsed.path + (f"?{qs}" if qs else "")
-            status, body, ctype = forward(
-                self.upstream, method, url_path, log_row["subject"],
-                self.headers.get("Authorization"))
-            payload = None
+            # m8 T3: the credential the TWIN sees is the subject's OWN
+            # static token under a session — the standalone twin
+            # re-verifies every bearer itself and knows no registry
+            # tokens. A swap failure is a named 503, never a forward
+            # the twin will refuse.
+            twin_auth, swap = self._twin_auth_header(
+                log_row.get("username"), log_row["subject"])
+            if swap is not None:
+                status, payload = 503, swap
+                log_row["status"] = status
+                log_row["decision"] = "refused"
+                log_row["why"] = payload["detail"]
+                body = json.dumps(payload, indent=2,
+                                  sort_keys=True).encode("utf-8")
+                ctype = "application/json"
+            else:
+                status, body, ctype = forward(
+                    self.upstream, method, url_path, log_row["subject"],
+                    twin_auth)
+                payload = None
         else:
             if status == 201:
                 # A write path (O4 alarm decisions, O7 device/user
@@ -1931,6 +2275,34 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                   "record is on the audit lane (the truth); rebuild the "
                   "store (m8-migrate) to catch the projection up",
                   file=sys.stderr)
+
+    def _twin_auth_header(self, username: str | None,
+                          subject: str | None) -> tuple[str | None, dict | None]:
+        """The credential the TWIN sees, and a named error if the swap fails.
+
+        Static principals (m8 T3: ``username is None``): the caller's
+        own bearer rides along — O4's credential story, unchanged since
+        m4. Session principals: the registry token NEVER rides toward
+        the twin. The standalone twin (m4) re-verifies every bearer
+        itself and knows only the configured static tokens — a session
+        token there is a 401 from the TWIN, not from this edge. So the
+        edge swaps it for the subject's OWN static credential (the
+        token map inverted — first match in config order).
+
+        ``(None, payload)`` = this edge holds no credential for the
+        subject: a NAMED 503, never a forward the twin will refuse.
+        """
+        if username is None:
+            return self.headers.get("Authorization"), None
+        token = _subject_token(self.tokens, subject or "")
+        if token is None:
+            detail = (f"the session for {username!r} (subject "
+                      f"{subject!r}) has no static credential on this "
+                      "edge to swap in — the standalone twin "
+                      "re-verifies bearers itself; configure one with "
+                      "--tokens 'subject:token,...' and restart")
+            return None, {"error": "unavailable", "detail": detail}
+        return f"Bearer {token}", None
 
     def _twin_json(self, path: str,
                    auth_header: str | None) -> tuple[dict | None, int, str]:
@@ -2079,7 +2451,8 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
           llm_url: str = LLM_URL_DEFAULT,
           llm_model: str = LLM_MODEL_DEFAULT,
           sim_root: str | Path | None = None,
-          store: object | None = None) -> ThreadingHTTPServer:
+          store: object | None = None,
+          sessions: object | None = None) -> ThreadingHTTPServer:
     _GatewayHandler.policies = policies
     _GatewayHandler.tokens = tokens
     _GatewayHandler.upstream = upstream
@@ -2091,6 +2464,11 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
     # standalone by discipline). None = the lane lands records and the
     # projection is somebody else's problem (rebuild via m8-migrate).
     _GatewayHandler.store = store
+    # m8 T3: the session registry, INJECTED — same discipline as the
+    # store (the r1 AST gate keeps this module import-free). None =
+    # the static edge: the auth family answers 503 by name, and every
+    # decision rides the static path's unchanged bytes.
+    _GatewayHandler.sessions = sessions
     server = ThreadingHTTPServer((host, port), _GatewayHandler)
     return server
 

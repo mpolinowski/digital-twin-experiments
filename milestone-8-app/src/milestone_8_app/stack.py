@@ -1,10 +1,12 @@
-"""The stack's gateway entry (m8 T1): the stdlib-only edge + the live store.
+"""The stack's gateway entry (m8 T1+T3): the stdlib-only edge, the live
+store, and the session layer.
 
 gateway.py is standalone BY DISCIPLINE — its AST gate forbids ANY
 internal or third-party import, anywhere in the tree (lazy imports
-included). The live store cannot live inside it; this entry point is
-the seam. It imports both, and hands the store to ``gateway.serve()``
-by injection: the edge gains a mirror capability it never names.
+included). The live store and the session registry cannot live inside
+it; this entry point is the seam. It imports both, and hands them to
+``gateway.serve()`` by injection: the edge gains a mirror capability
+and a session capability it never names.
 
 The store is NOT built here. ``m8-migrate`` is the explicit import
 step, and a gateway that silently rebuilt the projection at startup
@@ -20,6 +22,7 @@ import sys
 from pathlib import Path
 
 from milestone_6_app.deploy.gateway import gateway
+from milestone_8_app.session import SessionRegistry
 from milestone_8_app.store import LiveStore, StoreError
 
 
@@ -76,16 +79,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refused to serve: {exc}", file=sys.stderr)
         return 1
 
+    # m8 T3: the session layer — per-user tokens over the store's
+    # roster (users.json folded over the audit sidecar). The registry
+    # never opens the database: the roster provider IS the store's
+    # read surface, called fresh at every login and every lockout
+    # check — user writes move the roster, and a stale answer is a
+    # guard that guards nothing. Sessions live in the gateway's
+    # memory: they die with this process (named seam in session.py).
+    sessions = SessionRegistry(roster_provider=store.roster)
+
     server = gateway.serve(policies, tokens, args.upstream,
                            host=args.host, port=args.port,
                            audit_path=args.audit_log,
                            llm_url=args.llm_url, llm_model=args.llm_model,
                            sim_root=args.sim_root,
-                           store=store)
+                           store=store, sessions=sessions)
     print(f"m8-gateway: authn+RBAC on http://{args.host}:{args.port} -> "
           f"{args.upstream} — {len(tokens)} token(s), "
           f"{len(policies['subjects'])} subject(s), fail-closed, "
-          f"live-store mirror on {db}", file=sys.stderr)
+          f"live-store mirror on {db}, session layer (login/logout/me) "
+          f"on /v1/auth/", file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

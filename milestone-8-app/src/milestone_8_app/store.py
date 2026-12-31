@@ -745,6 +745,22 @@ class LiveStore:
             return applied, reason
 
     # -- read surface (the twin) ------------------------------------------
+    def roster(self) -> list[dict]:
+        """The folded user roster: username/level/subject, in seq order.
+
+        The session layer's login gate and the lockout rule read THIS
+        (stack.py wires it as the registry's roster provider) — fresh
+        per request, because user writes move the roster and a stale
+        answer is a guard that guards nothing. Slim on purpose: the
+        login gate needs the binding, not the whole state.
+        """
+        with self._conn() as conn:
+            self._require_stamp(conn)
+            return [{"username": row["username"], "level": row["level"],
+                     "subject": row["subject"]}
+                    for row in conn.execute(
+                        "SELECT * FROM users ORDER BY seq")]
+
     def read_state(self) -> dict:
         """The whole live state, in wire-ready shape.
 
