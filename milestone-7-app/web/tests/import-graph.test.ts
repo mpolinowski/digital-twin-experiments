@@ -159,6 +159,17 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // (two sources of truth for one fact is how rooms drift).
   // (nav.ts left the approved set on 2026-12-30: the inert hierarchy
   // list it fed was removed from the sidebar per the UI_REVIEW roll-in.)
+  //
+  // m8 T3 review: ../session.ts joins the set — the session store is
+  // shell chrome by the same test as roles.ts and lane.ts: no DOM, no
+  // fetching, no plant knowledge. It is a pure state mailbox (the
+  // signed-in identity: token + username + subject + level; api/auth.ts
+  // writes it through signIn(), api/client.ts reads the token for every
+  // /v1/ call, and the header's identity chip reads the username/level).
+  // The transport lives OUTSIDE the boundary (src/api/auth.ts, reached
+  // only from main.ts): the shell never fetches. The login VIEW lives
+  // in main.ts, the same precedent as the error-state/loading-state
+  // DOM already there.
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -182,6 +193,7 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "../lane.ts",
     "../registry/registry.ts",
     "../registry/roles.ts",
+    "../session.ts",
   ]);
   const violations: string[] = [];
   for (const file of tsFilesUnder(join(SRC, "shell"))) {

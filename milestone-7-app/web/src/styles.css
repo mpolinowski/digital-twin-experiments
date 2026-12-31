@@ -164,43 +164,56 @@ body {
   color: #1a0d0d;
 }
 
-/* Role switcher (O3) — live. DESIGN §6.9 rung tones: the active pill is
- * filled with its rung's color, inactive pills keep a tone-colored
- * label. The tone says which rung the role sits on — chrome vocabulary,
- * never a health reading. */
-.role-switcher {
+/* Identity chip (m8 T3) — who is at this screen. Replaced the O3 role
+ * switcher: the username is the edge's binding verbatim, the level pill
+ * carries its DESIGN §6.9 rung tone (the switcher's vocabulary, kept —
+ * chrome vocabulary, never a health reading), and the refusal note
+ * renders the edge's own words when a sign-out does not land. */
+.identity-chip {
   display: flex;
+  align-items: center;
+  gap: 0.5rem;
   border: 1px solid var(--panel-border);
   border-radius: 6px;
-  overflow: hidden;
+  padding: 0.25rem 0.5rem;
 }
 
-.role-btn {
-  background: none;
-  border: none;
-  color: var(--text-dim);
-  font-size: 0.78rem;
-  padding: 0.3rem 0.65rem;
-  cursor: pointer;
-}
-
-.role-btn + .role-btn {
-  border-left: 1px solid var(--panel-border);
-}
-
-.role-btn.tone-blue { color: var(--accent); }
-.role-btn.tone-yellow { color: var(--warn); }
-.role-btn.tone-red { color: #d97f7f; }
-.role-btn.tone-white { color: var(--text); }
-
-.role-btn.active {
+.identity-name {
+  font-size: 0.85rem;
   font-weight: 600;
 }
 
-.role-btn.active.tone-blue { background: rgba(77, 163, 255, 0.18); }
-.role-btn.active.tone-yellow { background: rgba(224, 163, 74, 0.18); }
-.role-btn.active.tone-red { background: rgba(217, 127, 127, 0.16); }
-.role-btn.active.tone-white { background: rgba(215, 221, 230, 0.16); }
+.identity-level {
+  font-size: 0.72rem;
+  border-radius: 4px;
+  padding: 0.1rem 0.4rem;
+}
+
+.identity-level.tone-blue { color: var(--accent); background: rgba(77, 163, 255, 0.18); }
+.identity-level.tone-yellow { color: var(--warn); background: rgba(224, 163, 74, 0.18); }
+.identity-level.tone-red { color: #d97f7f; background: rgba(217, 127, 127, 0.16); }
+.identity-level.tone-white { color: var(--text); background: rgba(215, 221, 230, 0.16); }
+
+.identity-refused {
+  color: #d97f7f;
+  font-size: 0.75rem;
+  max-width: 18rem;
+}
+
+.identity-logout {
+  background: none;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+}
+
+.identity-logout:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
 
 /* --- body: sidebar + content --- */
 
@@ -449,6 +462,59 @@ button.tab:hover {
   border-radius: 6px;
   padding: 0.4rem 1.1rem;
   cursor: pointer;
+}
+
+/* --- the login card (m8 T3) — the screen before the shell --- */
+
+.login-state {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: center;
+  color: var(--text-dim);
+}
+
+.login-state h1 {
+  color: var(--text);
+  font-size: 1.2rem;
+  margin: 0;
+}
+
+.login-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.login-input {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 0.9rem;
+  padding: 0.4rem 0.7rem;
+  min-width: 14rem;
+}
+
+.login-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.login-button {
+  background: var(--accent);
+  border: none;
+  color: #0b1220;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 0.4rem 1.1rem;
+  cursor: pointer;
+}
+
+.login-button:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 /* --- pop-up primitive (anatomy fixed at O1, unpopulated) --- */

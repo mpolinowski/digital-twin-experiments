@@ -3,8 +3,9 @@
 // is pinned elsewhere: m4's test_c4 proves a denied response carries no
 // domain fields, m6's test_r1 proves denials are logged as one JSON line.
 //
-// These tests pin the model, not the DOM: the switcher's re-render is
-// exercised live in the dev loop (O3 evidence), the same convention as
+// These tests pin the model, not the DOM: the re-render under a changed
+// scope is exercised live in the dev loop (O3 evidence for the switcher,
+// the same convention for m8 T3's identity chip), the same convention as
 // the pop-up anatomy tests.
 
 import { test } from "node:test";
@@ -19,6 +20,7 @@ import {
   CAPABILITY_RUNG,
   can,
   currentRole,
+  roleFromLevel,
   setRole,
   onRoleChange,
   resetRole,
@@ -145,4 +147,32 @@ test("a listener that unsubscribes mid-notification does not break the walk", ()
     offSecond();
     resetRole();
   }
+});
+
+// --- m8 T3: the session's level rides into the ladder -----------------------
+//
+// The roster's levels vocabulary IS the ROLES list, so roleFromLevel is
+// the seam that maps the edge's own level label (login/me's answer) onto
+// the rung model pinned above. Fail-closed is the whole contract: an
+// unmapped label degrades the offered surface, it never guesses upward.
+
+test("the roster's levels vocabulary maps onto the ladder one-to-one", () => {
+  for (const role of ROLES) {
+    assert.equal(roleFromLevel(role), role);
+  }
+});
+
+test("level labels are trimmed (the edge's own strip) and case-folded", () => {
+  assert.equal(roleFromLevel("  operator "), "operator");
+  assert.equal(roleFromLevel("Engineer"), "engineer");
+  assert.equal(roleFromLevel("ENGINEER"), "engineer");
+});
+
+test("an unknown or malformed level fails closed to viewer — never a guessed rung upward", () => {
+  assert.equal(roleFromLevel("superuser"), "viewer");
+  assert.equal(roleFromLevel(""), "viewer");
+  assert.equal(roleFromLevel("   "), "viewer");
+  // A level that is not a string at all (a torn answer) — the same
+  // fail-closed arm; the caller's type check keeps it out of the wire.
+  assert.equal(roleFromLevel(String(null)), "viewer");
 });

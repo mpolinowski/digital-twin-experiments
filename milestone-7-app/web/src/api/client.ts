@@ -1,27 +1,63 @@
 // The ONE data path. Every byte the shell shows comes through here or it
-// does not come at all. No token handling in the bundle: in dev the Vite
-// proxy injects the bearer; in production the m6 gateway terminates auth
-// at the edge (O3) and same-origin /v1/ calls just work.
+// does not come at all. The bearer is the signed-in USER's session token
+// (m8 T3): the browser holds it in the session store (src/session.ts,
+// tab-scoped) and every /v1/ call carries it — the dev proxy passes it
+// through untouched, production terminates auth at the edge (O3).
+//
+// A 401 OUTSIDE the auth family is a dead session: this module signs the
+// user out by name, and main.ts's session listener swaps the login view
+// onto the screen. Auth-family 401s ("no roster user", bad shape) are
+// the login card's own business — they render the edge's detail verbatim
+// and must never nuke the screen mid-typing.
 //
 // The client renders WHAT ARRIVES. Absent fields are absent in the UI,
 // never back-filled, never guessed (RBAC at the edge decides visibility).
 
+import { currentSession, signOut } from "../session.ts";
+
+/** The bearer for this call — the signed-in user's session token, when
+ * there is one. No session = no header: the edge answers 401 by name,
+ * which is the honest story for "nobody is signed in". */
+function authHeaders(): Record<string, string> {
+  const session = currentSession();
+  return session === null ? {} : { Authorization: `Bearer ${session.token}` };
+}
+
+/** The 401 hook (m8 T3). A session token that comes back dead OUTSIDE
+ * the auth family (revoked at the edge, or the gateway restarted and
+ * lost its memory) is not a per-request failure — the session is over.
+ * Sign out by name; the login view takes the screen through main.ts's
+ * listener. The auth family is exempt: its 401s are answers to the
+ * login card, not a dead session. */
+function noteAuthFailure(status: number, path: string): void {
+  if (status === 401 && !path.startsWith("/v1/auth/")) {
+    signOut();
+  }
+}
+
 export async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: { Accept: "application/json" } });
+  const res = await fetch(path, {
+    headers: { Accept: "application/json", ...authHeaders() },
+  });
   if (!res.ok) {
+    noteAuthFailure(res.status, path);
     throw new ApiError(res.status, path);
   }
   return (await res.json()) as T;
 }
 
-/** The ONE write path's transport (O4). The gateway's decision endpoint is
- * the app's only POST; every other write is refused at the edge before it
- * gets here. On failure the edge's envelope carries a human-readable
+/** The write path's transport (O4, widened by O7's writes and m8 T3's
+ * auth family). Every write is refused at the edge before it gets
+ * anywhere; on failure the edge's envelope carries a human-readable
  * ``detail`` — that is what renders, never swallowed, never rewritten. */
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(path, {
     method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      ...authHeaders(),
+    },
     body: JSON.stringify(body),
   });
   const text = await res.text();
@@ -36,6 +72,7 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
       // A non-JSON body (proxy error, torn response) — the raw text is
       // the honest detail.
     }
+    noteAuthFailure(res.status, path);
     throw new ApiError(res.status, path, "POST", detail);
   }
   return (text === "" ? undefined : JSON.parse(text)) as T;

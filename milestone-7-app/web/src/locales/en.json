@@ -11,11 +11,18 @@
     "roleViewer": "Viewer",
     "roleOperator": "Operator",
     "roleEngineer": "Engineer",
-    "roleSwitcherHint": "Signed-in role scope — the edge still makes the real decisions",
+    "identityHint": "Signed in as this user — the edge makes the real decisions",
+    "logout": "Sign out",
     "alerts": "Alerts",
     "levels": "Levels",
     "asOf": "As of",
     "refresh": "Refresh"
+  },
+  "auth": {
+    "title": "Sign in",
+    "usernamePlaceholder": "username",
+    "signIn": "Sign in",
+    "signingIn": "Signing in…"
   },
   "kpi": {
     "oee": "OEE",

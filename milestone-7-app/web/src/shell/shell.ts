@@ -27,9 +27,10 @@
 // The sidebar's Logs item opens the audit-lane surface ("logs" popup),
 // same inert-until-registered discipline as the doorways.
 //
-// The role switcher is LIVE (O3): it re-renders the shell from the
-// current role — no page reload, no refetch. The role is UI state; the
-// edge (policies.json) still makes the real decisions.
+// The identity chip is LIVE (m8 T3): it replaced the O3 role switcher —
+// the role scope now arrives WITH the signed-in session (the edge's own
+// level, mapped fail-closed at sign-in), and the chip shows who is at
+// the screen. The edge (policies.json) still makes the real decisions.
 
 import { t } from "../i18n/index.ts";
 import {
@@ -53,14 +54,14 @@ import {
   type PopupCtx,
 } from "../registry/registry.ts";
 import {
-  ROLES,
   ROLE_RUNG,
   RUNG_TONE,
   can,
   currentRole,
-  setRole,
+  roleFromLevel,
   type Role,
 } from "../registry/roles.ts";
+import { currentSession } from "../session.ts";
 import { getLane, getScenario, setLane, onLaneChange } from "../lane.ts";
 import { openPopup as openPopupPrimitive, type PopupHandle } from "./popup.ts";
 import { mergeBell, mountBell, type BellHandle } from "./bell.ts";
@@ -107,7 +108,22 @@ export interface ShellCallbacks {
    * (409 names the current names version) and the row stays in edit
    * mode so the operator can fix and retry. */
   onNameWrite(body: NameWriteBody): Promise<NameWriteResult>;
+  /** Sign out (m8 T3): main.ts owns the transport (api/auth.ts) and the
+   * session store; the shell owns the chip. Resolves — never rejects:
+   * a refusal comes back as the edge's words verbatim and renders
+   * inline on the chip, the same discipline as onNameWrite. */
+  onLogout(): Promise<LogoutResult>;
 }
+
+/** The outcome of a sign-out (m8 T3) — two honest arms. ``signedOut``:
+ * the token is dead at the edge and cleared locally; the session
+ * listener swaps the login view onto the screen, so the chip has
+ * nothing left to render. ``refused``: the edge (or the network) said
+ * no — the token may still be live, and pretending otherwise would be
+ * a lie with a button. */
+export type LogoutResult =
+  | { status: "signedOut" }
+  | { status: "refused"; detail: string };
 
 /** The outcome of a display-name write (O7 #11) — three honest arms,
  * because "it worked" and "it worked but the surface did not refresh"
@@ -912,27 +928,46 @@ function header(data: ShellData, cb: ShellCallbacks): HTMLElement {
   bellHandle = mountBell(() => openRegisteredPopup("P9"));
   right.appendChild(bellHandle.el);
 
-  // Role switcher (O3) — live. Clicking re-renders the shell under the
-  // new role (main.ts subscribes to onRoleChange); no reload, no refetch.
-  // Each pill carries its rung's DESIGN §6.9 tone; the active role is
-  // pressed. Gated surfaces (alarm ack/resolve, sim lane) arrive with
-  // O4/O6 and consult can() — until then all three roles see the same
-  // read-only shell, which is the truth today, not a stub.
-  const roleBox = el("div", "role-switcher");
-  roleBox.title = t("shell.roleSwitcherHint");
-  for (const role of ROLES) {
-    const active = role === currentRole();
-    const btn = el(
-      "button",
-      `role-btn tone-${RUNG_TONE[ROLE_RUNG[role]]}${active ? " active" : ""}`,
-      t(`shell.${ROLE_LABEL_KEY[role]}`),
+  // Identity chip (m8 T3) — who is at this screen. The O3 role
+  // switcher is gone: the role scope now arrives WITH the session
+  // (main.ts sets it at sign-in from the edge's own level, fail-closed),
+  // and the chip shows the binding the edge minted — username verbatim,
+  // level on its DESIGN §6.9 rung tone (the switcher's pill vocabulary,
+  // carried over). Logout is main.ts's business (the callback owns the
+  // transport); a refusal renders inline, the same discipline as a
+  // name write. No session = no chip: the login view owns the screen
+  // before the shell ever renders.
+  const session = currentSession();
+  if (session !== null) {
+    const chip = el("div", "identity-chip");
+    chip.title = t("shell.identityHint");
+    chip.appendChild(el("span", "identity-name", session.username));
+    const role = roleFromLevel(session.level);
+    chip.appendChild(
+      el(
+        "span",
+        `identity-level tone-${RUNG_TONE[ROLE_RUNG[role]]}`,
+        t(`shell.${ROLE_LABEL_KEY[role]}`),
+      ),
     );
-    btn.type = "button";
-    btn.setAttribute("aria-pressed", active ? "true" : "false");
-    btn.addEventListener("click", () => setRole(role));
-    roleBox.appendChild(btn);
+    const refused = el("span", "identity-refused");
+    refused.hidden = true;
+    chip.appendChild(refused);
+    const logout = el("button", "identity-logout", t("shell.logout"));
+    logout.type = "button";
+    logout.addEventListener("click", () => {
+      void cb.onLogout().then((result) => {
+        if (result.status === "refused") {
+          refused.textContent = result.detail;
+          refused.hidden = false;
+        }
+        // signedOut: the session listener (main.ts) swaps the login
+        // view onto the screen — this chip goes with it.
+      });
+    });
+    chip.appendChild(logout);
+    right.appendChild(chip);
   }
-  right.appendChild(roleBox);
 
   head.appendChild(right);
   return head;

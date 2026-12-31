@@ -81,6 +81,22 @@ export function can(role: Role, cap: Capability): boolean {
   );
 }
 
+/** Map a wire-level label onto the ladder (m8 T3). The roster's levels
+ * vocabulary ("viewer"/"operator"/"engineer" in users.json) IS the
+ * ROLES list — the session's level is the role scope, so there is no
+ * second mapping table to keep in sync. An unknown or malformed label
+ * FAILS CLOSED to viewer (same spirit as the default above): a roster
+ * that grows a fourth level degrades the offered surface until it is
+ * mapped here — it never crashes the screen and never guesses a rung
+ * upward. Trimming mirrors the edge's own strip (the roster stores
+ * levels as given — session.py strips before comparing); case-folding
+ * is extra leniency on top, so a capitalized roster label still lands
+ * on its rung. Anything unmapped fails closed either way. */
+export function roleFromLevel(level: string): Role {
+  const normalized = level.trim().toLowerCase();
+  return ROLES.find((role) => role === normalized) ?? "viewer";
+}
+
 // --- the current role ----------------------------------------------------
 // Module state, like the replay store: the role survives shell re-renders
 // (the switcher re-renders, it never reloads). The default is the least

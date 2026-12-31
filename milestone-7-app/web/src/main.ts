@@ -20,9 +20,12 @@ import {
   destroyShell,
   type ShellData,
   type NameWriteResult,
+  type LogoutResult,
 } from "./shell/shell.ts";
 import { register } from "./registry/registry.ts";
-import { onRoleChange } from "./registry/roles.ts";
+import { onRoleChange, setRole, roleFromLevel } from "./registry/roles.ts";
+import { login, logout, me } from "./api/auth.ts";
+import { currentSession, signOut, onSessionChange } from "./session.ts";
 import { setDevices, toRoomLabels, type RoomLabel } from "./devices.ts";
 import { floorPackage } from "./packages/floor/index.ts";
 import { ordersPackage } from "./packages/orders/index.ts";
@@ -65,6 +68,141 @@ function showError(root: HTMLElement, err: unknown, onRetry: () => void): void {
   retry.addEventListener("click", onRetry);
   box.appendChild(retry);
   root.appendChild(box);
+}
+
+// --- the login view (m8 T3) --------------------------------------------------
+//
+// The screen before the shell: the roster gate, rendered honestly. The
+// edge's refusals ARE the messages ("no roster user 'x' — the login gate
+// is the roster…") — they render verbatim in the card's error slot,
+// never rewritten into chrome that could disagree with the edge. The
+// card is built here, not in shell.ts: the same precedent as the
+// error-state/loading-state DOM already in this file — the shell owns
+// the rendered surface, main.ts owns the screens around it.
+
+function showLogin(root: HTMLElement): void {
+  // A dead session must not leave orphaned panels polling detached DOM
+  // (the same teardown discipline as showError).
+  destroyShell();
+  root.replaceChildren();
+  const card = document.createElement("div");
+  card.className = "login-state";
+
+  const title = document.createElement("h1");
+  title.textContent = t("auth.title");
+  card.appendChild(title);
+
+  const form = document.createElement("form");
+  form.className = "login-form";
+  const input = document.createElement("input");
+  input.className = "login-input";
+  input.type = "text";
+  input.placeholder = t("auth.usernamePlaceholder");
+  input.autocomplete = "username";
+  // The credential seam (named for the walkthrough): there is no
+  // password — the login gate IS the roster, and the edge says so in
+  // its own 401 wording. A password lane would be a second gate the
+  // audit lane does not know about; this one it does.
+  form.appendChild(input);
+  const button = document.createElement("button");
+  button.className = "login-button";
+  button.type = "submit";
+  button.textContent = t("auth.signIn");
+  form.appendChild(button);
+  card.appendChild(form);
+
+  const error = document.createElement("p");
+  error.className = "error-detail";
+  error.hidden = true;
+  card.appendChild(error);
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void doLogin(root, input.value, button, error);
+  });
+  root.appendChild(card);
+  input.focus();
+}
+
+/** The sign-in attempt: transport through api/auth.ts, the role scope
+ * set from the edge's OWN level (fail-closed on an unknown one), then
+ * the normal load. A refusal stays on the card — the edge's words,
+ * verbatim, and the username stays typed so the fix is one edit away. */
+async function doLogin(
+  root: HTMLElement,
+  username: string,
+  button: HTMLButtonElement,
+  error: HTMLElement,
+): Promise<void> {
+  button.disabled = true;
+  button.textContent = t("auth.signingIn");
+  error.hidden = true;
+  try {
+    const session = await login(username);
+    // The session listener ignores non-null answers — this flow owns
+    // the sign-in. setRole BEFORE load: the shell renders under the
+    // signed-in level from the first paint, never a viewer flash.
+    setRole(roleFromLevel(session.level));
+    await load(root);
+  } catch (err) {
+    error.textContent =
+      err instanceof ApiError && err.detail !== null
+        ? err.detail
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    error.hidden = false;
+    button.disabled = false;
+    button.textContent = t("auth.signIn");
+  }
+}
+
+/** The sign-out transport (m8 T3): auth.ts owns the wire (the edge's
+ * revoke, or the honest 401 arm when the token is already dead), this
+ * owns the shell's wording. Never rejects — the chip renders the
+ * refusal inline; a confirmed sign-out swaps the screen through the
+ * session listener. */
+async function onLogout(): Promise<LogoutResult> {
+  try {
+    await logout();
+    return { status: "signedOut" };
+  } catch (err) {
+    const detail =
+      err instanceof ApiError && err.detail !== null
+        ? err.detail
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    return { status: "refused", detail };
+  }
+}
+
+/** Boot's session gate (m8 T3): no session = the login view; a stored
+ * session is VERIFIED against the edge before the shell loads — the
+ * token may be dead (revoked, gateway restarted) and the roster's level
+ * may have moved since it was minted. Verification IS the me() call,
+ * and its answer is the role's source of truth, not the stored copy. */
+async function bootSession(root: HTMLElement): Promise<void> {
+  if (currentSession() === null) {
+    showLogin(root);
+    return;
+  }
+  try {
+    const identity = await me();
+    setRole(roleFromLevel(identity.level));
+    await load(root);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      // The stored token is dead. me() is auth-family, so client.ts's
+      // 401 hook does not fire for it — the death is named HERE: sign
+      // out (the listener swaps the login view onto the screen).
+      signOut();
+      return;
+    }
+    // Anything else (edge down, 503) is a broken surface, not a dead
+    // session: the error state, with a retry that re-runs this gate.
+    showError(root, err, () => void bootSession(root));
+  }
 }
 
 /** The perception-health load: the doc, or the honest gap. This one
@@ -132,6 +270,7 @@ async function load(root: HTMLElement): Promise<void> {
       onDevicesRefresh: reloadDevices,
       onDevicesMailboxRefresh: reloadDevicesMailbox,
       onNameWrite: writeName,
+      onLogout,
     };
     rerender = () => {
       // Role changed: re-render under the cached data. If the data went
@@ -147,6 +286,12 @@ async function load(root: HTMLElement): Promise<void> {
     lastData = null;
     rerender = null;
     setDevices(null);
+    // A dead session signed us out mid-load: client.ts's 401 hook
+    // already fired and the session listener swapped the login view
+    // onto the screen. showError would clobber it — and "Could not
+    // reach the twin" is the wrong story for a revoked session. The
+    // login view owns the screen; stay out.
+    if (currentSession() === null) return;
     showError(root, err, () => void load(root));
   }
 }
@@ -242,7 +387,19 @@ function boot(): void {
   // from the last good data (O3). The unsubscribe is never needed — the
   // subscription dies with the page.
   onRoleChange(() => rerender?.());
-  void load(root);
+  // m8 T3: the session listener. A dead session (client.ts's 401 hook,
+  // or a confirmed sign-out) swaps the login view onto the screen — the
+  // shell's state comes down first, the same discipline as showError.
+  // Sign-in is NOT handled here: doLogin/bootSession own that flow
+  // (setRole + load), so the listener only ever answers the null arm.
+  onSessionChange((session) => {
+    if (session !== null) return;
+    lastData = null;
+    rerender = null;
+    setDevices(null);
+    showLogin(root);
+  });
+  void bootSession(root);
 }
 
 boot();
