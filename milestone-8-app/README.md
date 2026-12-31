@@ -29,9 +29,9 @@ store and the bridge are INJECTED into `gateway.serve()` (dependency
 injection), never imported by `gateway.py` — the m6 AST whitelist test
 stays green, untouched.
 
-Gate status (2026-12-31): **T1 built** (sign-off pending) · **T3 signed
+Gate status (2026-12-31): **T1 signed off** (Mike) · **T3 signed
 off** (Mike — login, roster, lockout guard, refusal screen, bell, the
-permissions table) · **T2 next** (the broker lane) · T4 independent ·
+permissions table) · **T2 building** (the broker lane) · T4 independent ·
 T5 rides the infrastructure touches.
 
 The T3 login surface, Mike's first look (2026-12-31): the role switcher is
