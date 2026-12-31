@@ -29,6 +29,11 @@ store and the bridge are INJECTED into `gateway.serve()` (dependency
 injection), never imported by `gateway.py` — the m6 AST whitelist test
 stays green, untouched.
 
+The T3 login surface, Mike's first look (2026-12-31): the role switcher is
+gone — username-only, and the edge's refusals render verbatim.
+
+![T3 login surface — the username-only sign-in card on the dark shell](./assets/milestone-8-app_login.png)
+
 ## How to run
 
 Once the gates land: `run/dev.sh` brings up the full stack (twin :8799,
