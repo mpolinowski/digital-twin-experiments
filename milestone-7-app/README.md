@@ -82,6 +82,214 @@ own output; the audit lane is where the app's only writes — human-approved
 ack/resolve decisions — terminate). The canonical log is byte-identical
 after every decision; that is the gate, not a hope.
 
+## Gate shots
+
+One run of the surface per gate, re-taken 2026-12-31 after the `--sim-root`
+/ 503 fixes. The [verification log](MISSION.md#verification-log) pins what
+each shot proves; these captions say what is on screen.
+
+### O1 — the shell knows no domains
+
+![The operator shell at boot — devices sidebar, KPI strip, doorway tabs, shop-floor plan](./assets/milestone-7-app_o1_shell.png)
+
+The shell at boot: devices-tree sidebar with placed sensors and their live
+read-outs, the KPI strip, doorway tabs, and the floor plan — every number a
+pure render of what the edge delivered, nothing hardcoded.
+
+![Perception health and the modeled energy KPI](./assets/milestone-7-app_o1_energy_health.png)
+
+The O1 scope-change evidence: perception health names CAM-224 offline with
+its silence threshold and the stale `ingest/1` schema stamp — "the legacy
+era is named, never hidden" — beside the modeled energy KPI. Shot against
+the pre-redesign shell; the routes it evidences are unchanged.
+
+### O2 — the floor and its detail
+
+![The floor mid-shift — 20 units on floor, throughput per station](./assets/milestone-7-app_o2_floor.png)
+
+The floor mid-shift: units moving through canning and packing, throughput
+bars per station, cold store in band — the m2 lift over `/v1/layout`, now
+behind the gateway's RBAC edge.
+
+![P1 unit detail — status facts and the plan-vs-actual curve](./assets/milestone-7-app_o2_p1.png)
+
+P1: the unit's status facts beside the plan-vs-actual curve over
+boundary-named steps — the curve the `--sim-root` fix restored — with
+"Plan held" where the fold's findings and deltas are both empty.
+
+![P2 zone pop-up — CANNING plan, key figures, temperature pills](./assets/milestone-7-app_o2_p2.png)
+
+P2 on CANNING: zone plan, key figures, and station-temperature pills that
+fill only where telemetry exists — the log records temperature for the cold
+store alone, and the empty pills say so instead of inventing series.
+
+![P8 traceability — lot list beside the selected box's step trace](./assets/milestone-7-app_o2_p8.png)
+
+P8: the lot list beside BOXOUT-4's trace — step, in, out, QC-pass chips,
+can ids — the record read backwards from a unit.
+
+### O3 — roles, absent not hidden
+
+Same data under three rungs, switched in the header with no reload and no
+refetch — a refetch would lie about why the surface changed.
+
+![Viewer rung — read-only surface, violations in the gates rail](./assets/milestone-7-app_o3_viewer.png)
+
+Viewer: the read-only surface at a scrubbed clock — live-lane gate failures
+in the gates rail, no write controls anywhere.
+
+![Operator rung — the same data plus the order surface](./assets/milestone-7-app_o3_operator.png)
+
+Operator: the same read-only data with the Orders tab live — the rung O4's
+ack/resolve write path lands on.
+
+![Engineer rung — Manage devices, Users and Simulator nav appear](./assets/milestone-7-app_o3_engineer.png)
+
+Engineer: the configure additions appear — Manage devices, Users, Simulator
+nav and per-device wrench icons. Absent-not-hidden: the lower rungs simply
+don't carry them, never show them greyed.
+
+### O4 — alarms are the only writes
+
+![P9 behind the bell — live-lane gate failures as actionable rows](./assets/milestone-7-app_o4_bell_p9.png)
+
+P9, the bell's only surface: the live lane's gate failures as rows with Ack
+and Resolve — the gateway's narrow write path — the first row already acked
+and its Resolve spent.
+
+![The audit lane — acks and approves, newest-first](./assets/milestone-7-app_o4_logs.png)
+
+The audit lane: where the app's only writes terminate. Time, actor, target,
+action, origin — actor and origin rendered from the record (human), never
+invented.
+
+![P5 maintenance — open gate failures as tasks, WHEN empty](./assets/milestone-7-app_o4_p5.png)
+
+P5: the live lane's open gate failures as maintenance tasks; the WHEN column
+is honestly empty — scheduling arrives with a later gate, and the surface
+carries that note rather than a fake date.
+
+![P7 event log — plain-language rows, actor column "—"](./assets/milestone-7-app_o4_p7.png)
+
+P7: canonical events newest-first in plain language; the actor column reads
+"—" because the log carries no actor field — named, never filled.
+
+### O5 — insights cite, or they don't render
+
+![Quality fold — banded charts with the contract's threshold lines](./assets/milestone-7-app_o5_quality.png)
+
+The quality fold: scored gates on banded charts with the contract's own
+threshold lines, boolean gates counted below — a pass/fail on a banded axis
+is a data lie, so the two never share a scale.
+
+![AI panel — scoped object and task, inert assistant seam](./assets/milestone-7-app_o5_ai_panel.png)
+
+The AI panel scoped and honest: object + task pickers with a pre-seeded
+prompt, an inert "Open in AI Assistant" seam, unbanded models counted and
+never plotted, and the findings strip's empty state named.
+
+![Ask the factory — a grounded answer with EV citation chips](./assets/milestone-7-app_o5_ask_answered.png)
+
+A grounded answer: the shift summarised from the twin's own data, every
+claim carrying `[EV-…]` chips — and the one thing clearly off (the 0/27
+cold-chain probe) named with its evidence rows.
+
+![P7 opened by a citation click — the log at the cited event](./assets/milestone-7-app_o5_p7_deeplink.png)
+
+The citation deep-link: clicking an EV chip opens P7 at exactly the cited
+event — the pack and inspection rows in the log's own words.
+
+![ADVISORY recommendations — advice, never orders](./assets/milestone-7-app_o5_recs_approved.png)
+
+ADVISORY recommendations: advice, never orders — each rec cites its evidence
+row, and approval lands in the audit lane; nothing executes.
+
+![The audit lane after approval — ADVISORY approves beside the acks](./assets/milestone-7-app_o5_logs_approve.png)
+
+The audit lane after approval: the ADVISORY approves sit beside O4's acks —
+one lane, append-only, nothing overwriting anything.
+
+### O6 — the lane is named, always
+
+The header's lane pill is the surface's lane switch — green LIVE for the
+physical fold, amber SIM for the sim lane, naming itself after the running
+scenario. Both lanes appear below, each shot's pill naming the fold it
+read; the verification log pins what each proves.
+
+![The physical lane at rest — LIVE pill, scrubbed clock](./assets/milestone-7-app_o6_physical_lane.png)
+
+The physical lane: LIVE pill, scrubbed clock, gates rail quiet — the lane
+the surface defaults to, named in the header every time.
+
+![P1 on the physical lane — plan-vs-actual with unit-step markers](./assets/milestone-7-app_o6_p1_curve_physical.png)
+
+P1 on the physical lane: plan-vs-actual with unit-step markers on the
+boundary-named axis, plan held where the fold's findings are empty.
+
+![P1 on the sim lane — the scenario's named gap, no invented chart](./assets/milestone-7-app_o6_p1_scenario_named_gap.png)
+
+P1 on the sim lane, amber pill: plan-vs-actual for a sim-era unit over the
+boundary-named steps, and the scenario's gap named in words — "Plan held —
+the fold's findings and deltas are both empty" — never drawn as a chart
+that isn't there.
+
+![P7 on the sim lane — every row wearing its SIM source chip](./assets/milestone-7-app_o6_p7_sim_chip.png)
+
+P7 on the sim fold: every row carries its amber `SIM` source chip — the
+log's own statement of where it came from — including the vision-inspection
+rows in the sim fold's schema (colour/damage/discolouration/size) and the
+BOXOUT-3/4 pack rows. Behind the modal, the shop floor names the sim
+lane's honest limit: findings are physical-lane only.
+
+![The Simulator, Engineer-only — the m5 artifacts as rows](./assets/milestone-7-app_o6_sim_menu.png)
+
+The Simulator, Engineer-only: the m5 artifacts as rows — scenario, problem
+group, the question it asks, event count, state. The edge serves files here
+and folds no math.
+
+![The what-if report — injected fault, run summary, SIM- citation chips](./assets/milestone-7-app_o6_whatif_report.png)
+
+The what-if report at depth two: the scenario's injected fault (quality at
+0.25×, window 130–160 min), its run summary, and citation chips carrying
+`SIM-` ids — a what-if, named as such, never contaminating what-did.
+
+![The sim lane named — amber SIM pill and P9's named gap alone](./assets/milestone-7-app_o6_sim_p9_named_gap.png)
+
+The sim lane, named: amber SIM pill, bell quiet, and P9 rendering its named
+gap alone — the edge serves alarms and audit on the physical lane only, and
+the surface says so rather than faking a count.
+
+### O7 — devices are onboarded by a human
+
+![P10 device detail — profile, point, read-out, history sparkline](./assets/milestone-7-app_o7_p10_readout.png)
+
+P10: profile, room, point, version, and the live read-out with its history
+sparkline; Remove's note names the discipline — the journal is masked, never
+rewritten, and a re-placement is a new item.
+
+![P11 configuration — the rule doc on a base version, inert notify](./assets/milestone-7-app_o7_p11_config.png)
+
+P11: the rule doc as JSON on a base version — a stale write is refused by
+the edge — and notify recipients present-but-inert: no notifier exists, and
+the form says so rather than implying delivery.
+
+![P12 the pool — discovered devices beside assigned ones](./assets/milestone-7-app_o7_p12_pool.png)
+
+P12: discovered devices beside assigned ones — onboarding is a human act,
+and profiles are authored in the repo; the UI binds existing ones only.
+
+![P12 mid-binding — metric to primitive with the inferred-datatype chip](./assets/milestone-7-app_o7_p12_binding.png)
+
+P12 mid-binding: metric → primitive with the inferred-datatype chip
+(`float · degC`, inferred float) — datatype rides discovery; the fold infers
+it and never creates a binding from a guess.
+
+![P13 users — versioned roster, add-user form, notifications inert](./assets/milestone-7-app_o7_p13_users.png)
+
+P13: the roster on a versioned base (stale writes refused), the add-user
+form, and notifications rendered DEACTIVATED — present-but-inert, carrying
+no behaviour and never implying delivery.
+
 ## Run it
 
 **Dev loop** — the way to see it work. Starts the twin, the live feed, the

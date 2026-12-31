@@ -27,8 +27,8 @@
 > fold, file-driven floor plans — is described in the **Milestone 8
 > pickup brief** below, ready for the next session. What's left for m7
 > is all Mike's: sign-offs, the Exit walkthrough (staging picked — the
-> live-feed ack path), the README row, the sim retest, the O7 PNGs, the
-> windowed-throughput ruling, and the PAT scrub.
+> live-feed ack path), the README row, the sim retest, the O7 PNGs, and
+> the windowed-throughput ruling.
 
 ---
 
@@ -1367,10 +1367,12 @@ knob) — revisit only if the dynamic import fights the gate.
 The standing list narrows to what only Mike can do (2026-12-30, end of
 session): O1–O7 sign-offs, the Exit walkthrough (staging picked — the
 live-feed ack path), the root README row, the simulator retest (item 8
-above), the 10 untracked O7 PNGs, the windowed-throughput ruling
-(item 4's (a)/(c)), and the leaked-PAT scrub/rotate in the separate
-`DTOps-devops-digital-twin` checkout (flagged 2026-12-30 — his action,
-not this repo's). The flagged decisions are dispositioned: #1 built,
+above), the 10 untracked O7 PNGs, and the windowed-throughput ruling
+(item 4's (a)/(c)). The leaked-PAT scrub (flagged 2026-12-30) was
+dropped 2026-12-31 — Mike's ruling: the PAT lives only in the separate
+`DTOps-devops-digital-twin` reference checkout; nothing from that tree
+was copied into this repo, so there is nothing to scrub here. The
+flagged decisions are dispositioned: #1 built,
 #2 closed, #3 → m8 login cluster, #6 parked (TODO.md, gitignored), #7
 accepted, #8 dispositioned (a closed / b → m8 / c built), #12's
 recipient tail built. None of Mike's remaining items is discharged by
@@ -1449,10 +1451,12 @@ is all Mike's:
    in `assets/` uncommitted; Mike's standing call: he updates them when
    the UI is final (O7's note 1: three were stale/black frames under
    swiftshader).
-6. **Leaked-PAT scrub/rotate** — a GitHub PAT sits in
-   `DTOps-devops-digital-twin/config.json.twbs.bootstrap` (separate
-   checkout; flagged 2026-12-30). Mike's action: rotate the token, then
-   scrub the file. Not this repo's tree.
+6. **Leaked-PAT scrub/rotate — CLOSED 2026-12-31, dropped from the list.**
+   Mike's ruling: the PAT sits only in the separate
+   `DTOps-devops-digital-twin/config.json.twbs.bootstrap` reference
+   checkout; nothing from that tree was copied into this repo, so there
+   is nothing here to scrub. (Rotation there, if he wants it, is off
+   this list.)
 7. **m8 sequencing nod** — Exit-first recommended; the pickup brief is
    written either way.
 

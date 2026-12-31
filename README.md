@@ -431,10 +431,11 @@ O1–O6 are built; each gate closes on Mike's sign-off, never
 self-certified. The **Exit** — a non-technical walkthrough — is the only
 gate left.
 
-![The operator shell — sidebar, KPI strip, doorway tabs](milestone-7-app/assets/milestone-7-app_o1_shell.png)
+![The operator shell — devices-tree sidebar, KPI strip, doorway tabs](milestone-7-app/assets/milestone-7-app_o1_shell.png)
 
-The shell at boot: sidebar nav, KPI strip, doorway tabs — every number a
-pure render of what the edge delivered, nothing hardcoded.
+The shell at boot: the devices-tree sidebar (rooms folded, placed sensors
+with live read-outs), KPI strip, doorway tabs — every number a pure render
+of what the edge delivered, nothing hardcoded.
 
 ![The floor — the m2 Babylon lift over /v1/layout](milestone-7-app/assets/milestone-7-app_o2_floor.png)
 
