@@ -50,8 +50,19 @@ function showError(root: HTMLElement, err: unknown, onRetry: () => void): void {
   root.replaceChildren();
   const box = document.createElement("div");
   box.className = "error-state";
+
+  // A 403 is NOT an outage: the API answered, and it refused. The
+  // "could not reach the twin" story would send the operator debugging
+  // a healthy stack, and Retry on a policy denial is theater — it
+  // refuses again. The refusal screen names the denial, keeps the
+  // edge's own words verbatim (ApiError.message carries them), and
+  // offers the way out — sign out — instead of the retry loop.
+  // (Mike's walkthrough, 2026-12-31: a viewer bound to a narrow
+  // subject landed here and was told the API was down.)
+  const refused = err instanceof ApiError && err.status === 403;
+
   const title = document.createElement("h1");
-  title.textContent = t("state.error");
+  title.textContent = refused ? t("state.errorRefused") : t("state.error");
   box.appendChild(title);
   const detail = document.createElement("p");
   detail.className = "error-detail";
@@ -59,14 +70,21 @@ function showError(root: HTMLElement, err: unknown, onRetry: () => void): void {
   box.appendChild(detail);
   const hint = document.createElement("p");
   hint.className = "error-hint";
-  hint.textContent = t("state.errorHint");
+  hint.textContent = refused
+    ? t("state.errorRefusedHint")
+    : t("state.errorHint");
   box.appendChild(hint);
-  const retry = document.createElement("button");
-  retry.className = "retry";
-  retry.type = "button";
-  retry.textContent = t("state.retry");
-  retry.addEventListener("click", onRetry);
-  box.appendChild(retry);
+  const action = document.createElement("button");
+  action.className = "retry";
+  action.type = "button";
+  if (refused) {
+    action.textContent = t("shell.logout");
+    action.addEventListener("click", () => signOut());
+  } else {
+    action.textContent = t("state.retry");
+    action.addEventListener("click", onRetry);
+  }
+  box.appendChild(action);
   root.appendChild(box);
 }
 

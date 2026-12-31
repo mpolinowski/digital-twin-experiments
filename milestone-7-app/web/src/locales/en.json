@@ -49,6 +49,8 @@
     "loading": "Loading…",
     "error": "Could not reach the twin",
     "errorHint": "Check that the API is running (run/dev.sh starts it).",
+    "errorRefused": "The edge refused this surface",
+    "errorRefusedHint": "The API is up — this is a policy denial, not an outage. The signed-in user's subject lacks the grants this dashboard reads; the edge's words are above. Sign in as a user whose subject carries them, or keep this account for the lanes it does.",
     "retry": "Retry",
     "empty": "Nothing to show yet"
   },
