@@ -56,6 +56,45 @@ mosquitto), and `run/twin.db` is the live store, rebuilt from the record
 at any time via `m8-migrate`. Broker/session config rides `.env.example`
 (placeholders only; live values in the gitignored `.env`, never in git).
 
+## Accounts and permissions
+
+An account is a **pair** — one level, one subject — and the two are
+orthogonal axes, not a hierarchy. The **level** decides what the UI
+*offers*; it never authorizes. The **subject** decides what the edge
+*allows* — `policies.json` is the only place authorization lives, and it is
+default-deny. A read is gated by the subject alone; a write lands only when
+the level offers the control *and* the subject grants the action.
+
+**Subjects** — the edge's grants:
+
+| Subject | Reads | Writes | In one line |
+|---|---|---|---|
+| `ops` | all 14 lanes | alarms, devices, users, names | the shift's own console |
+| `analytics` | all but findings + audit | none | the folds, not the verdicts |
+| `contractor` | events, health, telemetry only | none | raw log + liveness |
+| `auditor` | all but kpis | none | the record, not OEE |
+
+**Levels** — the UI's offer, on the rights ladder (m7 `roles.ts`):
+
+| Level | Adds beyond the read-only shell |
+|---|---|
+| `viewer` | — |
+| `operator` | alarm ack/resolve, advisory approve |
+| `engineer` | sim lane, device/user/name writes |
+
+The ladder is inclusive — engineer carries operator's controls, operator
+carries viewer's reads.
+
+The 14 read lanes: health, hierarchy, entities, lineage, machines, events,
+kpis, alarms, findings, audit, telemetry, perception-health, layout, and
+devices — the last carries the roster and the users vocabulary, so a
+contractor (no devices lane) cannot see the roster either. The 4 write
+lanes: alarm decisions, device placements, users, names.
+
+A refusal is information, not an outage: the dashboard names a 403 as a
+policy denial in the edge's own words, and a bell whose scan is refused
+deactivates rather than opening a popup of refusals.
+
 ## Lineage
 
 Patterns borrowed (Apache-2.0): Nexus Edge lineage; CoreUI shell lineage
