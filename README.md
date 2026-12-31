@@ -676,7 +676,7 @@ cd web && npm test                                   # 18 headless tests, ~90 ms
 ```sh
 cd milestone-3-app && uv sync --group dev
 
-uv run pytest tests/ -q                    # 114 passed — no network, no mocks
+uv run pytest tests/ -q                    # all green — no network, no mocks
 uv run milestone-3-app                     # canonical shift → run/events.jsonl
 uv run m3-adapter                          # L2 — live ingestion off the broker
 uv run m3-health                           # L3 — derived health doc
@@ -692,7 +692,7 @@ uv run m3-perception --run-dir test-occ
 ```sh
 cd milestone-4-app && uv sync --group dev
 
-uv run pytest tests/ -q                    # 117 passed — no network, no mocks
+uv run pytest tests/ -q                    # all green — no network, no mocks
 uv run m4-hierarchy check                  # C1 — contract ↔ registry ↔ floor consistency
 uv run m4-hierarchy resolve --events run/events.jsonl
 uv run m4-state                            # C2 — machine state machines + no-drift fold
@@ -714,7 +714,7 @@ docker compose down
 ```sh
 cd milestone-5-app && uv sync --group dev
 
-uv run pytest tests/ -q                    # 36 passed — no network, no mocks
+uv run pytest tests/ -q                    # all green — no network, no mocks
 uv run milestone-5-app                     # physical lane: one cycle, sacred log (sha256-gated)
 uv run m5-sim                              # sim lane: clean baseline → sim-run/
 uv run m5-whatif                           # forward sim: bottleneck / machine down / demand spike
@@ -728,7 +728,7 @@ uv run m5-viewer --run-dir sim-run/whatif-bottleneck --lane sim   # the exit tes
 ```sh
 cd milestone-6-app && uv sync --group dev
 
-uv run pytest tests/ -q                    # 165 passed — no network, no mocks
+uv run pytest tests/ -q                    # all green — no network, no mocks
 
 # R3–R5 — chaos, recovery, versioning
 uv run m6-chaos --run-dir run/chaos --seed 7 --svg run/chaos/timeline.svg
@@ -749,8 +749,8 @@ docker compose down
 ```sh
 cd milestone-7-app && uv sync --group dev
 
-.venv/bin/python -m pytest tests/ -q      # 13 passed — the static server's wire, byte-level
-cd web && npm install && npm test         # 182 headless TS tests (node --test)
+.venv/bin/python -m pytest tests/ -q      # the static server's wire, byte-level — all green
+cd web && npm install && npm test         # headless TS tests (node --test) — all green
 npx tsc --noEmit && npx vite build        # types clean + bundle → web/dist
 cd ..
 

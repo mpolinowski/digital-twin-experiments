@@ -626,6 +626,34 @@ Mike's is at the bottom.
     the restart: set 201 · stale 409 naming the current version ·
     clear 201 · empty name 400 · canonical log untouched (263 lines) ·
     audit sidecar append-only.
+14. **Scotty's post-milestone review — DISPOSITIONED (2026-12-31
+    session; the race was the sole merge blocker — "fix these and I'll
+    sign off"):** (a) **gateway write race — BUILT:** module-level
+    `_WRITE_LOCK` spans fold → decide → `_record_decision`, released
+    before `send_response` (no network I/O under the lock); `_handle`
+    split into a thin router + `_decide_and_land`. Pinned by
+    `test_concurrent_moves_on_one_item_land_one_and_409_the_other`:
+    6 barrier-aligned rounds of two same-`base_version` moves → each
+    round exactly one 201 (v2) + one 409 naming the winner's version.
+    Verified with teeth: 3/3 failures with the lock removed, 5/5 passes
+    with it. (b) **audit sidecar re-parse — BUILT:** stat-cache
+    `(mtime_ns, size)` → fold result; safe because every fold runs under
+    the lock and every append changes size. (c) **web sweep-up — BUILT:**
+    `discovered_skipped` typed `number` (fold emits a count — devices.py:672);
+    `inputs_used[0]` guarded (empty provenance renders the clock alone,
+    never an invented citation); P11 notify picker's `status` declared
+    before the closures that write it (TDZ fix; DOM position unchanged);
+    floor placement 409 auto-refetches the doc through a new
+    mailbox-only seam (`reloadDevicesMailbox` — no re-render, so the
+    banner reporting the refusal survives and the next arm reads the
+    CURRENT version), with an honest note when the recovery itself
+    fails. (d) **stale test counts — FIXED by deletion:** exact figures
+    dropped from both READMEs ("runners are the source of truth";
+    pinning needs CI this repo lacks). (e) **O7 PNGs — DON'T TOUCH:**
+    uncommitted by Mike's standing decision; Scotty's "git add them"
+    overridden. (f) m4/m6 app READMEs still pin old counts (90/84) —
+    noted, outside this review's scope, same treatment next time
+    someone touches them.
 
 ---
 
@@ -1056,8 +1084,9 @@ pickup brief** below. The standing list stays open for now (his word).
 > start can pick it up without re-litigating. **Cluster shape (Mike):
 > SQLite + MQTT/Sparkplug + login are one push** — the DB is where the
 > broker's data lands, login is where the accountability lands. Items
-> 1–3 travel together; 4–8 are independent picks; 9 is conditional —
-> build it only when the cap gap first lights. **Sequencing:** the
+> 1–3 travel together; 4–8 and 10 are independent picks (10 rides
+> alongside the infrastructure work, never standalone); 9 is
+> conditional — build it only when the cap gap first lights. **Sequencing:** the
 > recorded recommendation is Exit m7 first (the Exit evidence rides the
 > jsonl log + audit sidecar; migrating storage mid-Exit would shake it)
 > — Mike's nod still pending, the brief is written either way. The
@@ -1280,6 +1309,18 @@ silent partial.
 loop generalised. Rejected and staying rejected: raising MAX_LIMIT (the
 cap is the guard; raising it just moves the wall), `/v1/kpis` for the
 panels (per-order contract — the KPI strip owns it).
+
+### 10. Babylon bundle split — standing suggestion (deferred, not planned)
+
+**What:** the Babylon engine ships in the main chunk today
+(`vite build` warns past the 500 kB advisory). It works, it's honest,
+and splitting it is pure payload hygiene — never correctness. Preferred
+shape when someone picks it up: a dynamic `import()` of the floor
+package (or just `@babylonjs/core` behind it) so the shell paints
+before the 3D arrives; the import-graph gate must learn the new seam.
+Do it inside m8's infrastructure touches, not as its own milestone.
+Rejected for now: hand-rolling chunk maps (vite/rolldown owns that
+knob) — revisit only if the dynamic import fights the gate.
 
 ### What this brief does NOT carry
 

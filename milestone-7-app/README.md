@@ -26,9 +26,10 @@ Live stack: the shell (sidebar nav, KPI strip, hierarchy navigation), the
 pop-ups P1/P2/P5/P7/P8/P9, the O7 device surfaces (P10 detail, P11 config,
 P12 manage/binding, P13 users), the decisions write path (audit lane;
 canonical log sha256-identical after), cited insights (ask + findings +
-ADVISORY recs), the named sim lane, and the live feed. Tests: **222** web ·
-**13** m7 pytest · **173** m4 · **173** m6 — all green. Two scope changes
-were Mike-approved on top of the original O1:
+ADVISORY recs), the named sim lane, and the live feed. Tests: every suite
+green — the runners are the source of truth; exact counts drift with every
+suite that grows, so none are pinned here. Two scope changes were
+Mike-approved on top of the original O1:
 
 - **Perception-health route** — `/v1/perception-health` on the twin (m4),
   mirrored at the m6 gateway. Action `read:perception` (deliberately *not*
