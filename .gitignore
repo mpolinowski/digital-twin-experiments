@@ -4,3 +4,8 @@ milestone-7-app/UI_REVIEW.md
 # m7 scratch (max_tokens experiment etc.) — Mike's 2026-12-30 ruling:
 # experiment post-session, then delete. Never commit.
 milestone-7-app/TODO.md
+# m8 run artifacts: the live store (twin.db), drills, dev lanes — never
+# committed (the store is a REBUILDABLE projection; the record lives in
+# the canonical log + audit sidecars). dev.sh rides the exception.
+milestone-8-app/run/*
+!milestone-8-app/run/dev.sh

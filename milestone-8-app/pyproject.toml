@@ -1,0 +1,42 @@
+[project]
+name = "milestone-8-app"
+version = "0.1.0"
+description = "Production Readiness: SQLite live store, MQTT/Sparkplug ingestion, login accountability, KPI fulfillment, bundle hygiene"
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    # The sim MQTT publisher + the gateway's broker bridge (T2). The
+    # bridge rides m6's existing dep for the CLIENT discipline (adapter's
+    # MqttSource shell); this package owns the Sparkplug-lifecycle fold.
+    # sqlite3 is stdlib — the live store needs no dep.
+    "paho-mqtt>=2,<3",
+]
+
+[project.scripts]
+milestone-8-app = "milestone_8_app:main"
+# The explicit import step (T1): seeds + sidecars -> run/twin.db,
+# reconciled row-for-row. A step that reports, never a magic side effect.
+m8-migrate = "milestone_8_app.migrate:main"
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    # The stack's integration leg: m8's gates prove twin + gateway +
+    # store TOGETHER (the wire contracts re-run against SQL, the
+    # broker chain lands in SQL), so the test env composes the
+    # siblings — path-sourced, editable, dev-only. Runtime stays
+    # stdlib-only (store.py) + paho (T2 publisher/bridge).
+    "milestone-4-app",
+    "milestone-6-app",
+]
+
+[tool.uv.sources]
+milestone-4-app = { path = "../milestone-4-app", editable = true }
+milestone-6-app = { path = "../milestone-6-app", editable = true }

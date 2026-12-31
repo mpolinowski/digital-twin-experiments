@@ -1,0 +1,650 @@
+# MISSION — milestone-8-app · "Production Readiness"
+
+> **Source of truth for the build.** Consolidates the **Milestone 8 pickup
+> brief** inside `milestone-7-app/MISSION.md` (written 2026-12-30 for the
+> next session) plus every Mike ruling recorded there, into phases, gates, and
+> exit. This is the leg that takes the stack out of PoC shape: **SQLite +
+> MQTT/Sparkplug + login travel together** (Mike's cluster), with the KPI
+> fulfillment fold and the bundle split as independent picks.
+>
+> Every gate is verified against explicit criteria with tool output or
+> Mike's sign-off before it closes. **Never self-certify.**
+>
+> **Status (2026-12-31):** **build started on Mike's word** — he
+> overrode the Exit-first recommendation (the Exit evidence rides the
+> m7 tree's own artifacts and stays intact; the m8 stack is additive).
+> Rulings recorded before the first line of code: **T4 = (a)** — the
+> windowed throughput chart rides WITH the fulfillment fold; **T3 scope
+> addition (Mike-approved)** — full user management with included
+> permissions replaces the viewer/operator/engineer toggle: users added
+> through the UI, the Engineer user protected against lockout (beyond
+> the brief's session layer; recorded in the verification log). Gates
+> close in cluster order T1 → T2 → T3; T4 independent; T5 rides.
+> The scaffold: `pyproject.toml` (uv, py ≥ 3.14, `paho-mqtt>=2,<3` for
+> the T2 lane; sqlite3 is stdlib) + `.env.example` (placeholders only) +
+> `src/milestone_8_app/` + gitignored `run/` artifacts.
+
+---
+
+## Mission
+
+Make the twin **production-shaped** — without breaking a single contract
+m7 shipped. Three things change underneath the surface:
+
+1. **The live store becomes SQL.** All data that comes in — sensor
+   telemetry, display names, placements, users — is held in SQLite. The
+   canonical log stays the immutable record; SQL is the live store and
+   write surface, never a replacement (Mike, 2026-12-30: the import step
+   toward the production app).
+2. **The stack ingests from a real broker.** A Paho MQTT client in the
+   gateway connects under the Sparkplug convention; the sim client
+   publishes sensor lifecycle (NBIRTH/NDEATH/NDATA); the UI still never
+   touches the broker — it keeps consuming `/v1/`, fed by an event stream
+   over the SQL-backed state.
+3. **Every decision lands against a person.** A real session replaces the
+   role switcher; the audit lane's actor becomes the username (bound
+   gateway subject behind it). Mike's framing: *leaving the PoC state,
+   every decision is logged against a username — accountability at the
+   edge.*
+
+**Naming guard (inherited):** the plant is never named — only *"Food
+Processing Plant."*
+
+**Stance shift (named, not silent):** m7's rule *"the app adds no backend
+capability"* was the rule for the **surface** app. m8 IS the backend leg —
+that rule is retired for this milestone. The replacement rule: **every new
+capability is a named, Mike-approved scope change**, lands behind the
+gateway (the stack's only public surface), and follows the mirror
+discipline (m6 mirrors m4; the r1 drift test pins ROUTES ↔ ACTION_MAP
+parity). *"Every surface consumes `/v1/`"* holds — unchanged, absolute.
+
+---
+
+## At a glance — where each brief item lands
+
+| Brief item (m7 MISSION) | Disposition here |
+| :-- | :-- |
+| 1. SQLite single source of truth | **Gate T1** — direction approved |
+| 2. MQTT / Sparkplug lane | **Gate T2** — direction approved; rides T1 |
+| 3. Login + username accountability | **Gate T3** — rides the cluster |
+| 4. KPI: material fulfillment + windowed throughput | **Gate T4** — metric picked by Mike; independent |
+| 5. File-driven floor plans | **Named, not built** — own milestone, later |
+| 6. Ack-triggers-mitigation | **Open scope decision — Mike's call** (named) |
+| 7. Per-placement icons | **Named, not built** — small UI gap, when Mike wants |
+| 8. Simulator retest | **Mike's — immediate**, not a build gate |
+| 9. Cursor-based history seed | **Conditional** — build when `historyTruncated` first lights |
+| 10. Babylon bundle split | **Gate T5** — standing suggestion, rides infrastructure touches |
+
+---
+
+## Where m7 left things (the baseline)
+
+**Landed and verified (all in `milestone-7-app/MISSION.md`'s verification
+log):** O1–O7 built — the operator surface (shell, floor, pop-ups P1/P2/
+P5/P7/P8/P9, cited insights, named sim lanes, the O7 device surfaces P10–
+P13), the decisions write path (audit lane; canonical log sha256-identical
+after), datatype inference at discovery, the display-name override lane,
+the live feed (`m4-live` emitter + `--live-log`, deterministic
+NOMINAL/DRIFT/RECOVERY cycle), the fresh-boot history seed (`af4f0bb`),
+the gateway write lock + sidecar stat-cache (Scotty's review, re-verified
+with teeth), `max_tokens` 4096, the placeholder logo, `.env.example`.
+Suites green at baseline — the runners are the source of truth; exact
+counts are never pinned in docs (REPORT 🧼1's lesson).
+
+**Still Mike's from m7 (none discharged by m8 work):**
+
+1. Sign-offs — O1–O7 + live-feed + roll-in rows.
+2. The Exit walkthrough (staging picked 2026-12-30: ack a live-feed
+   violation — bell → P9 → ack → one audit row) + the root README row.
+3. The simulator retest (brief item 8 — he hit issues 2026-12-30).
+4. The windowed-throughput ruling — (a) build with the fulfillment fold,
+   or (c) defer (T4 carries it; confirm).
+5. The 10 untracked O7 PNGs (standing call: updated when the UI is final).
+6. The **m8 sequencing nod** — Exit-first recommended.
+
+---
+
+## Relation to prior milestones (inherit, don't rebuild)
+
+| From | What this app inherits |
+| :-- | :-- |
+| **m1** (M1–M4) | **The SQL projection pattern, already proven**: `store.py`'s `Store` — canonical jsonl + a deterministic, replay-rebuildable SQL projection keyed by `event_id`, torn-tail quarantine, row reconciliation. `schema.sql` already carries 15 tables (orders · invoices · deliveries · entities · telemetry · findings · emergency_stock · payments · meta …). T1 **lifts this pattern into the live store** — it does not invent from zero |
+| **m3** (L1–L5) | **The Sparkplug lifecycle discipline, already proven**: `source_online`/`source_offline`/`source_gap` records, fail-closed rebirth, gaps named with their window and **never backfilled**, declarative `mapping.json` routing. T2 lifts this discipline to the gateway — the broker lane is the same ear, one layer up |
+| **m4** (C1–C5) | The folds (KPI per-order contract · alarms · devices · energy), the `/v1/` routes, `iter_jsonl` torn-tail discipline, the NBIRTH emitter — whose `emit_birth` docstring **already names** `nbirth/<device>/<metric>` as a placeholder for real `spBv1.0/...` topics, with consumers binding by metric NAME: the convention swap T2 ships touches the fold's input, never its logic |
+| **m5** (S1–S4) | The sim lane + `Recommendation` shape — the sim MQTT client is one more emitter on the same lane-honest discipline; if ack-triggers-mitigation is ever approved, the execution seam rides this shape (named, not built) |
+| **m6** (R1–R5) | **The gateway — the stack's only public surface**: `WRITE_PATHS`, `DECISION_MATRIX`, `_WRITE_LOCK`, `policies.json`, the audit sidecar, the r1 drift test. Plus two things T2 gets to **lift, not invent**: the **paho shell already shipped** (`adapter.py`'s `MqttSource` — a thin paho-mqtt 2.x client, `paho-mqtt>=2,<3` already an m6 dep) and the **dev broker already in the compose stack** (mosquitto, loopback-only anonymous `127.0.0.1:18883`, `persistence false` — the dev stack forgets by design) — the local test target; production hardening is a named seam, not this milestone |
+| **m7** (O1–O7) | The operator surface — the KPI tile swap, SSE consumer, login screen, and Live badge land **in `milestone-7-app/web/`** (the surface is lifted, not rebuilt); `users.json` (username → level → subject) is the login roster; P12's discovered pool is where NBIRTH/NDEATH land; the names override + placement versioning contracts are what T1 must migrate without moving. The stack's data tier — `users.json` / `names.json` / `profiles.json` / `placements.json` — lives in the **m4/m6 trees** (mirror discipline), served via `/v1/` and never read by the browser |
+
+---
+
+## Grounding already recorded (don't re-litigate)
+
+- **The canonical log is sacred.** sha256 `b828439a…` (263 lines) keeps
+  passing before/after **every** m8 write path — the same proof discipline
+  as O4's ack row. SQL is the live store; the log is the record.
+- **RBAC is enforced at the edge.** `policies.json` decides what `/v1/`
+  returns; the UI renders only what arrives — absent, not hidden.
+- **Motion-honest · ADVISORY-only · read-only to ERP · plant never
+  named** — inherited, unchanged.
+- **One data path.** UI → gateway → `/v1/`. The browser never touches a
+  broker, a database, or a log. The broker connection, the SQL store, and
+  the session layer all live **behind the gateway** (Mike's architecture,
+  recorded in the brief).
+- **React: no — closed question.** Vanilla TS shell + package registry;
+  real-time is an SSE (or WebSocket) stream over `/v1/`. A React rewrite
+  is cost without functional gain (Mike's ruling — recorded so it doesn't
+  resurface). If a framework ever belongs here, it's its own milestone.
+- **The timeline stays** (#13(a)) · **names are overrides, never renames**
+  (#13(b), `override ?? layout label ?? device id`) · **decisions
+  terminate at the audit sidecar** (SQL mirrors state; the lane stays the
+  record).
+- **`.env` never enters git.** `.env.example` committed with placeholders
+  only (`2301c63` shipped the camera + broker template); live logins stay
+  in the gitignored `.env`.
+- **The dev broker is loopback-only anonymous by decision** — acceptable
+  ONLY because nothing off-machine can reach it. Remove the loopback bind
+  and the config is wide open; the two decisions stand or fall together
+  (m6 `mosquitto.conf`).
+
+### One grounding correction (recorded, because the brief got it slightly wrong)
+
+The brief says *"the repo has no SQL today, so the DB is greenfield."*
+Half true — and the half that's false matters. **SQL exists and is
+proven**: m1's `Store` projects every event into `plant.db` deterministically
+(replay-rebuildable, `event_id`-keyed, torn-tail hardened), and
+`schema.sql` already carries tables for invoices, payments, deliveries,
+telemetry, findings, and more. m4/m6 mirror `store.py`. **But the shipped
+serving path never opens `plant.db`** — the twin folds from jsonl
+sidecars, the gateway writes sidecars + JSON files, and the stack's data
+tier is JSON (`users.json` / `names.json` / `profiles.json` /
+`placements.json` in the m4/m6 trees). So the
+brief's UI_REVIEW answer ("there is no query language to inject into")
+holds for the serving path — and T1's job is exactly to **wire SQL from
+beside-the-log to beneath-the-log**, lifting the proven projection
+discipline (parameterized access, row reconciliation, rebuild-from-replay)
+rather than starting cold. The DB is greenfield *as a serving store*, not
+as a concept.
+
+---
+
+## Non-negotiables (inherited + new for this leg)
+
+Inherited: sacred log · edge-enforced RBAC · motion-honest · ADVISORY-only
+· read-only to ERP · plant never named · one data path · lane honesty
+(SIM stays SIM) · the only UI writes are human-approved.
+
+New for milestone-8:
+
+1. **SQL never replaces the log.** Every write path that changes state
+   still terminates where it terminates today — decisions in the audit
+   sidecar, the canonical log untouched. The sha gate passes before/after
+   every m8 write path, on every gate.
+2. **Parameterized queries, only.** Mike asked for sanitization;
+   parameterization is the mechanism that does the job — recorded here so
+   his intent is honored and the implementation is right. No
+   string-built SQL anywhere, in any layer. An injection probe
+   (`'; DROP TABLE names; --` as a name value) is stored as inert data
+   and served back verbatim — that's a gate criterion, not a hope.
+3. **Wire contracts move to SQL; behavior doesn't.** The O7 wire tests
+   re-run green against SQL: names (set 201 · stale 409 naming the
+   current version · clear 201 · empty 400), placement `base_version`
+   ladder, `users_version`, `inputs_used` provenance. The tests move;
+   the behavior doesn't.
+4. **Broker data is named, never silently dropped.** m3's discipline
+   carries: birth/death → lifecycle records, gaps named with their window
+   and never backfilled, broker-down renders a **named error state** —
+   never a silent fallback, never a confident zero.
+5. **Every decision lands against a person.** Post-login the audit lane's
+   actor is the username, with the bound gateway subject behind it — the
+   subject never disappears from the record. Accountability at the edge.
+6. **`.env` never enters git.** Templates carry placeholders only; a test
+   or a gitignore check proves it at every gate that touches config.
+7. **The UI still consumes `/v1/` only.** Broker, SQL, and sessions live
+   behind the gateway. If a surface needs the broker directly, that's a
+   scope change to flag — not a build step.
+
+---
+
+## Entity map (proposed — reconciled at build, m7-style)
+
+The honest open shape: m8's work is gateway/twin-side, so the m8 package
+hosts the **new machinery**, the gateway seams land in the m6 tree per the
+mirror discipline, and the web changes land in m7's surface. Reconciled in
+the verification log's first rows if the build says otherwise — flagged,
+never silent.
+
+```
+milestone-8-app/
+├── MISSION.md                      # this document — build source of truth
+├── README.md                       # what this app is + how to run it (empty today)
+├── pyproject.toml                  # uv; deps: paho-mqtt — for the sim
+│                                   #   publisher only; the gateway's broker
+│                                   #   client needs NO new dep (m6 already
+│                                   #   carries paho-mqtt>=2,<3); sqlite3
+│                                   #   is stdlib
+├── .env.example                    # extended: broker login + session placeholders
+│                                   #   (committed; live values in gitignored .env)
+├── src/milestone_8_app/
+│   ├── __init__.py                 # CLI entry (pyproject script)
+│   ├── store.py                    # the SQLite live store — schema, migrations,
+│   │                               #   parameterized access, row-count reconciliation
+│   │                               #   (lifts m1's Store discipline)
+│   ├── migrate.py                  # jsonl/JSON → SQL import step: names,
+│   │                               #   placements, users, discovery — explicit,
+│   │                               #   reconciled, never a side effect
+│   ├── sparkplug.py                # gateway-side broker client + NBIRTH/NDEATH/
+│   │                               #   NDATA lifecycle fold (m3 discipline, one
+│   │                               #   layer up) + the SQL write path
+│   ├── session.py                  # login → per-user token; revoke; the
+│   │                               #   username→subject binding the audit lane reads
+│   └── publisher.py                # the sim MQTT client — publishes sensor topics
+│                                   #   under the Sparkplug convention (JSON for the
+│                                   #   PoC); m4-live's sibling, lane-honest
+├── tests/                          # pytest — store/migration/bridge/session gates
+└── run/                            # twin.db + dev artifacts (the run-artifact family)
+
+milestone-6-app/  (gateway seams — mirror discipline, r1 drift test keeps parity)
+├── deploy/gateway/gateway.py       # Paho client mount + session endpoint + SSE route
+└── api/policies.json               # session actions — own actions, default-deny
+
+milestone-7-app/  (the surface — lifted, not rebuilt)
+└── web/src/                        # KPI tile swap + fulfillment chart (T4) ·
+                                    #   SSE consumer (T2) · login screen (T3) ·
+                                    #   Live badge (T2) · bundle split (T5)
+```
+
+**Ports (dev topology, inherited + extended):** twin :8799 · gateway
+:8798 · Vite :5173 · dev broker :18883 (loopback-only, m6's). The broker
+already rides m6's one-command compose stack (broker + twin + gateway +
+consumer); `run/dev.sh` brings up the rest. m8's `run/dev.sh` reuses the
+topology — one command family still brings the whole stack up.
+
+---
+
+## Phase gates
+
+One idea at a time. Each gate closes only against explicit criteria —
+tool output or Mike's sign-off, never self-certification. **Cluster order:
+T1 → T2 → T3** (the DB is where the broker's data lands; login is where
+the accountability lands — Mike's cluster shape). **T4 is independent**
+(shippable any time after Exit). **T5 rides the infrastructure touches**
+(never standalone).
+
+### T1 — SQLite: the live store becomes SQL
+
+**One idea:** state lives in SQL beneath the log — same wire, same
+contracts, same sacred sha.
+
+*Lands:* brief item 1, direction approved 2026-12-30. The import step
+toward the production app.
+
+- [ ] One SQLite file in the run-artifact family (`run/twin.db`?),
+      schema versioned like the JSON docs (`schema: "sqlite/1"`).
+- [ ] **Explicit import step** from the jsonl sidecars + JSON files
+      (`names.json`, `placements.json`, `users.json`, the discovery
+      sidecar) with **row-count reconciliation** — the migration is a
+      step that reports, not a magic side effect.
+- [ ] **Parameterized queries only** — every access path, every layer.
+- [ ] The live surface reads **names / placements / users** from SQL with
+      **byte-identical wire behavior**: the O7 wire tests re-run green —
+      names (set 201 · stale 409 naming the current version · clear 201 ·
+      empty 400), placement `base_version` ladder, `users_version`,
+      `inputs_used` provenance.
+- [ ] **Names resolution order preserved**: `override ?? layout label ??
+      device id` (#13(b)) — the override layer stays above whatever the
+      store holds; one fact, one truth.
+- [ ] **Decision writes still terminate at the audit sidecar** — SQL
+      mirrors state; the lane stays the record of decisions.
+- [ ] **Canonical sha unchanged across a full session** — `b828439a…`
+      verified before/after every write path, same as O4.
+
+*Evidence:* row-count reconciliation output · O7 wire tests re-run green
+against SQL (names + placements + users) · injection probe round-trip
+(`'; DROP TABLE names; --` stored inert, served verbatim) · sha256
+before/after a full session · replay-rebuild check (fresh DB from the log
+reproduces the store — m1's `Store` discipline, pinned).
+
+**Open question (Mike's, recorded so it doesn't leak in):** **invoices /
+bills are new data *sources*** — the m1 schema already projects an
+`invoices` table from the 12-step cycle's `invoice_issued` event, but an
+*external* invoice/bill feed has no named source yet. Their schema is
+designed **when the first invoice source is named**; T1 ships the store +
+the migrated classes without them.
+
+### T2 — MQTT / Sparkplug lane: the stack ingests from a real broker
+
+**One idea:** sensors arrive over the wire under named lifecycle — and
+the floor moves without a page reload. Rides T1: the broker's data needs
+a home.
+
+*Lands:* brief item 2, direction approved. The PoC connects to the real
+world.
+
+- [ ] **Broker config via `.env.example`** (committed; placeholders only)
+      — any broker can be pointed at; the **INSTAR camera broker is the
+      test target** (Mike, 2026-12-30). The m6 dev broker (loopback-only
+      mosquitto) stays the local default.
+- [ ] **Paho MQTT client in the gateway** — the broker connection lives
+      at the stack's only public surface, not in the twin. Not greenfield:
+      m6's `adapter.py` already ships the thin paho-mqtt 2.x shell
+      (`MqttSource` — connect, narrow-subscribe, feed the pipeline, with
+      backoff reconnect), and `paho-mqtt` is already an m6 dep. The
+      gateway client is the same discipline one layer up, riding the
+      existing dep.
+- [ ] **The sim client publishes sensor topics under the Sparkplug
+      convention** — NBIRTH / NDEATH / NDATA lifecycle; **JSON encoding
+      for the PoC**, protobuf (Sparkplug B's native encoding) when real
+      devices arrive — named seam, not built. The camera itself won't
+      speak Sparkplug — the broker is the test target and the sim client
+      supplies the sensors. **Named, not hidden.** The topic convention
+      swap is pre-answered by m4's `emit_birth`: consumers bind by metric
+      NAME, so real `spBv1.0/...` topics replace the placeholder shape
+      without touching the fold.
+- [ ] **What arrives lands in SQL** (T1) — gateway-writes-to-SQL is the
+      bridge's only write path; the canonical log is untouched.
+- [ ] **Lifecycle is m3 discipline**: NBIRTH/NDEATH land in the
+      **discovered pool (P12 renders them)**; gaps named with their
+      window, never backfilled; broker-down renders a **named error
+      state** — never a silent fallback, never a confident 0.
+- [ ] **Real-time over SSE on `/v1/`** — the floor updates without a page
+      reload; the **UI never touches the broker**. "Every surface
+      consumes `/v1/`" holds.
+- [ ] **O6's green "Live" badge lands honestly here** — it presumes a
+      per-source lifecycle the read-only edge does not model today; with
+      the broker's lifecycle folded at the gateway, the badge can say
+      "running" (flag #8b discharged).
+- [ ] **Lane honesty holds end to end**: broker-fed sim sources keep
+      their lane identity; `SIM-` ids and `source:"sim"` stay visible
+      where they are today.
+
+*Evidence:* the full chain live — sim client → broker → gateway → SQL →
+SSE → floor updates without reload (recording or screenshot sequence) ·
+NBIRTH/NDEATH visible in P12 · broker-kill drill: named error state, gap
+recorded with its window, clean resume after restart, **no silent
+fallback** · Live badge screenshot · canonical sha256 untouched ·
+`.env` never in git (gitignore check).
+
+**React: no — closed question** (rationale in "Grounding"; Mike's ruling,
+recorded so it doesn't resurface).
+
+### T3 — Login + username accountability: decisions land against a person
+
+**One idea:** the session carries the user; the edge decides per user;
+the audit lane names a human.
+
+*Lands:* brief item 3 — the cluster's third piece. Mike's framing: every
+decision is logged against a username — accountability at the edge.
+
+- [ ] **Gateway session endpoint**: login → per-user token; logout
+      revokes. The roster is already there (`users.json` — every user
+      binds to one gateway subject); the session/authn layer is what's
+      new. The brief's verdict on rolling it in now: *a half-rolled
+      login is worse than a clean deferral* — this gate is the clean
+      build.
+- [ ] **The surface presents a login screen instead of the role
+      switcher**; the role comes from the session, bound through
+      `users.json` (username → level → gateway subject).
+- [ ] **Per-user subject swap at request time** — O3's flag #3 discharged:
+      the edge decides per user, not per UI claim. Roles stop being UI
+      scope.
+- [ ] **The audit lane's actor becomes the username** (bound subject
+      behind it) — m7's "Username on resolved rows" ask, built. The
+      subject never disappears from the record.
+- [ ] **Revoked token → 401 at the edge, named** — the denial log says
+      why, same discipline as m6's existing denials.
+- [ ] **Viewer fail-closed default survives** — `registry/roles.ts`
+      unchanged in substance; no logged-in state can grant more than the
+      session's binding.
+
+*Evidence:* login → decision → audit lane shows the **username** (subject
+beside it) · revoked token → named 401 · role-scoped surface per user
+(two users, two levels, same clock) · fail-closed test green · canonical
+sha untouched.
+
+**The smaller fallback step (recorded, only if Mike wants named users
+before Exit):** bind the role switcher to `users.json` — pick a user →
+the surface renders their level; the per-user subject swap stays a named
+scope change. Default per the brief: the full session rides the cluster.
+
+### T4 — KPI: material fulfillment + the windowed throughput chart
+
+**One idea:** the KPI strip measures something real, computed by the
+backend, where the eye lands. Independent of T1–T3 — shippable any time
+after Exit.
+
+*Lands:* brief item 4, **metric picked by Mike (2026-12-30)**: material
+fulfillment.
+
+- [ ] **The modeled Energy Today tile is replaced** (Mike's word:
+      *replace*) — a backend-computed **material fulfillment: boxes
+      shipped at the gate ÷ boxes received**. The `box_in`/`box_out`
+      counts already flow through the log's vocabulary; the fold is new
+      math, so it's **basis-declared per Q2's discipline** — the tile
+      says what it measures where the eye lands.
+- [ ] **Computed from the fold, never the client** — the web renders what
+      arrives; a UI-side count is duplicate math, and two sources of
+      truth for one fact is how numbers drift (rejected in m7, stays
+      rejected).
+- [ ] **The single-order contract is honored** — the m4 KPI fold raises
+      loudly on a second order id; material fulfillment works inside the
+      declared contract. An incoming/shipped-orders *ratio* needs an
+      order stream — a separate emitter scope decision, **named so it
+      doesn't leak in**.
+- [ ] **The same ruling covers the windowed throughput chart** (roll-in
+      Main 4): backend fold + a banded timeseries on §5's grammar with
+      the 24 h / 6 h / 1 h / 30 m / 10 m / 1 m selector — **if** Mike's
+      (a)/(c) ruling is (a). If it's still open or (c): the chart defers
+      and the fulfillment tile stands on its own approval. **Confirm
+      which** (Open decisions).
+
+*Evidence:* the fulfillment tile live, computed from the fold (a client-
+compute probe fails) · `basis` honest in the payload · web + m4 tests
+green (the energy tile's tests move with it, not deleted) · windowed
+chart on §5's grammar if (a) · canonical sha untouched.
+
+### T5 — Payload hygiene: the Babylon bundle split
+
+**One idea:** the shell paints before the 3D arrives. Standing suggestion
+(REPORT ⚡2 — the main chunk reached 1,319 kB and is still growing);
+deferred, not planned — **picked up inside m8's infrastructure touches,
+never as its own milestone.**
+
+- [ ] A dynamic `import()` of the floor package (or just `@babylonjs/core`
+      behind it) splits the engine out of the main chunk.
+- [ ] **The import-graph gate learns the new seam** — a reviewed comment
+      in its ALLOWED_EXTERNAL list, same discipline as `Culling/ray.js`.
+- [ ] **No behavior change**: the floor renders identically (parity
+      oracle green — the position samples stay pinned; live CDP
+      click-through still opens P1/P2/P8), the named render-failure
+      state (`7c25577`) still names itself. (The chart grammar's
+      double-render gate is untouched by a bundle split — it guards
+      geometry purity, not payload.)
+- [ ] Rejected: hand-rolling chunk maps — vite/rolldown owns that knob;
+      revisit only if the dynamic import fights the gate.
+
+*Evidence:* vite build chunk report (main chunk under the advisory; the
+standing warning retired or named) · import-graph gate green · floor
+parity unchanged · web tests green.
+
+---
+
+## Named, not built (carried seams — so they don't leak in)
+
+- **File-driven floor plans** (brief item 5) — **planned, later; own
+  milestone.** Layout read from file at runtime with reload + load-time
+  validation naming violations; the parity oracle's foundation moves with
+  the source of truth (re-based, not broken); multi-floor rides here. The
+  #13(b) override layer stays **above** the file either way — one fact,
+  one truth; never a second name source inside the layout file.
+- **Ack-triggers-mitigation** (brief item 6) — **open scope decision,
+  Mike's call.** Today `approve` records consent in the audit lane — no
+  mitigation runs automatically behind it. If "approve starts the
+  automatic mitigation" is the intent, the gateway would execute the
+  approved action through the lane's write path (m5's `Recommendation`
+  shape is the seed; the execution seam is new). Not built, not assumed.
+- **Per-placement icon choice** (brief item 7) — small UI gap on P11;
+  the icon rides the profile today. Picks up whenever Mike wants it.
+- **Cursor-based history seed** (brief item 9) — **conditional: build
+  when `historyTruncated` first lights**, not before. The scoped upgrade
+  (m4 `max_line` param, page-until-done seed loop, per-type page budget,
+  gateway passthrough pinned by one test) lives in brief item 9 — the
+  shape is scoped now, the build waits for the gap to light.
+- **Simulator retest** (brief item 8) — **Mike's, immediate.** He hit
+  issues 2026-12-30; if it still misbehaves, the suspects in order:
+  scenario menu, lane mailbox (`lane.ts`), what-if fold, P1's named-gap
+  states. Baseline: live stack green.
+- **Invoice/bill sources** — schema designed when the first source is
+  named (Open decisions; T1's note).
+- **Write-primitive actuation** — inherited: the control plane says no by
+  construction; the schema accepts it, the write path needs its own
+  explicit approval.
+- **Notifier engine** — inherited: P11's recipient field records intent;
+  delivery is out of scope until named.
+- **Real Sparkplug B** (protobuf payloads + Tahu clients) — JSON for the
+  PoC; protobuf when real devices arrive. Named seam (T2).
+- **Broker production hardening** — the dev broker is loopback-only
+  anonymous **by decision**; per-listener credentials + TLS is a
+  production seam (m6 named it; m8 does not widen it silently).
+- **m7's out-of-scope list stands unchanged**: dashboard builder UI ·
+  full AI Assistant page · camera video feed serving · admin sub-menus ·
+  threshold/setpoint editing UI · MCP token management · i18n beyond EN ·
+  virtual-to-physical / real ERP writes (always read-only) · mute/snooze.
+
+---
+
+## Exit test (whole app) — the production chain
+
+**One idea:** prove the production shape end to end — on real
+infrastructure, as a real person, without breaking anything that came
+before.
+
+- [ ] **The full chain live**: sim client → broker → gateway → SQL → SSE
+      → the floor updates **without a page reload**; NBIRTH lands in P12;
+      a gapped source is named with its window, never backfilled.
+- [ ] **A logged-in user** (real session, not a switcher) **acks a
+      live-feed violation** — the audit lane shows the **username**, the
+      canonical sha is unchanged, the bell decrements.
+- [ ] **The KPI strip shows material fulfillment** computed from the
+      fold; the windowed chart rides if the ruling is (a).
+- [ ] **Broker kill mid-shift** → named error state, gaps recorded,
+      restart → clean resume, no silent fallback, no invented data —
+      m3's exit test, one layer up.
+- [ ] **The m7 suite re-runs green against the SQL-backed stack** — the
+      wire contracts are byte-identical; the surface never knew the
+      store changed. That's the point.
+- [ ] Mike's walkthrough screenshots land in `assets/`, named
+      `milestone-8-app_*`.
+
+*Evidence:* the chain recording/screenshot sequence · broker-kill drill
+output · sha256 before/after · Mike's sign-off line in the verification
+log.
+
+---
+
+## Success criteria (whole app)
+
+The twin is **production-shaped**: state lives in SQL with the log still
+sacred; sensors arrive over a real broker under Sparkplug discipline with
+honest lifecycle; every decision lands against a person; and every
+contract m7 shipped still holds — same wire, same edge, same lanes, same
+calm surface. The import step toward the production app is done — and
+nothing that worked yesterday changed shape on screen.
+
+---
+
+## Open decisions — what's Mike's
+
+### Carried from m7 (none discharged by m8 work)
+
+1. **Sign-offs** — O1–O7 + live-feed + roll-in rows in m7's verification
+   log; then the root README's m7 row (his last keystroke, per
+   convention).
+2. **The m7 Exit walkthrough** — staging picked (ack a live-feed
+   violation); screenshots `milestone-7-app_exit_*`.
+3. **The simulator retest** — his feedback; suspects ordered if it still
+   misbehaves.
+4. ~~**Windowed-throughput ruling**~~ — **(a), ruled 2026-12-31**: build
+   the windowed chart WITH the fulfillment fold. T4 carries it.
+5. The 10 untracked O7 PNGs — standing call: updated when the UI is
+   final. (The leaked-PAT scrub that used to sit here was dropped
+   2026-12-31 — Mike's ruling: the PAT lives only in the reference
+   `DTOps-devops-digital-twin` checkout; nothing from that tree was
+   copied into this repo, so there is nothing to scrub.)
+6. ~~**The m8 sequencing nod**~~ — **given 2026-12-31**: m8 starts now
+   (the Exit evidence rides the m7 tree's artifacts and is untouched).
+
+### New for m8
+
+7. **Invoice/bill source** — the first named source designs the schema
+   (T1 ships the store without them until then).
+8. **Ack-triggers-mitigation intent** — build the automation (gateway
+   executes the approved action through the lane's write path) or keep
+   consent-only. Named, not assumed.
+9. ~~T3 depth confirm~~ — **Mike's answer (2026-12-31)**: full user
+   management with included permissions replaces the general
+   viewer/operator/engineer toggle — users added through the UI, the
+   Engineer user protected against lockout. A scope addition beyond the
+   brief's session layer; recorded in the verification log.
+
+---
+
+## Conventions (inherited)
+
+- One idea at a time; every gate verified against explicit criteria with
+  tool output or Mike's sign-off — **never self-certify**.
+- The canonical log is never mutated; decisions live only in the audit
+  lane; SQL mirrors state.
+- Motion-honest: values come only from state; nothing fabricated.
+- The plant is never named — only "Food Processing Plant."
+- Web tests: zero-dep `node --test` (in `milestone-7-app/web/`);
+  backend: pytest; python via uv. **Runners are the source of truth —
+  exact test counts are never pinned in docs** (REPORT 🧼1).
+- Screenshots/media → `assets/`, named `milestone-8-app_*`.
+- **Every new backend capability is a named, Mike-approved scope change**
+  landing behind the gateway, with the mirror discipline (m6 mirrors m4;
+  the r1 drift test pins ROUTES ↔ ACTION_MAP parity). m7's "no new
+  backend capability" rule is retired **for this leg only** — the surface
+  app rule still binds m7 and anything that consumes `/v1/`.
+- Nexus Edge lineage: patterns borrowed (Apache-2.0), no code copied;
+  CoreUI shell lineage is MIT. Attribution in README.
+- When a gate closes, add the milestone-8 row to the root README
+  milestone table (Mike's last keystroke).
+
+---
+
+## Verification log
+
+*Filled as gates close — tool output or Mike's sign-off, with dates.*
+
+| Gate | Closed | Evidence |
+| :-- | :-- | :-- |
+| T1 — SQL live store | — | — |
+| T2 — MQTT/Sparkplug lane | — | — |
+| T3 — Login + accountability | — | — |
+| T4 — Material fulfillment (+ windowed chart) | — | — |
+| T5 — Babylon bundle split | — | — |
+| Exit — the production chain | — | — |
+
+---
+
+## Next
+
+1. ~~**Mike's sequencing nod**~~ — **given 2026-12-31**: m8 starts now
+   (Exit-first recommendation overridden; the Exit evidence rides the
+   m7 tree's artifacts and is untouched).
+2. **Then the cluster in order: T1 → T2 → T3.** The DB is where the
+   broker's data lands; the session is where the accountability lands;
+   building the lane before the store would build it twice.
+3. **T4 ships independently** any time after Exit — the metric is picked,
+   the math is declared; it needs no infrastructure beneath it.
+4. **T5 rides the infrastructure touches** — whenever a gate already
+   opens `web/`, the split goes in.
+5. **Nothing gets coded before the nod** — this doc is the plan; the
+   build starts on Mike's word.
+
+*Sources: `milestone-7-app/MISSION.md` — the Milestone 8 pickup brief
+(2026-12-30) + Mike's recorded rulings · `milestone-7-app/REPORT.md`
+(Scotty's re-review, ✅ Ship it) · `ROADMAP.md` §3 (the Sparkplug
+decision) · m1 `store.py`/`schema.sql` (the SQL projection pattern) ·
+m3 `lifecycle.py` (the Sparkplug discipline) · m6 `deploy/` (the gateway
++ dev broker).*
