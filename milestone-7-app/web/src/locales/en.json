@@ -44,9 +44,24 @@
     "cycleUnit": "min/order",
     "wipAge": "Oldest WIP",
     "gatePass": "Gate pass rate",
-    "energy": "Energy today",
-    "energyNoData": "No energy data in the twin yet",
+    "fulfillment": "Material fulfillment",
+    "fulfillmentNoData": "No box traffic in the twin yet",
     "unavailable": "—"
+  },
+  "throughput": {
+    "title": "Throughput",
+    "window24h": "24 h",
+    "window6h": "6 h",
+    "window1h": "1 h",
+    "window30m": "30 m",
+    "window10m": "10 m",
+    "window1m": "1 m",
+    "windowMinutes": "{minutes} min",
+    "seriesReceived": "Received",
+    "seriesShipped": "Shipped at the gate",
+    "empty": "The twin has not computed a throughput fold for this payload yet.",
+    "detail": "Cumulative boxes received and shipped per window — folded by the twin from the canonical log; a flat ramp means the window was quiet, not a dead chart.",
+    "asOf": "As of {at}."
   },
   "health": {
     "title": "Perception health",

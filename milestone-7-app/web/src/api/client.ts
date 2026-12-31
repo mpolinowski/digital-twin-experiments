@@ -151,6 +151,53 @@ export type EnergyFold =
     }
   | { available: false; reason: string };
 
+/** The material-fulfillment fold (m8 T4): boxes shipped at the gate ÷
+ * boxes received, both counted from the canonical log. A union like
+ * energy's — the UI can never read a ratio off a fold that had no
+ * denominator. ``basis`` rides the available arm: the ratio is NOT a
+ * 0..1 fulfillment rate (finished boxes and raw-material boxes are
+ * different units), and the payload says so. */
+export type FulfillmentFold =
+  | {
+      available: true;
+      ratio: number;
+      received: number;
+      shipped: number;
+      basis: string;
+      first_at: string;
+      last_at: string;
+    }
+  | { available: false; reason: string };
+
+/** One bucketed point of the windowed throughput ramp. ``minutes`` is
+ * the elapsed coordinate from the window's start — the fold owns the
+ * timestamp arithmetic, the client draws geometry (T4: the web renders
+ * what arrives, never re-derives a count or a clock). */
+export interface ThroughputPoint {
+  at: string;
+  minutes: number;
+  received: number;
+  shipped: number;
+}
+
+/** One selector window's cumulative ramp: 24 h / 6 h / 1 h / 30 m /
+ * 10 m / 1 m. Bucket counts are adaptive on the backend (every edge
+ * lands on an exact minute); the last point is exactly ``end``. */
+export interface ThroughputWindow {
+  minutes: number;
+  start: string;
+  end: string;
+  points: ThroughputPoint[];
+}
+
+/** The windowed-throughput fold (m8 T4): every selector window in ONE
+ * payload — the client picks a window and draws it; it never refetches
+ * or recomputes. */
+export interface ThroughputFold {
+  as_of: string;
+  windows: ThroughputWindow[];
+}
+
 export interface KpisResponse {
   as_of: string;
   cycle: { per_step: unknown; order: CycleOrderSummary };
@@ -165,7 +212,11 @@ export interface KpisResponse {
     overall: { passed: number; total: number; rate: number };
   };
   oee: OeeFold;
+  /** Energy rides the payload even though the tile moved on (m8 T4):
+   * the m4 sidecar and compute() consumers still read it. */
   energy: EnergyFold;
+  fulfillment: FulfillmentFold;
+  throughput: ThroughputFold;
   events: number;
 }
 

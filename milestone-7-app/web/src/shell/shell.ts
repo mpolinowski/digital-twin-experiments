@@ -42,7 +42,8 @@ import {
   type DevicesRoomNode,
   type RoomLabel,
 } from "../devices.ts";
-import { cycleTile, energyTile, gatePassTile, oeeTile, wipAgeTile, type TileValue } from "../kpi.ts";
+import { cycleTile, fulfillmentTile, gatePassTile, oeeTile, wipAgeTile, type TileValue } from "../kpi.ts";
+import { throughputPanel } from "../charts/throughput.ts";
 import { perceptionRows, schemaLine, summaryLine } from "../perception.ts";
 import { fmtClock } from "../format.ts";
 import { DOORWAYS } from "../doorways.ts";
@@ -410,10 +411,12 @@ function kpiStrip(k: KpisResponse): HTMLElement {
   strip.appendChild(tile(t("kpi.cycle"), cycleTile(k), t("kpi.unavailable")));
   strip.appendChild(tile(t("kpi.wipAge"), wipAgeTile(k), t("kpi.unavailable")));
   strip.appendChild(tile(t("kpi.gatePass"), gatePassTile(k), t("kpi.unavailable")));
-  // Energy: the virtual meter's stream (O1 scope change). The fold's
-  // union decides — numbers with the modeled label, or the reason it
-  // cannot answer. The tile renders whichever arm arrived.
-  strip.appendChild(tile(t("kpi.energy"), energyTile(k), t("kpi.energyNoData")));
+  // Material fulfillment (m8 T4 — Mike's metric, "replace" the modeled
+  // Energy Today tile): the fold's union decides — the ratio with its
+  // counts, or the reason it cannot answer. The tile renders whichever
+  // arm arrived. The energy fold stays in the payload (m4 consumers),
+  // but the strip measures the material, not the modeled meter.
+  strip.appendChild(tile(t("kpi.fulfillment"), fulfillmentTile(k), t("kpi.fulfillmentNoData")));
   return strip;
 }
 
@@ -1042,6 +1045,12 @@ export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbac
   body.appendChild(sidebar(data.hierarchy, data.devices, data.rooms, cb));
   const content = el("div", "content");
   content.appendChild(kpiStrip(data.kpis));
+  // The windowed throughput chart rides WITH the fold (m8 T4 ruling
+  // (a)): same /v1/kpis fetch as the strip, so tile and chart can
+  // never disagree about what the twin said. The panel owns its
+  // selector state (module-level in charts/throughput.ts) — the shell
+  // stays thin.
+  content.appendChild(throughputPanel(data.kpis));
 
   // Dashboard skeleton: doorway tab row + registry panels. The shell knows
   // the chrome and the mount points; what fills the panels is the

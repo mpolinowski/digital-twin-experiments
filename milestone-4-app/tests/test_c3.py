@@ -246,6 +246,231 @@ def test_kpi_scope_guard_is_loud():
 
 
 # ---------------------------------------------------------------------------
+# material fulfillment + windowed throughput (m8 T4) — hand-derived from
+# the log's own box traffic:
+#   07:12  BOXIN-01, BOXIN-02 entity_created            (received = 2)
+#   08:30..08:39  BOXOUT-1..4 pass the packing gate     (first passes)
+#   08:45  BOXOUT-1..4 pass the final gate again        (second passes —
+#          the fold counts a box ONCE, at its first pass)
+# ---------------------------------------------------------------------------
+def test_material_fulfillment_matches_hand_derived_counts():
+    records = _real_records()
+    f = kpi.material_fulfillment(records)
+
+    assert f["available"] is True
+    assert f["received"] == 2          # BOXIN-01 + BOXIN-02 at 07:12
+    assert f["shipped"] == 4           # BOXOUT-1..4, first gate pass
+    assert f["ratio"] == 2.0           # 4 finished boxes / 2 received
+    assert f["first_at"] == "2026-12-25T07:12:00"
+    assert f["last_at"] == "2026-12-25T08:39:00"  # the LAST FIRST-PASS —
+    # the 08:45 final-gate re-passes must NOT move it: a box becomes
+    # shippable once, at its first gate verdict.
+    assert "different units" in f["basis"]   # the caveat rides the payload
+
+
+def _one_order(records):
+    """Stamp the per-order contract onto synthetic records — the loud
+    guard requires exactly one order id present somewhere."""
+    return [(line, {**rec, "payload": {**rec["payload"],
+                                       "order_id": "ORD-2026-0001"}})
+            for line, rec in records]
+
+
+def test_material_fulfillment_zero_denominator_is_unavailable_not_zero():
+    records = _real_records()
+    # BEFORE the first box_in (07:12): no denominator — an honest
+    # "unavailable with a reason", never a fabricated 0.0 ratio.
+    early = kpi.material_fulfillment(records, t="2026-12-25T06:30:00")
+    assert early["available"] is False
+    assert "no denominator" in early["reason"]
+    assert "ratio" not in early
+
+    # With shipped boxes but no received ones, the reason NAMES the
+    # situation instead of hiding behind a zero.
+    shipped_only = _one_order([
+        (1, {"at": "2026-12-25T08:30:00", "event_id": "EV-B1",
+             "type": "entity_created",
+             "payload": {"entity_id": "BOXOUT-9", "kind": "box_out"}}),
+        (2, {"at": "2026-12-25T08:31:00", "event_id": "EV-G1",
+             "type": "inspection_recorded",
+             "payload": {"entity_id": "BOXOUT-9", "gate": "pass"}})])
+    orphan = kpi.material_fulfillment(shipped_only)
+    assert orphan["available"] is False
+    assert "1 box(es) shipped" in orphan["reason"]
+
+
+def test_material_fulfillment_counts_gate_verdicts_not_packing_opinions():
+    # A box_out created but NEVER gate-passed is not shipped; a box that
+    # passes twice counts once. Synthetic, hand-counted.
+    records = [
+        (1, {"at": "2026-12-25T07:00:00", "event_id": "EV-I1",
+             "type": "entity_created",
+             "payload": {"entity_id": "BOXIN-1", "kind": "box_in"}}),
+        (2, {"at": "2026-12-25T08:00:00", "event_id": "EV-O1",
+             "type": "entity_created",
+             "payload": {"entity_id": "BOXOUT-1", "kind": "box_out"}}),
+        (3, {"at": "2026-12-25T08:01:00", "event_id": "EV-G1",
+             "type": "inspection_recorded",
+             "payload": {"entity_id": "BOXOUT-1", "gate": "pass"}}),
+        (4, {"at": "2026-12-25T08:02:00", "event_id": "EV-G2",
+             "type": "inspection_recorded",
+             "payload": {"entity_id": "BOXOUT-1", "gate": "pass"}}),  # again
+        (5, {"at": "2026-12-25T08:03:00", "event_id": "EV-G3",
+             "type": "inspection_recorded",
+             "payload": {"entity_id": "BOXOUT-2", "gate": "fail"}}),
+        (6, {"at": "2026-12-25T08:04:00", "event_id": "EV-O2",
+             "type": "entity_created",
+             "payload": {"entity_id": "BOXOUT-2", "kind": "box_out"}}),
+        (7, {"at": "2026-12-25T08:05:00", "event_id": "EV-G4",
+             "type": "inspection_recorded",
+             "payload": {"entity_id": "BOXOUT-3", "gate": "pass"}}),
+        # A gate pass on an entity that was never CREATED is not box traffic.
+    ]
+    f = kpi.material_fulfillment(_one_order(records))
+    assert f["received"] == 1
+    assert f["shipped"] == 1        # BOXOUT-1 only: passed once, counted once
+    assert f["ratio"] == 1.0
+
+
+def test_material_fulfillment_and_throughput_honor_the_order_guard():
+    two_orders = [
+        (1, {"at": "2026-12-25T07:00:00", "event_id": "EV-1",
+             "type": "entity_created", "payload": {"entity_id": "B-1",
+                                                   "kind": "box_in",
+                                                   "order_id": "ORD-A"}}),
+        (2, {"at": "2026-12-25T08:00:00", "event_id": "EV-2",
+             "type": "entity_created", "payload": {"entity_id": "B-2",
+                                                   "kind": "box_in",
+                                                   "order_id": "ORD-B"}}),
+    ]
+    with pytest.raises(KpiError, match="per-order"):
+        kpi.material_fulfillment(two_orders)
+    with pytest.raises(KpiError, match="per-order"):
+        kpi.throughput_windows(two_orders)
+
+
+def test_throughput_windows_are_cumulative_ramps_on_the_log_vocabulary():
+    records = _real_records()
+    tw = kpi.throughput_windows(records)
+
+    assert tw["as_of"] == "2026-12-25T10:06:00"   # the log's own last stamp
+    assert [w["minutes"] for w in tw["windows"]] == [1440, 360, 60, 30, 10, 1]
+    for w in tw["windows"]:
+        # Adaptive buckets: the largest divisor of the window <= 12, so
+        # every edge lands on an exact minute (no half-minute stamps —
+        # the log's vocabulary is minute-granularity).
+        points = w["points"]
+        assert len(points) == kpi._bucket_count(w["minutes"]) + 1
+        # The last point lands EXACTLY on as_of — the chart's now-marker.
+        assert points[-1]["at"] == w["end"] == tw["as_of"]
+        # The elapsed coordinate is exact integer arithmetic from the
+        # window's start, ending at the full window length.
+        assert points[0]["minutes"] == 0
+        assert points[-1]["minutes"] == w["minutes"]
+        # Cumulative ramps: never decrease, never jump.
+        for prev, point in zip(points, points[1:]):
+            assert point["received"] >= prev["received"]
+            assert point["shipped"] >= prev["shipped"]
+        # Every stamp speaks the log's naive-ISO vocabulary at minute
+        # resolution — an aware "+00:00" suffix would make boundary
+        # string-comparisons a lie, and seconds would invent precision
+        # the log never had.
+        for point in points:
+            assert "+" not in point["at"] and "Z" not in point["at"]
+            assert point["at"].endswith(":00")
+
+    by_minutes = {w["minutes"]: w for w in tw["windows"]}
+    # The 6 h window (04:06 -> 10:06) sees ALL of the box traffic.
+    last6 = by_minutes[360]["points"][-1]
+    assert (last6["received"], last6["shipped"]) == (2, 4)
+    # The last first-pass (BOXOUT-4) is 08:39 — inside the 1 h window
+    # (09:06 -> 10:06)? No: the hour after 09:06 is flat. That flatness is
+    # the honest "nothing happened in this window".
+    last1 = by_minutes[60]["points"][-1]
+    assert (last1["received"], last1["shipped"]) == (0, 0)
+
+
+def test_throughput_window_includes_events_exactly_at_the_start_edge():
+    # 07:12 is exactly 246 minutes before as_of 10:06... but rather than
+    # lean on the real log's arithmetic, assert the boundary directly:
+    # a synthetic window whose start lands ON a received event.
+    records = [(1, {"at": "2026-12-25T10:00:00", "event_id": "EV-I1",
+                    "type": "entity_created",
+                    "payload": {"entity_id": "BOXIN-1", "kind": "box_in"}}),
+               (2, {"at": "2026-12-25T10:29:00", "event_id": "EV-O1",
+                    "type": "entity_created",
+                    "payload": {"entity_id": "BOXOUT-1", "kind": "box_out"}}),
+               (3, {"at": "2026-12-25T10:30:00", "event_id": "EV-G1",
+                    "type": "inspection_recorded",
+                    "payload": {"entity_id": "BOXOUT-1", "gate": "pass"}})]
+    tw = kpi.throughput_windows(_one_order(records), windows=(30,))  # start 10:00
+    w = tw["windows"][0]
+    assert w["start"] == "2026-12-25T10:00:00"
+    # The 10:00 received event sits ON the start edge — inclusive.
+    assert w["points"][0]["received"] == 1
+    assert w["points"][-1]["received"] == 1
+    assert w["points"][-1]["shipped"] == 1
+
+
+def test_fulfillment_and_throughput_speak_one_stamp_vocabulary_on_the_live_lane():
+    # The live lane's stamps are aware with microseconds; the canonical
+    # log's are naive at minute granularity (server._read_log merges the
+    # lanes before any fold sees a record). Comparing the two as TEXT is
+    # the lie _ts exists to prevent: an aware record sorts past its own
+    # naive edge, and a microsecond tail sorts past the window's last
+    # edge and drops out of it. The fold normalizes as it reads, and its
+    # output — first_at, last_at, end, as_of, every point — speaks ONE
+    # vocabulary: naive ISO, at the resolution the record arrived with.
+    records = _one_order([
+        (1, {"at": "2026-12-31T13:59:00", "event_id": "EV-I1",
+             "type": "entity_created",
+             "payload": {"entity_id": "BOXIN-1", "kind": "box_in"}}),
+        (2, {"at": "2026-12-31T14:00:00.128451+00:00", "event_id": "EV-I2",
+             "type": "entity_created",
+             "payload": {"entity_id": "BOXIN-2", "kind": "box_in"}}),
+        (3, {"at": "2026-12-31T14:00:30.500000+00:00", "event_id": "EV-O1",
+             "type": "entity_created",
+             "payload": {"entity_id": "BOXOUT-1", "kind": "box_out"}}),
+        (4, {"at": "2026-12-31T14:01:00.750000+00:00", "event_id": "EV-G1",
+             "type": "inspection_recorded",
+             "payload": {"entity_id": "BOXOUT-1", "gate": "pass"}}),
+    ])
+    f = kpi.material_fulfillment(records)
+    assert (f["received"], f["shipped"]) == (2, 1)
+    assert f["first_at"] == "2026-12-31T13:59:00"
+    # The suffix is stripped, the resolution kept — honest seconds, not
+    # truncated minutes: two readings a minute apart are a fact an
+    # operator can act on.
+    assert f["last_at"] == "2026-12-31T14:01:00.750000"
+    assert "+" not in f["first_at"] and "+" not in f["last_at"]
+    assert "live lane" in f["basis"]   # the basis names the merged stream
+
+    tw = kpi.throughput_windows(records, windows=(10,))
+    w = tw["windows"][0]
+    # The last point's stamp, the window's end and as_of are the SAME
+    # string — the chart's now-marker sits exactly where the fold says
+    # the window ends.
+    assert w["end"] == tw["as_of"] == w["points"][-1]["at"]
+    assert "+" not in w["end"]
+    # The aware-stamped box_in at 14:00:00.128451+00:00 is counted —
+    # text comparison would have dropped it past the naive edges.
+    assert w["points"][-1]["received"] == 2
+    assert w["points"][-1]["shipped"] == 1
+
+
+def test_compute_payload_carries_the_new_folds_and_keeps_energy():
+    # The tile is replaced, the fold stays: m4's sidecar + compute()
+    # consumers still read "energy", so the payload keeps it.
+    records = _real_records()
+    full = kpi.compute(records, _tree())
+    assert "fulfillment" in full
+    assert "throughput" in full
+    assert "energy" in full
+    assert full["fulfillment"]["available"] is True
+    assert len(full["throughput"]["windows"]) == 6
+
+
+# ---------------------------------------------------------------------------
 # the KPI sidecar — append-only, beside the log, log untouched
 # ---------------------------------------------------------------------------
 def test_kpi_sidecar_appends_with_collision_free_ids(tmp_path):

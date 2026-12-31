@@ -5,12 +5,15 @@
 // fold itself raises on multi-order logs), so each tile shows exactly one
 // field the API returned. Nulls render as honest empty states — the shell
 // never substitutes a zero for a fold that declined to compute.
-// Energy rides the same discipline: the fold's union says either
-// available-with-numbers or unavailable-with-reason, and the tile shows
-// exactly the arm that arrived (motion-honest, inherited from m2).
+// Material fulfillment rides the same discipline (m8 T4): the fold's
+// union says either available-with-numbers or unavailable-with-reason,
+// and the tile shows exactly the arm that arrived (motion-honest,
+// inherited from m2). The modeled energy tile is GONE from the strip —
+// Mike's word was "replace" — but the energy fold stays in the payload
+// for the m4 sidecar's consumers.
 
 import type { KpisResponse } from "./api/client.ts";
-import { fmtEur, fmtKwh, fmtMinutes, fmtOee, fmtPct } from "./format.ts";
+import { fmtMinutes, fmtOee, fmtPct } from "./format.ts";
 
 export interface TileValue {
   /** Formatted main value, or null when the twin has nothing to say. */
@@ -64,19 +67,22 @@ export function gatePassTile(k: KpisResponse): TileValue {
   return { value: fmtPct(g.rate), note: `${g.passed}/${g.total} gates` };
 }
 
-export function energyTile(k: KpisResponse): TileValue {
-  const e = k.energy;
-  if (!e.available) {
-    // The fold names the missing piece (no sidecar, no readings, too
-    // early for an as_of). Show that verbatim — same discipline as the
-    // OEE tile: never a zero standing in for a stream that never ran.
-    return { value: null, note: e.reason };
+export function fulfillmentTile(k: KpisResponse): TileValue {
+  const f = k.fulfillment;
+  if (!f.available) {
+    // The fold names the missing piece (no boxes received yet — no
+    // denominator). Show that verbatim — never a zero standing in for
+    // a ratio that was never computed, same discipline as the OEE tile.
+    return { value: null, note: f.reason };
   }
-  // "modeled" is not decoration: the numbers are rated power × observed
-  // state (a virtual meter), and the tile says so where the eye lands.
-  // The fold's full basis string rides in the payload for later pages.
+  // The tile says what it measures where the eye lands (Q2's basis
+  // discipline): the value is the fold's ratio — boxes shipped at the
+  // gate over boxes received — and the counts make the units concrete.
+  // The fold's full basis string (finished boxes and raw-material boxes
+  // are different units; a ratio above 1.0 is possible) rides in the
+  // payload for later pages.
   return {
-    value: fmtKwh(e.kwh),
-    note: `${fmtEur(e.cost_eur)} · peak ${e.peak_kw.toFixed(1)} kW · modeled`,
+    value: `${f.ratio.toFixed(1)}×`,
+    note: `${f.shipped} shipped / ${f.received} received`,
   };
 }

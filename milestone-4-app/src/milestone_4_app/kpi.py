@@ -56,6 +56,39 @@ opens and closes in the same minute) yields ``null`` with a reason, not
 a fabricated 1.0: the twin reports what it knows, including the edges of
 what it knows.
 
+**Material fulfillment** (m8 T4, Mike's metric 2026-12-30) — ``box_out``
+entities that passed an inspection gate ÷ ``box_in`` entities received,
+at time t. "Shipped at the gate" is the gate's verdict (``gate=pass`` in
+``inspection_recorded``), counted once per box at its FIRST pass. The
+ratio is NOT a 0..1 fulfillment rate and does not pretend to be: raw-
+material boxes received and finished boxes shipped are different units
+(the PoC log receives 2 boxes of pineapples, ships 4 finished boxes —
+emergency stock bridges the gap and is not counted as received). The
+basis string carries that caveat into the payload; the tile says what it
+measures where the eye lands. An incoming/shipped-orders RATIO would
+need an order stream — a separate emitter-scope decision, named so it
+doesn't leak in. Both folds read the twin's EVENT STREAM — the canonical
+log plus the live lane when the API is wired to one — and normalize
+every stamp as they read it: the two lanes' stamp vocabularies differ
+(naive, minute-granular vs aware, microsecond), and text-comparing them
+is a lie. The payload's stamps speak ONE naive vocabulary, at whatever
+resolution the records arrived with.
+
+**Windowed throughput** (m8 T4, roll-in Main 4) — the same box traffic
+as cumulative ramps per selector window (24 h / 6 h / 1 h / 30 m /
+10 m / 1 m), one fold for every window so the client never re-derives a
+count: each point carries the cumulative boxes received and shipped
+inside the window, plus its elapsed ``minutes`` from the window's start
+(the client draws geometry, never timestamp math). Bucket counts are
+adaptive — the largest divisor of the window that is at most 12 — so
+every edge lands on an exact minute: the log's vocabulary is
+minute-granularity, and a fold that reports half-minutes invents
+precision the log never had. A flat ramp says "nothing happened in this
+window" — honest, never a fabricated rate. §5's throughput idiom is the
+cumulative ramp; the banded-timeseries grammar supplies its own
+vocabulary where the data has honest thresholds (this one does not — no
+limit band is invented).
+
 Nulls are first-class: any ratio without a positive denominator is
 ``None`` + a declared reason. The twin never rounds a zero into a one.
 
@@ -68,7 +101,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import energy, hierarchy, statemachine
@@ -310,6 +343,221 @@ def gate_pass_rates(records: list[tuple[int, dict]]) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# material fulfillment (m8 T4) — boxes shipped at the gate ÷ boxes received
+# ---------------------------------------------------------------------------
+# Mike's metric (2026-12-30, twice over: m7 roll-in Main 1 + m8 T4). The
+# counts ride the log's own vocabulary — ``box_in``/``box_out`` entities in
+# ``entity_created``, gate passes in ``inspection_recorded`` — so the fold
+# invents nothing: same log in, same ratio out, no clock, no network.
+#
+# The basis is declared because the ratio is NOT a 0..1 fulfillment rate
+# and never pretends to be: raw-material boxes received and finished boxes
+# shipped are different units (the PoC log receives 2 boxes of pineapples
+# and ships 4 finished boxes — emergency stock bridges the gap). The tile
+# says what it measures where the eye lands; the basis string carries the
+# caveat into the payload.
+#
+# The basis names the EVENT STREAM, not "the canonical log": the snapshot
+# machinery (server._read_log) merges the live lane into every fold's
+# input when the API is wired to one, so the honest description of what
+# these counts fold is canonical log + live lane. A basis that claimed
+# otherwise would be the payload lying about its own provenance.
+FULFILLMENT_BASIS = (
+    "material fulfillment — box_out entities that passed an inspection "
+    "gate ÷ box_in entities received; both counts folded from the twin's "
+    "event stream — the canonical log plus the live lane when the API is "
+    "wired to one (entity_created kinds box_in/box_out, gate passes from "
+    "inspection_recorded gate=pass); single-order contract; a ratio above "
+    "1.0 is possible — finished boxes and raw-material boxes are different "
+    "units, and emergency stock is not counted as received"
+)
+
+# The windowed throughput chart's selector (m8 T4 / roll-in Main 4):
+# 24 h / 6 h / 1 h / 30 m / 10 m / 1 m, in minutes, widest first. The
+# chart is a cumulative ramp (§5's throughput idiom) per window — the
+# backend folds every window in one pass so the client never re-derives a
+# count (the rejected (b) variant: UI-side windowed counts over the event
+# tail duplicate the fold, and two sources of truth for one fact is how
+# numbers drift).
+THROUGHPUT_WINDOW_MINUTES = (1440, 360, 60, 30, 10, 1)
+_THROUGHPUT_MAX_BUCKETS = 12  # drawing choice, not a contract — see below
+
+
+def _bucket_count(minutes: int) -> int:
+    """Buckets for a window: the largest divisor of ``minutes`` that is at
+    most 12.
+
+    A fixed 12-bucket grid would emit sub-minute edge stamps for windows
+    that don't divide by 12 (a 30 m window buckets at 2.5 m — edges like
+    "09:38:30"). The log's own vocabulary is minute-granularity, and a
+    fold that reports half-minutes invented precision the log never had.
+    Divisor buckets land every edge exactly on a minute: 30 m buckets at
+    5 m, 10 m at 1 m, 1 m at 1 m (two points — start and as_of). Fewer,
+    honest points beat twelve fabricated ones.
+    """
+    for n in range(_THROUGHPUT_MAX_BUCKETS, 0, -1):
+        if minutes % n == 0:
+            return n
+    return 1  # unreachable for positive ints (1 always divides); belt-and-braces
+
+
+def _stamp(dt: datetime) -> str:
+    """A window stamp in the log's own naive-ISO vocabulary.
+
+    _ts() normalizes to UTC for MEASURING; output must match the log's
+    stamps ("2026-12-25T07:12:00", no suffix) or two problems ride along:
+    the payload's stamps drift format from everything else, and string
+    comparisons against the log's stamps become format-dependent lies
+    (an event exactly at a window's start edge would compare wrong).
+    """
+    return dt.replace(tzinfo=None).isoformat()
+
+
+def _box_events(records: list[tuple[int, dict]], t: str | None,
+                ) -> tuple[dict[str, str], dict[str, str]]:
+    """The box traffic up to t: (received, shipped) entity -> at.
+
+    received: every ``box_in`` entity_created. shipped: every ``box_out``
+    entity that passed AN inspection gate — "shipped at the gate" is the
+    gate's verdict, not the packing line's opinion. A box that was created
+    but never passed is not shipped; a box that passed twice (packing,
+    then loading) counts once, at its FIRST pass — the ramp steps when the
+    box becomes shippable, not when it is loaded twice.
+
+    Stamps are normalized as they are read (``_stamp(_ts(at))``): the
+    snapshot merges two lanes whose stamp vocabularies differ — the
+    canonical log's naive minute-granular stamps and the live lane's
+    aware microsecond ones — and comparing those as TEXT is the
+    format-dependent lie ``_ts`` exists to prevent (an aware record sorts
+    past its own naive edge; a microsecond tail sorts past the window's
+    last edge and drops out of it). Normalize, then compare: instants,
+    not strings. The stamps stored here are the normalized ones, so the
+    fold's output speaks ONE vocabulary — naive ISO, at whatever
+    resolution the record arrived with.
+    """
+    t_norm = _stamp(_ts(t)) if t is not None else None
+    box_in: dict[str, str] = {}
+    box_out: dict[str, str] = {}
+    gate_pass_at: dict[str, str] = {}
+    for _, rec in records:
+        at = _stamp(_ts(rec["at"]))
+        if t_norm is not None and at > t_norm:
+            continue
+        rtype = rec.get("type")
+        payload = rec.get("payload") or {}
+        if rtype == "entity_created":
+            kind = payload.get("kind")
+            entity_id = payload.get("entity_id")
+            if not entity_id:
+                continue
+            if kind == "box_in":
+                box_in.setdefault(entity_id, at)
+            elif kind == "box_out":
+                box_out.setdefault(entity_id, at)
+        elif rtype == "inspection_recorded" and payload.get("gate") == "pass":
+            entity_id = payload.get("entity_id")
+            if entity_id:
+                gate_pass_at.setdefault(entity_id, at)
+    shipped = {eid: gate_pass_at[eid] for eid in box_out if eid in gate_pass_at}
+    return box_in, shipped
+
+
+def material_fulfillment(records: list[tuple[int, dict]], *,
+                         t: str | None = None) -> dict:
+    """Boxes shipped at the gate ÷ boxes received, at time t.
+
+    Pure fold of the twin's event stream — the canonical log plus the
+    live lane when the API is wired to one (the snapshot machinery merges
+    them before any fold sees a record). Same discipline as every fold
+    here: no clock reads, no network, no mutation. The single-order
+    contract is honored by the same loud guard the rest of the KPI
+    surface uses — a second order id raises KpiError, and an
+    incoming/shipped-orders RATIO would need an order stream: a separate
+    emitter-scope decision, named here so it doesn't leak in (m7 roll-in
+    Main 1 constraint).
+    """
+    _order_ids(records)  # scope guard (loud) — per-order contract
+    if t is None:
+        t = records[-1][1]["at"]
+    t = _stamp(_ts(t))  # the fold's own vocabulary — see _stamp
+    box_in, shipped = _box_events(records, t)
+    received = len(box_in)
+    shipped_n = len(shipped)
+    if received == 0:
+        # Never a zero standing in for a denominator that never arrived —
+        # the energy tile's discipline (a ratio without a denominator is
+        # not 0, it is undefined, and the reason names the missing piece).
+        tail = (f" — {shipped_n} box(es) shipped so far"
+                if shipped_n else "")
+        return {"available": False,
+                "reason": f"no boxes received yet — fulfillment has no "
+                          f"denominator{tail}"}
+    counted = sorted([*box_in.values(), *shipped.values()])
+    return {
+        "available": True,
+        "ratio": round(shipped_n / received, 4),
+        "received": received,
+        "shipped": shipped_n,
+        "basis": FULFILLMENT_BASIS,
+        "first_at": counted[0],
+        "last_at": counted[-1],
+    }
+
+
+def throughput_windows(records: list[tuple[int, dict]], *,
+                       t: str | None = None,
+                       windows: tuple[int, ...] = THROUGHPUT_WINDOW_MINUTES,
+                       ) -> dict:
+    """The windowed throughput chart's data — cumulative ramps per window.
+
+    One fold, every selector window: for each window length, cumulative
+    boxes received and shipped from the window's start up to each bucket
+    edge, the last edge exactly at as_of. Each point carries its elapsed
+    ``minutes`` from the window's start, so the client draws geometry
+    without doing ANY timestamp math (T4's discipline: the web renders
+    what arrives; the fold owns the arithmetic).
+
+    Bucket counts are adaptive (``_bucket_count``): every edge lands on
+    an exact minute, because the log's vocabulary is minute-granularity
+    and a fold that reports half-minutes invents precision the log never
+    had. A flat ramp says "nothing happened in this window" — honest,
+    never a fabricated rate.
+    """
+    _order_ids(records)  # same per-order contract as the fulfillment fold
+    if t is None:
+        t = records[-1][1]["at"]
+    # One vocabulary for the whole fold — edges, ``end`` and ``as_of``
+    # alike: the live lane's stamps arrive aware with microseconds, the
+    # canonical log's naive at minute granularity, and the window's last
+    # point must equal ``end`` EXACTLY (the chart's now-marker sits
+    # there). Normalize once, at the entry, and every comparison below
+    # is instants, not text.
+    t = _stamp(_ts(t))
+    box_in, shipped = _box_events(records, None)  # the full traffic; windows slice it
+    out_windows = []
+    for minutes in windows:
+        start_dt = _ts(t) - timedelta(minutes=minutes)
+        start = _stamp(start_dt)
+        buckets = _bucket_count(minutes)
+        # minutes % buckets == 0 by construction (_bucket_count), so the
+        # elapsed coordinate is exact integer arithmetic — no float dust
+        # in the payload's coordinates.
+        points = []
+        for k in range(buckets + 1):
+            point_dt = start_dt + timedelta(minutes=minutes * k // buckets)
+            point_at = _stamp(point_dt)
+            received = sum(1 for at in box_in.values()
+                           if start <= at <= point_at)
+            shipped_n = sum(1 for at in shipped.values()
+                            if start <= at <= point_at)
+            points.append({"at": point_at, "minutes": minutes * k // buckets,
+                           "received": received, "shipped": shipped_n})
+        out_windows.append({"minutes": minutes, "start": start, "end": t,
+                            "points": points})
+    return {"as_of": t, "windows": out_windows}
+
+
+# ---------------------------------------------------------------------------
 # OEE — availability x performance x quality, off the same fold
 # ---------------------------------------------------------------------------
 def oee(records: list[tuple[int, dict]], tree: dict,
@@ -487,6 +735,8 @@ def compute(records: list[tuple[int, dict]], tree: dict, *,
         "wip": wip_at(records, tree, t),
         "gates": gates,
         "oee": oee(records, tree, cycles, gates),
+        "fulfillment": material_fulfillment(records, t=t),
+        "throughput": throughput_windows(records, t=t),
         "energy": energy_summary(energy_records, as_of=t),
         "events": len(records),
     }
@@ -583,5 +833,7 @@ if __name__ == "__main__":
 
 __all__ = [
     "KpiError", "compute", "cycle_times", "wip_at", "gate_pass_rates",
-    "oee", "energy_summary", "TARIFF_EUR_PER_KWH", "write_sidecar", "main",
+    "oee", "material_fulfillment", "throughput_windows",
+    "FULFILLMENT_BASIS", "THROUGHPUT_WINDOW_MINUTES",
+    "energy_summary", "TARIFF_EUR_PER_KWH", "write_sidecar", "main",
 ]

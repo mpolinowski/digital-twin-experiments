@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  energyTile,
+  fulfillmentTile,
   oeeTile,
   cycleTile,
   wipAgeTile,
@@ -30,7 +30,11 @@ function kpis(overrides: Partial<KpisResponse> = {}): KpisResponse {
     wip: { as_of: "2026-12-25T09:00:00", count: 0, oldest: null, entities: [] },
     gates: { per_step: {}, overall: { passed: 0, total: 0, rate: 0 } },
     oee: { availability: 1, performance: 1, quality: 1, oee: 1 },
+    // Energy stays in the payload (m4 sidecar consumers) but left the
+    // strip in m8 T4 — the tile moved on, the fold did not.
     energy: { available: false, reason: "no energy sidecar configured" },
+    fulfillment: { available: false, reason: "no boxes received yet" },
+    throughput: { as_of: "2026-12-25T09:00:00", windows: [] },
     events: 263,
     ...overrides,
   };
@@ -118,42 +122,54 @@ test("zero gates render no value (nothing passed yet is not 0%)", () => {
   assert.equal(tile.value, null);
 });
 
-// --- energy: the virtual meter's fold (O1 scope change) -------------------
+// --- material fulfillment: the replaced Energy Today tile (m8 T4) ---------
+// Mike's metric: boxes shipped at the gate ÷ boxes received, computed by
+// the backend fold. These tests MOVED with the tile (the evidence
+// contract says "move, not deleted") — the energy fold's own coverage
+// lives in the m4 pytest suite, where the fold lives.
 
-const METERED = {
+const FULFILLED = {
   available: true as const,
-  kwh: 97.57,
-  power_kw_now: 22.0,
-  peak_kw: 28.0,
-  cost_eur: 23.42,
-  tariff_eur_per_kwh: 0.24,
-  readings: 17,
-  first_at: "2026-12-25T06:15:00",
-  last_at: "2026-12-25T10:06:00",
-  basis: "modeled — rated power × observed machine state; virtual meter, not measured",
+  ratio: 2.0,
+  received: 2,
+  shipped: 4,
+  basis:
+    "material fulfillment — box_out entities that passed an inspection gate ÷ box_in entities received; single-order contract; a ratio above 1.0 is possible — finished boxes and raw-material boxes are different units, and emergency stock is not counted as received",
+  first_at: "2026-12-25T07:12:00",
+  last_at: "2026-12-25T08:39:00",
 };
 
-test("energy tile shows the meter's kWh with cost, peak, and the modeled label", () => {
-  const tile = energyTile(kpis({ energy: METERED }));
-  assert.equal(tile.value, "97.6 kWh");
-  assert.match(tile.note ?? "", /23\.42 €/);
-  assert.match(tile.note ?? "", /peak 28\.0 kW/);
-  // The numbers are a virtual meter's estimate — the tile must say so:
-  assert.match(tile.note ?? "", /modeled/);
+test("fulfillment tile shows the fold's ratio with the shipped/received counts", () => {
+  const tile = fulfillmentTile(kpis({ fulfillment: FULFILLED }));
+  assert.equal(tile.value, "2.0×");
+  assert.equal(tile.note, "4 shipped / 2 received");
 });
 
-test("energy tile without a configured stream shows the fold's reason, not a zero", () => {
-  const tile = energyTile(
-    kpis({ energy: { available: false, reason: "no energy sidecar configured — start the twin with --energy-log" } }),
+test("fulfillment tile without a denominator shows the fold's reason, not a zero", () => {
+  const tile = fulfillmentTile(
+    kpis({
+      fulfillment: {
+        available: false,
+        reason: "no boxes received yet — fulfillment has no denominator",
+      },
+    }),
   );
   assert.equal(tile.value, null);
-  assert.match(tile.note ?? "", /no energy sidecar/);
+  assert.match(tile.note ?? "", /no denominator/);
 });
 
-test("energy tile with an early as_of says the readings had not started", () => {
-  const tile = energyTile(
-    kpis({ energy: { available: false, reason: "no energy readings at or before 2026-12-25T06:05:00" } }),
+test("fulfillment tile with shipped boxes but no received ones names the situation", () => {
+  // The reason is data, not decoration: the operator must be able to
+  // tell "nothing happened" from "material shipped without a recorded
+  // receipt" — the fold's own words carry that distinction.
+  const tile = fulfillmentTile(
+    kpis({
+      fulfillment: {
+        available: false,
+        reason: "no boxes received yet — fulfillment has no denominator — 1 box(es) shipped so far",
+      },
+    }),
   );
   assert.equal(tile.value, null);
-  assert.match(tile.note ?? "", /at or before/);
+  assert.match(tile.note ?? "", /1 box\(es\) shipped/);
 });

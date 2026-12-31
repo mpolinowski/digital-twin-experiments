@@ -337,6 +337,36 @@ body {
   color: var(--text-dim);
 }
 
+/* --- throughput panel (m8 T4) --- */
+/* The windowed chart rides the KPI strip's fetch; the panel keeps the
+   strip's chrome language (same panel surfaces, same dim detail line). */
+
+.throughput-controls {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.4rem;
+}
+
+.throughput-window {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.throughput-window:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.throughput-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 /* --- dashboard skeleton --- */
 
 .tab-row {

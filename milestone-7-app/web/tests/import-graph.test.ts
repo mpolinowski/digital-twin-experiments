@@ -180,6 +180,18 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // writer, the header's badge the reader — the same split as auth.ts
   // and session.ts. The badge says "running" only after the hub has
   // spoken: the mailbox never fabricates a confident state (flag #8b).
+  //
+  // m8 T4 review: ../charts/throughput.ts joins the set — it is SHELL
+  // INFRASTRUCTURE by the same test as grammar.ts's consumers: the
+  // windowed-throughput chart is a KPI-strip companion (m8 T4 ruling
+  // (a): the chart rides WITH the fold, rendered from the SAME
+  // /v1/kpis fetch as the strip). It imports no package: grammar (the
+  // §5 chart language), format (display only), i18n, and the api client
+  // TYPE — the fold's numbers arrive pre-computed from the backend;
+  // the module draws geometry, it never re-derives a count (the
+  // rejected (b) variant stays rejected). The selector's window choice
+  // is module-level state so the shell re-renders never drop the
+  // operator's last decision.
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -205,6 +217,7 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "../registry/roles.ts",
     "../session.ts",
     "../feed.ts",
+    "../charts/throughput.ts",
   ]);
   const violations: string[] = [];
   for (const file of tsFilesUnder(join(SRC, "shell"))) {
