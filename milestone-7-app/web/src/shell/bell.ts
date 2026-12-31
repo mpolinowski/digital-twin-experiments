@@ -8,6 +8,13 @@
 // bell closed — a bell that says 0 when the scan is unreachable is the
 // exact lie the fail-closed rule exists to prevent.
 //
+// The error bell DEACTIVATES (Mike's ruling, 2026-12-31): a bell whose
+// scan is refused opens no popup — the popup could only be an error
+// wall. The refusal is not swallowed: the badge says the count is
+// unknown, the tooltip carries the edge's own words verbatim, and the
+// gateway's access log names the denial. A quiet bell (sim lane, no
+// scan yet) is unaffected — it has no error to fail closed on.
+//
 // Bell count semantics (the alarms package's decision, honoured here):
 // the count is UNACKNOWLEDGED violations — firing, no decision in the
 // audit lane. Acking moves a row out of the count (the O4 evidence story:
@@ -23,15 +30,19 @@ export function mergeBell(states: readonly (BellState | null)[]): BellState {
   let count = 0;
   let worst: BellState["worst"] = null;
   let error = false;
+  const details: string[] = [];
   for (const s of states) {
     if (s === null) continue;
     count += s.count;
-    if (s.error) error = true;
+    if (s.error) {
+      error = true;
+      if (s.detail !== null) details.push(s.detail);
+    }
     if (s.worst !== null && (worst === null || SEVERITY_RANK[s.worst] > SEVERITY_RANK[worst])) {
       worst = s.worst;
     }
   }
-  return { count, worst, error };
+  return { count, worst, error, detail: details.length > 0 ? details.join(" · ") : null };
 }
 
 /** The CSS severity class for a bell state — pure so tests pin the mapping
@@ -46,9 +57,14 @@ export function bellClass(state: BellState): string {
 
 /** The bell's tooltip: the count when known, the failure when the scan is
  * unreachable. Never a confident 0 on an error — the honest sentence says
- * the count is unknown. */
+ * the count is unknown — and when the reason is known it rides along, the
+ * edge's own words, so a deactivated bell still names what it cannot see. */
 export function bellTitle(state: BellState): string {
-  if (state.error) return t("bell.errorTitle");
+  if (state.error) {
+    return state.detail !== null
+      ? `${t("bell.errorTitle")} — ${state.detail}`
+      : t("bell.errorTitle");
+  }
   return `${state.count} · ${t("bell.countLabel")}`;
 }
 
@@ -76,6 +92,9 @@ export function mountBell(onOpen: () => void): BellHandle {
   const update = (state: BellState): void => {
     el.className = bellClass(state);
     el.title = bellTitle(state);
+    // The ruling: a bell that cannot scan offers no popup. Disabled, not
+    // hidden — the badge and the tooltip stay, the click goes nowhere.
+    el.disabled = state.error;
     if (state.error) {
       // Unknown, not zero: the badge says the scan failed, loudly.
       badge.hidden = false;

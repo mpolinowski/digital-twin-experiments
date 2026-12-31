@@ -123,8 +123,16 @@ body {
   border-radius: 6px;
 }
 
-.bell:hover {
+.bell:not(:disabled):hover {
   background: rgba(215, 221, 230, 0.08);
+}
+
+/* A refused scan deactivates the bell (Mike's ruling, 2026-12-31): a
+ * disabled control must not wear the pointer, and the hover wash that
+ * says "click me" must not appear on it. The tooltip carries the
+ * edge's own words; the badge carries the unknown. */
+.bell:disabled {
+  cursor: default;
 }
 
 .bell-quiet {

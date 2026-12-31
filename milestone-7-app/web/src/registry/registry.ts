@@ -84,11 +84,14 @@ export interface PanelMount {
  * vocabulary ("high"/"medium"/"low") is the twin's own — m4 alarms' levels
  * — carried here as data, never interpreted by the shell. ``error`` is the
  * fail-closed signal: the bell must NOT render a confident 0 when the scan
- * is unreachable ("unknown is not healthy", the perception rule). */
+ * is unreachable ("unknown is not healthy", the perception rule). ``detail``
+ * is the reason in the edge's own words: it rides the merge into the
+ * tooltip, so a bell that cannot scan still names what it cannot see. */
 export interface BellState {
   count: number;
   worst: "high" | "medium" | "low" | null;
   error: boolean;
+  detail: string | null;
 }
 
 /** The severity vocabulary's own order — declared once, next to the type
@@ -112,7 +115,7 @@ export interface Package {
   /** The bell's voice (O4): null = nothing to say, the bell stays quiet
    * for this package. Called on every badge recompute; the shell merges
    * every package's state (counts sum, worst severity wins, any error
-   * fails the bell closed). */
+   * fails the bell closed, error details ride into the tooltip). */
   bell?(): BellState | null;
   /** Optional live-invalidation: the shell calls watch(recompute) once
    * per render and keeps the returned unsubscribe for its own teardown.

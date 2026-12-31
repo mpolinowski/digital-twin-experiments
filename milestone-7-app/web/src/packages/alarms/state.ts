@@ -232,19 +232,22 @@ export function worstSeverity(
 /** The bell's voice: UNACKNOWLEDGED firing violations (no decision row).
  * Acking moves a row out of the count — the badge → modal → ack → badge
  * path of DESIGN §11. Booting = nothing to say yet (null); error = the
- * fail-closed state (count 0 is a LIE when the scan is unreachable). */
+ * fail-closed state (count 0 is a LIE when the scan is unreachable), and
+ * the edge's words ride along in ``detail`` — the disabled bell's tooltip
+ * is where the refusal lives now. */
 export function bellState(): BellState | null {
   const st = alarmsSnapshot();
   // The sim lane has no alarm surface (O6) — quiet, not error, not a
   // confident 0. The P9/Logs panels name the gap; the bell says nothing.
   if (st.simGap) return null;
   if (st.status === "booting") return null;
-  if (st.status === "error") return { count: 0, worst: null, error: true };
+  if (st.status === "error")
+    return { count: 0, worst: null, error: true, detail: st.errorDetail };
   const idx = decisionIndex(st.audit);
   const fresh = st.violations.filter(
     (v) => lifecycleOf(v.id, idx) === "new",
   );
-  return { count: fresh.length, worst: worstSeverity(fresh), error: false };
+  return { count: fresh.length, worst: worstSeverity(fresh), error: false, detail: null };
 }
 
 // --- P9 (the notifications modal) ------------------------------------------------

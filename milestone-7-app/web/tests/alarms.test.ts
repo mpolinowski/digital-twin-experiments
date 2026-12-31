@@ -77,53 +77,100 @@ function state(over: Partial<AlarmsState> = {}): AlarmsState {
 // --- the bell's merge (shell/bell.ts) ------------------------------------------
 
 test("mergeBell with no packages is a quiet, healthy bell", () => {
-  assert.deepEqual(mergeBell([]), { count: 0, worst: null, error: false });
+  assert.deepEqual(mergeBell([]), { count: 0, worst: null, error: false, detail: null });
 });
 
 test("mergeBell skips silent packages without counting them", () => {
-  const merged = mergeBell([null, { count: 2, worst: "medium", error: false }, null]);
-  assert.deepEqual(merged, { count: 2, worst: "medium", error: false });
+  const merged = mergeBell([
+    null,
+    { count: 2, worst: "medium", error: false, detail: null },
+    null,
+  ]);
+  assert.deepEqual(merged, { count: 2, worst: "medium", error: false, detail: null });
 });
 
 test("mergeBell sums counts across packages", () => {
   const merged = mergeBell([
-    { count: 2, worst: "low", error: false },
-    { count: 3, worst: null, error: false },
+    { count: 2, worst: "low", error: false, detail: null },
+    { count: 3, worst: null, error: false, detail: null },
   ]);
   assert.equal(merged.count, 5);
 });
 
 test("mergeBell: the worst severity wins (high > medium > low)", () => {
   const merged = mergeBell([
-    { count: 1, worst: "medium", error: false },
-    { count: 1, worst: "high", error: false },
-    { count: 1, worst: "low", error: false },
+    { count: 1, worst: "medium", error: false, detail: null },
+    { count: 1, worst: "high", error: false, detail: null },
+    { count: 1, worst: "low", error: false, detail: null },
   ]);
   assert.equal(merged.worst, "high");
 });
 
 test("mergeBell: ANY package's error fails the bell closed — counts and all", () => {
   const merged = mergeBell([
-    { count: 4, worst: "high", error: false },
-    { count: 0, worst: null, error: true },
+    { count: 4, worst: "high", error: false, detail: null },
+    { count: 0, worst: null, error: true, detail: null },
   ]);
   assert.equal(merged.error, true);
   // The count still sums: the bell shows what it knows AND says it is blind.
   assert.equal(merged.count, 4);
 });
 
+test("mergeBell carries the error reason into one tooltip sentence", () => {
+  const single = mergeBell([
+    { count: 0, worst: null, error: true, detail: "GET /v1/audit failed: HTTP 403" },
+  ]);
+  assert.equal(single.detail, "GET /v1/audit failed: HTTP 403");
+  // Two refused lanes name both, in the edge's words, joined — the
+  // deactivated bell must not hide half the refusal.
+  const both = mergeBell([
+    { count: 0, worst: null, error: true, detail: "GET /v1/alarms failed: HTTP 403" },
+    { count: 0, worst: null, error: true, detail: "GET /v1/audit failed: HTTP 403" },
+  ]);
+  assert.equal(
+    both.detail,
+    "GET /v1/alarms failed: HTTP 403 · GET /v1/audit failed: HTTP 403",
+  );
+  // A healthy package's null detail never leaks into the refusal.
+  const quiet = mergeBell([{ count: 1, worst: "low", error: false, detail: null }]);
+  assert.equal(quiet.detail, null);
+});
+
 test("bellClass: error outranks severity; a quiet bell carries no severity", () => {
-  assert.equal(bellClass({ count: 0, worst: null, error: true }), "bell bell-error");
-  assert.equal(bellClass({ count: 3, worst: "high", error: true }), "bell bell-error");
-  assert.equal(bellClass({ count: 0, worst: "high", error: false }), "bell bell-quiet");
-  assert.equal(bellClass({ count: 2, worst: "medium", error: false }), "bell bell-medium");
-  assert.equal(bellClass({ count: 1, worst: null, error: false }), "bell");
+  assert.equal(
+    bellClass({ count: 0, worst: null, error: true, detail: null }),
+    "bell bell-error",
+  );
+  assert.equal(
+    bellClass({ count: 3, worst: "high", error: true, detail: null }),
+    "bell bell-error",
+  );
+  assert.equal(
+    bellClass({ count: 0, worst: "high", error: false, detail: null }),
+    "bell bell-quiet",
+  );
+  assert.equal(
+    bellClass({ count: 2, worst: "medium", error: false, detail: null }),
+    "bell bell-medium",
+  );
+  assert.equal(bellClass({ count: 1, worst: null, error: false, detail: null }), "bell");
 });
 
 test("bellTitle never shows a confident 0 on an error", () => {
-  const err = bellTitle({ count: 0, worst: null, error: true });
+  const err = bellTitle({ count: 0, worst: null, error: true, detail: null });
   assert.ok(!err.includes("0"));
-  assert.ok(bellTitle({ count: 3, worst: null, error: false }).startsWith("3 ·"));
+  assert.ok(bellTitle({ count: 3, worst: null, error: false, detail: null }).startsWith("3 ·"));
+});
+
+test("bellTitle names the edge's words after the unknown-count sentence", () => {
+  const named = bellTitle({
+    count: 0,
+    worst: null,
+    error: true,
+    detail: "GET /v1/audit failed: HTTP 403",
+  });
+  assert.ok(named.includes("GET /v1/audit failed: HTTP 403"));
+  assert.ok(!named.includes("0 ·"));
 });
 
 // --- the poll store's pure selectors (state.ts) --------------------------------

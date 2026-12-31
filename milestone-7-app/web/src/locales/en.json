@@ -289,7 +289,7 @@
   },
   "bell": {
     "countLabel": "unacked alerts",
-    "errorTitle": "Alert scan unreachable — count unknown"
+    "errorTitle": "Alert scan unreachable, count unknown"
   },
   "alarms": {
     "action": {
