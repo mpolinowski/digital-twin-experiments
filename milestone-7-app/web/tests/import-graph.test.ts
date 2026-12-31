@@ -29,6 +29,15 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 // domain logic behind it (positions arrive from position.ts, clicks
 // arrive as {kind, id}).
 //
+// m8 T5 review (the bundle split): the eleven value specifiers below
+// now arrive as DYNAMIC imports — import("@babylonjs/core/...") —
+// inside renderer.ts's one awaited load, so Babylon rides a lazy
+// chunk and the entry chunk stays shell-sized. The twelfth
+// (Meshes/mesh.js) stays type-only (erased at build, zero bytes).
+// The scanner below reads the dynamic form too, and the seam's
+// one-file claim is now a TEST ("the Babylon dynamic-import seam lives
+// in exactly ONE file") — the friction is still the point.
+//
 // O2 pick fix (12th specifier, flagged for review): Culling/ray.js is a
 // side-effect registration import — the pure Scene's scene.pick() is a
 // dummy that always returns "no hit" until Ray is registered. Verified
@@ -74,6 +83,14 @@ function specifiersIn(file: string): string[] {
   // Side-effect imports: import "./styles.css"
   const sideEffect = /\bimport\s+["']([^"']+)["']/g;
   while ((m = sideEffect.exec(src)) !== null) {
+    found.push(m[1]!);
+  }
+  // Dynamic imports: import("x") — the m8 T5 seam's form. Without
+  // this, the Babylon specifiers would vanish from the scan the
+  // moment they moved behind await import(), and the gate would
+  // silently lose the very surface it exists to review.
+  const dynamic = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+  while ((m = dynamic.exec(src)) !== null) {
     found.push(m[1]!);
   }
   return found;
@@ -228,4 +245,35 @@ test("the shell modules import only from the approved infrastructure set", () =>
     }
   }
   assert.deepEqual(violations, []);
+});
+
+test("the Babylon dynamic-import seam lives in exactly ONE file", () => {
+  // The O2 comment's "exactly ONE file" claim, enforced (m8 T5): every
+  // dynamic import of a BARE (node_modules) specifier must sit in
+  // renderer.ts — the seam is reviewed by construction, and a second
+  // chunk boundary would mean a second review. In-src dynamic imports
+  // (relative specifiers) are a different story — code-splitting our
+  // own modules — and not this test's business.
+  const SEAM = "packages/floor/renderer.ts";
+  const dyn = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+  const offenders: string[] = [];
+  for (const file of tsFilesUnder(SRC)) {
+    const rel = relative(SRC, file);
+    for (const m of readFileSync(file, "utf8").matchAll(dyn)) {
+      const spec = m[1]!;
+      if (spec.startsWith(".") || spec.startsWith("/")) continue;
+      if (rel !== SEAM) offenders.push(`${rel} -> "${spec}"`);
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    `dynamic external imports belong to the reviewed renderer.ts seam:\n` +
+      offenders.join("\n"),
+  );
+  // ...and the seam still EXISTS: if this fails, the split was
+  // reverted or moved — revisit the O2/T5 comments and this test
+  // together; don't just delete the assertion.
+  const seamSrc = readFileSync(join(SRC, SEAM), "utf8");
+  assert.match(seamSrc, /\bimport\s*\(\s*["']@babylonjs\//);
 });

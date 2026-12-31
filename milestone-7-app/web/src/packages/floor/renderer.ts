@@ -6,24 +6,30 @@
 // behind it — positions come in from position.ts (pure), events are
 // picked out as {kind, id} and handed back up.
 //
-// Deep-path imports (Babylon 9 canonical .js form — root imports pull
-// the whole engine into the entry chunk; the hello-world B0 lesson).
-// The import-graph gate's ALLOWED_EXTERNAL lists exactly these.
-import { Engine } from "@babylonjs/core/Engines/engine.js";
-import { Scene } from "@babylonjs/core/scene.js";
-import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera.js";
-import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight.js";
-import { Vector3 } from "@babylonjs/core/Maths/math.vector.js";
-import { Color3, Color4 } from "@babylonjs/core/Maths/math.color.js";
-import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial.js";
-import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture.js";
-import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder.js";
-import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder.js";
+// m8 T5 — the bundle seam: Babylon is a LAZY chunk. The static graph
+// below carries TYPES only (erased at build — verbatimModuleSyntax);
+// every VALUE arrives through loadBabylon()'s one awaited dynamic
+// import, so the engine's bulk rides a chunk the browser fetches when
+// the floor panel mounts and the entry chunk stays shell-sized. Deep
+// .js paths, not the root import (Babylon 9 canonical form — root
+// imports pull the whole engine into the entry chunk; the hello-world
+// B0 lesson). The import-graph gate's ALLOWED_EXTERNAL lists exactly
+// these, its scanner reads the dynamic import("...") form too, and a
+// test pins this file as the ONE place the seam lives — the one-file
+// claim is enforced, not just commented.
+//
+// A failed chunk load is a NAMED failure (FloorChunkLoadError): the
+// WebGL arm in index.ts keeps its signed-off string, and the chunk arm
+// says what actually happened — the two never trade places.
+import type { Engine } from "@babylonjs/core/Engines/engine.js";
+import type { Scene } from "@babylonjs/core/scene.js";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh.js";
-// Side-effect import: the pure Scene ships a dummy scene.pick() stub;
-// this specifier registers the real Ray implementation onto
-// Scene.prototype (RegisterRay). Without it, clicks never pick.
-import "@babylonjs/core/Culling/ray.js";
+import type { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial.js";
+import type { Color3 } from "@babylonjs/core/Maths/math.color.js";
+// Type-only on purpose: these names are erased at build, so the entry
+// chunk carries zero Babylon. mountFloor's local bindings of the same
+// names carry the VALUES — type annotations resolve to the imports
+// above, `new` resolves to the locals.
 
 import type { Layout, Room } from "./layout.ts";
 import { wallsFromRooms } from "./floorplan.ts";
@@ -80,15 +86,71 @@ export interface MountedFloor {
   scene: Scene;
 }
 
-function darken(hex: string, factor: number): Color3 {
-  return Color3.FromHexString(hex).scale(factor);
+/** The chunk-load failure, named: the browser could not fetch the
+ * renderer's lazy Babylon chunk (the connection dropped, or a stale
+ * page points at a replaced deploy). NOT a WebGL verdict — index.ts
+ * names the two failures differently, and the signed-off WebGL string
+ * keeps its bytes. */
+export class FloorChunkLoadError extends Error {
+  constructor(cause: unknown) {
+    super("the floor renderer's lazy chunk failed to load", { cause });
+    this.name = "FloorChunkLoadError";
+  }
 }
 
-export function mountFloor(
+/** The seam's one door: every Babylon VALUE, one awaited load. The
+ * rejection that climbs out of here is the CHUNK's, never the
+ * device's — the device's verdict is whatever mountFloor throws after
+ * this resolves. */
+async function loadBabylon() {
+  try {
+    return await Promise.all([
+      import("@babylonjs/core/Engines/engine.js"),
+      import("@babylonjs/core/scene.js"),
+      import("@babylonjs/core/Cameras/arcRotateCamera.js"),
+      import("@babylonjs/core/Lights/hemisphericLight.js"),
+      import("@babylonjs/core/Maths/math.vector.js"),
+      import("@babylonjs/core/Maths/math.color.js"),
+      import("@babylonjs/core/Materials/standardMaterial.js"),
+      import("@babylonjs/core/Materials/Textures/dynamicTexture.js"),
+      import("@babylonjs/core/Meshes/Builders/boxBuilder.js"),
+      import("@babylonjs/core/Meshes/Builders/groundBuilder.js"),
+      // Side-effect registration (the O2 pick fix, unchanged by the
+      // seam): the pure Scene ships a dummy scene.pick() stub; this
+      // specifier registers the real Ray implementation onto
+      // Scene.prototype (RegisterRay). Without it, clicks never pick.
+      import("@babylonjs/core/Culling/ray.js"),
+    ]);
+  } catch (err) {
+    throw new FloorChunkLoadError(err);
+  }
+}
+
+export async function mountFloor(
   container: HTMLElement,
   layout: Layout,
   onPick: (pick: FloorPick) => void,
-): MountedFloor {
+): Promise<MountedFloor> {
+  // The local bindings shadow the module-scope type-only imports
+  // (values here, types there — verbatimModuleSyntax keeps the types
+  // out of the bundle either way).
+  const [
+    { Engine },
+    { Scene },
+    { ArcRotateCamera },
+    { HemisphericLight },
+    { Vector3 },
+    { Color3, Color4 },
+    { StandardMaterial },
+    { DynamicTexture },
+    { CreateBox },
+    { CreateGround },
+  ] = await loadBabylon();
+
+  function darken(hex: string, factor: number): Color3 {
+    return Color3.FromHexString(hex).scale(factor);
+  }
+
   const canvas = document.createElement("canvas");
   canvas.className = "floor-canvas";
   container.appendChild(canvas);

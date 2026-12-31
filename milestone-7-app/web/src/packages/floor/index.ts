@@ -59,7 +59,12 @@ import {
 } from "./panels.ts";
 import { mountClock, type ClockHandle } from "./clock.ts";
 import { violationWindow } from "./violations.ts";
-import { mountFloor, type FloorPick, type MountedFloor } from "./renderer.ts";
+import {
+  mountFloor,
+  FloorChunkLoadError,
+  type FloorPick,
+  type MountedFloor,
+} from "./renderer.ts";
 import { replay, type BadgeState, type ReplayState } from "./state.ts";
 import { setScope } from "../../scope.ts";
 import {
@@ -897,17 +902,31 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
 
   // The renderer's named failure (the design language applied to
   // itself): when Babylon cannot start — no WebGL on this device, a
-  // driver that died — the stage gets a NAMED note instead of a silent
-  // black void, and the data path (clock, panels, pop-ups) keeps
-  // working without the 3D view. The failed canvas goes with the
+  // driver that died, or (m8 T5) a renderer chunk the browser could
+  // not fetch — the stage gets a NAMED note instead of a silent black
+  // void, and the data path (clock, panels, pop-ups) keeps working
+  // without the 3D view. The failed canvas goes with the
   // replaceChildren; every later `mounted` touch is null-safe.
-  function tryMountFloor(layout: Layout): MountedFloor | null {
+  //
+  // Two failures, two names: a chunk that never arrived is not a
+  // device that cannot do WebGL. Both keys stay STATIC literals so
+  // the i18n source scan sees them; the signed-off WebGL string
+  // (7c25577) keeps its bytes.
+  async function tryMountFloor(layout: Layout): Promise<MountedFloor | null> {
     try {
-      return mountFloor(stage, layout, onPick);
+      return await mountFloor(stage, layout, onPick);
     } catch (err) {
       console.warn("floor renderer unavailable:", err);
       const note = el("div", "floor-unavailable");
-      note.appendChild(el("p", "panel-note", t("floor.renderUnavailable")));
+      note.appendChild(
+        el(
+          "p",
+          "panel-note",
+          err instanceof FloorChunkLoadError
+            ? t("floor.renderUnavailableChunk")
+            : t("floor.renderUnavailable"),
+        ),
+      );
       stage.replaceChildren(note);
       return null;
     }
@@ -982,7 +1001,15 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       s.badge = seededEvents.length === 0 ? "waiting" : "live";
     });
 
-    mounted = tryMountFloor(layout);
+    mounted = await tryMountFloor(layout);
+    // The await opened a dispose window the sync mount never had (the
+    // chunk loads while the panel can still be torn down): if the
+    // panel died mid-load, the engine that just started goes straight
+    // back out — the same guard the buildPaths await below uses.
+    if (disposed) {
+      mounted?.renderer.dispose();
+      return;
+    }
     mounted?.renderer.onFrame(() => {
       if (!disposed && clock !== null) renderMinute(clock.minute());
     });
@@ -1047,7 +1074,13 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     buildWipRows(layout);
     for (const step of Object.keys(layout.stepZone)) addTpRow(step);
     buildGateChips();
-    mounted = tryMountFloor(layout);
+    mounted = await tryMountFloor(layout);
+    if (disposed) {
+      // Panel torn down while the chunk was in flight — same guard as
+      // boot(): the engine that just started never gets a stage.
+      mounted?.renderer.dispose();
+      return;
+    }
     mounted?.renderer.onFrame(() => {
       if (!disposed && clock !== null) renderMinute(clock.minute());
     });
