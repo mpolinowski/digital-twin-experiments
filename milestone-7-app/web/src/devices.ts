@@ -335,3 +335,65 @@ export function buildDevicesNav(
   unassigned.sort(byDeviceId);
   return { rooms: roomNodes, unassigned, discovered: devices.discovered };
 }
+
+/** Does the doc place at least one device of this profile? The rail's
+ * cold-store tile gates on this: the sim streams cold_store/temp_c
+ * whether or not a sensor sits on the floor, and a readout with no
+ * sensor placed is a phantom (Mike, 2027-01-01). Profile-scoped, not
+ * zone-scoped — the profile is the unit the placement write carries
+ * and the profiles doc declares; a null doc is the boot's honest
+ * "nothing placed yet", never a guess. */
+export function docPlacesProfile(
+  doc: DevicesDoc | null,
+  profileId: string,
+): boolean {
+  if (doc === null) return false;
+  return doc.placed.some((p) => p.profile_id === profileId);
+}
+
+/** The doc's first placement of this profile, or null when nothing of
+ * the profile sits on the floor. The rail's sensor tiles are
+ * profile-scoped readouts — with ONE sensor of a kind on the floor
+ * (the dev loop's shape) the first placement IS the device whose
+ * readings the tile shows. Several placements of one profile would
+ * need a per-device tile; that seam is named, not guessed. */
+export function placedDeviceForProfile(
+  doc: DevicesDoc | null,
+  profileId: string,
+): PlacedDevice | null {
+  if (doc === null) return null;
+  return doc.placed.find((p) => p.profile_id === profileId) ?? null;
+}
+
+/** One metric's readout for a placed sensor, resolved across BOTH of
+ * the doc's reading sources: the discovered row first (the mailbox keeps
+ * it fresh off the hub's deltas — it IS the store's latest), the
+ * placement's fold-time join as the fallback. ONE rule for every surface
+ * (the rail's sensor tiles, the device-details modal) so no surface ever
+ * renders a second opinion of the same fact.
+ *
+ * A live-lane reading carries no inputs_used — the fold's citation
+ * vocabulary does not exist on the hub's deltas — so the resolved reading
+ * states an empty list and the caller drops the citation: the clock alone
+ * tells the truth. A metric no lane has ever carried is undefined, never
+ * a zero. */
+export interface ResolvedReading {
+  value: unknown;
+  ts: string;
+  inputs_used: { line: number }[];
+}
+
+export function resolvePlacedReading(
+  doc: DevicesDoc,
+  device: PlacedDevice,
+  metric: string,
+): ResolvedReading | undefined {
+  const discovered = doc.discovered.find(
+    (d) => d.device_id === device.device_id,
+  );
+  const live = discovered?.readings[metric];
+  if (live !== undefined) {
+    return { value: live.value, ts: live.ts, inputs_used: [] };
+  }
+  return device.readings[metric];
+}

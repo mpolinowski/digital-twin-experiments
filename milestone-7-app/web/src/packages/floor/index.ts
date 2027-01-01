@@ -69,13 +69,19 @@ import {
 import { replay, type BadgeState, type ReplayState } from "./state.ts";
 import { setScope } from "../../scope.ts";
 import {
+  docPlacesProfile,
+  fmtReadingValue,
   getDevices,
   getPendingPlacement,
   onDevicesChange,
   onPendingPlacementChange,
+  placedDeviceForProfile,
+  resolvePlacedReading,
   setPendingPlacement,
+  type DevicesDoc,
   type PendingPlacement,
 } from "../../devices.ts";
+import { SensorHistory } from "./sensor-history.ts";
 import { snapToGrid } from "../devices/folds.ts";
 
 // --- badge vocabulary ------------------------------------------------------------
@@ -97,6 +103,28 @@ const BADGE_KEY: Record<BadgeState, string> = {
  * what the backend's quality fold already means). */
 const COLD_BAND_MIN = 2.0;
 const COLD_BAND_MAX = 6.0;
+
+/** The profile the cold-store tile is ABOUT (profiles.json declares it:
+ * id "cold-store-temp", readout temp_c). The tile's readout rides the
+ * telemetry lane, but its EXISTENCE rides the placement fold — the sim
+ * streams temp_c whether or not a sensor sits on the floor, and a
+ * reading with no sensor placed is a phantom (Mike, 2027-01-01). */
+const COLD_PROFILE_ID = "cold-store-temp";
+
+/** The sensor tiles generalized (Mike, 2027-01-01): every profile the
+ * dev loop declares gets its own rail tile, and the tile exists only
+ * when that profile is actually PLACED. The vibration and camera tiles
+ * read the sensor's OWN readings off the mailbox (the hub's deltas
+ * keep them fresh); the cold tile keeps its zone-folded series — the
+ * two vocabularies, each honest about what it shows. */
+const VIB_PROFILE_ID = "work-center-vibration";
+const VIB_METRIC = "vibration";
+const CAM_PROFILE_ID = "vision-cam";
+const CAM_METRIC = "snapshot";
+
+/** How long a sensor tile's series remembers — points at the sim's
+ * 2s cycle, three minutes. The tile is a readout, not an archive. */
+const SENSOR_HISTORY_CAPACITY = 90;
 
 const POLL_MS = 2000;
 const STALE_AFTER = 3; // consecutive failed polls before "stale" (m2)
@@ -202,24 +230,37 @@ function rebuildList(host: HTMLElement, note: string | null, build: () => HTMLEl
 
 /** Cold-store sparkline — m2's pure canvas, lifted byte-faithful: the
  * band wash, the limit strokes, the series, the red/green last dot. */
-function drawSparkline(canvas: HTMLCanvasElement, series: { at: number; value: number }[]): void {
+function drawSparkline(
+  canvas: HTMLCanvasElement,
+  series: { at: number; value: number }[],
+  /** The declared alarm band, when the profile has one: drawn as the
+   * shaded window, included in the auto-scale, and the last dot turns
+   * red outside it. Null (no band declared) = the line scales to its
+   * own data and no dot can be "out of band" — an honest empty, never
+   * a fabricated threshold. */
+  band: { lo: number; hi: number } | null = null,
+): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const W = canvas.width;
   const H = canvas.height;
   ctx.clearRect(0, 0, W, H);
-  const lo = Math.min(COLD_BAND_MIN, ...series.map((p) => p.value)) - 0.5;
-  const hi = Math.max(COLD_BAND_MAX, ...series.map((p) => p.value)) + 0.5;
+  if (series.length === 0 && band === null) return;
+  const values = series.map((p) => p.value);
+  const lo = (band !== null ? Math.min(band.lo, ...values) : Math.min(...values)) - 0.5;
+  const hi = (band !== null ? Math.max(band.hi, ...values) : Math.max(...values)) + 0.5;
   const y = (v: number) => H - ((v - lo) / (hi - lo)) * H;
-  ctx.fillStyle = "rgba(127, 191, 127, 0.12)";
-  ctx.fillRect(0, y(COLD_BAND_MAX), W, y(COLD_BAND_MIN) - y(COLD_BAND_MAX));
-  ctx.strokeStyle = "#3a4150";
-  ctx.beginPath();
-  ctx.moveTo(0, y(COLD_BAND_MIN));
-  ctx.lineTo(W, y(COLD_BAND_MIN));
-  ctx.moveTo(0, y(COLD_BAND_MAX));
-  ctx.lineTo(W, y(COLD_BAND_MAX));
-  ctx.stroke();
+  if (band !== null) {
+    ctx.fillStyle = "rgba(127, 191, 127, 0.12)";
+    ctx.fillRect(0, y(band.hi), W, y(band.lo) - y(band.hi));
+    ctx.strokeStyle = "#3a4150";
+    ctx.beginPath();
+    ctx.moveTo(0, y(band.lo));
+    ctx.lineTo(W, y(band.lo));
+    ctx.moveTo(0, y(band.hi));
+    ctx.lineTo(W, y(band.hi));
+    ctx.stroke();
+  }
   if (series.length === 0) return;
   const t0 = series[0].at;
   const span = Math.max(1, series.at(-1)!.at - t0);
@@ -236,7 +277,9 @@ function drawSparkline(canvas: HTMLCanvasElement, series: { at: number; value: n
   ctx.stroke();
   const last = series.at(-1)!;
   ctx.fillStyle =
-    last.value < COLD_BAND_MIN || last.value > COLD_BAND_MAX ? "#d97f7f" : "#7fbf7f";
+    band !== null && (last.value < band.lo || last.value > band.hi)
+      ? "#d97f7f"
+      : "#7fbf7f";
   ctx.beginPath();
   ctx.arc(x(last.at), y(last.value), 2.5, 0, Math.PI * 2);
   ctx.fill();
@@ -337,6 +380,39 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     coldTemp,
     coldSpark,
     el("p", "panel-note", t("floor.coldNote")),
+  );
+
+  // Vibration — the placed work-center sensor's OWN reading. The
+  // store keeps latest-wins, so there is no historical series to fold
+  // (unlike the cold tile's event-log fold): this tile accumulates the
+  // hub's reading deltas while it is on screen — SensorHistory is the
+  // honest fold of what the lane actually carried. Unit is the
+  // profile's own data (profiles doc), never hardcoded here.
+  const vibBox = sideSection("vib", "floor.vibTitle");
+  const vibValue = el("div", "sensor-value", "--");
+  const vibSpark = document.createElement("canvas");
+  vibSpark.className = "floor-spark";
+  vibSpark.width = 240;
+  vibSpark.height = 48;
+  vibBox.append(
+    vibValue,
+    vibSpark,
+    el("p", "panel-note", t("floor.vibNote")),
+  );
+
+  // Camera — the placed vision sensor's latest frame. The snapshot
+  // metric rides as bare base64 JPEG (the camera's own wire vocabulary,
+  // same as the devices panel's P10 rendering); no frame is the honest
+  // empty state — a named note, never a broken image box.
+  const camBox = sideSection("cam", "floor.camTitle");
+  const camImg = document.createElement("img");
+  camImg.className = "floor-snapshot";
+  camImg.hidden = true;
+  const camMissing = el("p", "panel-note", t("floor.camNoFrame"));
+  camBox.append(
+    camImg,
+    camMissing,
+    el("p", "panel-note", t("floor.camNote")),
   );
 
   // Windowed throughput (m8 T4 ruling (a) — relocated into this rail by
@@ -583,7 +659,92 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
   const unsubDeviceDoc = onDevicesChange(() => {
     if (disposed) return;
     syncDeviceMarkers();
+    syncSensorTiles();
   });
+
+  // The rail's sensor tiles exist only when the floor actually carries
+  // that sensor: the telemetry lane streams whether or not a sensor is
+  // placed, so a readout with no sensor behind it is a phantom (Mike,
+  // 2027-01-01). ONE gate for all three tiles, riding the subscription
+  // that already rebuilds the markers — no second poller. .floor-section
+  // carries no `display` rule, so the hidden ATTRIBUTE folds it (the
+  // styles.css [hidden] note).
+  const vibHistory = new SensorHistory(SENSOR_HISTORY_CAPACITY);
+  let lastCamSrc = "";
+  let vibWasHidden = true;
+
+  /** The unit a profile declares for one metric — the profiles doc's
+   * own vocabulary, never hardcoded here. Empty string when the doc
+   * carries no such profile: an honest absence, not a guessed unit. */
+  function profileUnit(
+    doc: DevicesDoc,
+    profileId: string,
+    metric: string,
+  ): string {
+    const profile = doc.profiles.find((p) => p.id === profileId);
+    return profile?.readouts.find((r) => r.metric === metric)?.unit ?? "";
+  }
+
+  function syncSensorTiles(): void {
+    const doc = getDevices();
+
+    // Cold store — existence only; its series folds the event log in
+    // updatePanels (timeline-aware, as it has always been).
+    coldBox.hidden = !docPlacesProfile(doc, COLD_PROFILE_ID);
+
+    // Vibration — existence + the accumulated series.
+    const vib = placedDeviceForProfile(doc, VIB_PROFILE_ID);
+    vibBox.hidden = vib === null;
+    if (vib !== null && doc !== null) {
+      if (vibWasHidden) {
+        // A fresh appearance starts fresh: the previous window's line
+        // belongs to the placement that is gone, never to this one.
+        vibHistory.clear();
+        vibValue.textContent = "--";
+        drawSparkline(vibSpark, [], null);
+      }
+      vibWasHidden = false;
+      const reading = resolvePlacedReading(doc, vib, VIB_METRIC);
+      if (reading !== undefined && typeof reading.value === "number") {
+        const unit = profileUnit(doc, VIB_PROFILE_ID, VIB_METRIC);
+        if (vibHistory.push(Date.parse(reading.ts), reading.value)) {
+          vibValue.textContent =
+            `${fmtReadingValue(reading.value)}${unit === "" ? "" : ` ${unit}`}`;
+          drawSparkline(vibSpark, vibHistory.snapshot());
+        }
+      }
+    } else {
+      vibWasHidden = true;
+    }
+
+    // Camera — existence + the latest frame. Signature-gated: the same
+    // frame must not reassign src on every notify (a data URI re-set
+    // reloads the image for nothing).
+    const cam = placedDeviceForProfile(doc, CAM_PROFILE_ID);
+    camBox.hidden = cam === null;
+    if (cam !== null && doc !== null) {
+      const reading = resolvePlacedReading(doc, cam, CAM_METRIC);
+      const src =
+        typeof reading?.value === "string" && reading.value !== ""
+          ? `data:image/jpeg;base64,${reading.value}`
+          : "";
+      if (src !== lastCamSrc) {
+        lastCamSrc = src;
+        if (src === "") {
+          camImg.hidden = true;
+          camImg.removeAttribute("src");
+          camMissing.hidden = false;
+        } else {
+          camImg.src = src;
+          camImg.hidden = false;
+          camMissing.hidden = true;
+        }
+      }
+    }
+  }
+  // Mount onto a doc that already folded (remount): no notify will
+  // come, so decide now instead of waiting for the next write.
+  syncSensorTiles();
 
   // --- side-panel builders (post-layout) ------------------------------------------
 
@@ -698,7 +859,10 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
         "out-of-band",
         latest !== null && (latest < COLD_BAND_MIN || latest > COLD_BAND_MAX),
       );
-      drawSparkline(coldSpark, cold[0]?.points ?? []);
+      drawSparkline(coldSpark, cold[0]?.points ?? [], {
+        lo: COLD_BAND_MIN,
+        hi: COLD_BAND_MAX,
+      });
     }
 
     // Orders — lifecycle rows; a click opens the P8 trace (same doorway

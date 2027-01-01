@@ -52,6 +52,7 @@ import {
   fmtReadingValue,
   getDevices,
   onDevicesChange,
+  resolvePlacedReading,
   setPendingPlacement,
   type DevicesDoc,
 } from "../../devices.ts";
@@ -187,6 +188,10 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
     honestNote(body, `${t("devices.p10.noDevice")} · ${deviceId}`);
     return;
   }
+  // The render closure below re-resolves the placement on every paint,
+  // and closures see declared types — the guard's fact rides as its own
+  // const (the announced id: what NBIRTH said the device is).
+  const announcedId = device.device_id;
   // The title carries the OVERRIDE-first name (#11) — the announced id
   // stays in the meta section below, verbatim from the record.
   setTitle(ctx, `${deviceDisplayName(doc, device)} · ${t("devices.p10.title")}`);
@@ -213,7 +218,17 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
   body.appendChild(meta);
 
   // --- readouts: the profile's vocabulary joined to the doc's readings -------------
+  // The join resolves through ONE rule (resolvePlacedReading — the
+  // discovered row first, the placement's fold-time join as the
+  // fallback): the same rule the rail's sensor tiles use, so the modal
+  // and the rail never disagree about a reading. The rows render into
+  // their own host because the live lane re-renders them while this
+  // pop-up is open (the subscription at the end of this opener): meta,
+  // history and siblings are fold facts the deltas never touch, so they
+  // stay put — the modal's scroll and an armed remove survive every delta.
   sectionTitle(body, t("devices.p10.readouts"));
+  const readoutHost = el("div");
+  body.appendChild(readoutHost);
   const metricNames =
     profile !== null
       ? profile.readouts.map((r) => r.metric)
@@ -221,62 +236,98 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
   if (metricNames.length === 0) {
     honestNote(body, t("devices.p10.noMetrics"));
   }
-  for (const metric of metricNames) {
-    const readout = profile?.readouts.find((r) => r.metric === metric);
-    const reading = device.readings[metric];
-    const row = el("div", "devices-reading-row");
-    const head = el("div", "devices-reading-head");
-    head.appendChild(el("span", "devices-reading-metric", metric));
-    if (readout !== undefined) {
-      head.appendChild(
-        el(
-          "span",
-          "devices-reading-kind",
-          readout.primitive + (readout.unit !== undefined ? ` · ${readout.unit}` : ""),
-        ),
-      );
-    }
-    row.appendChild(head);
 
-    if (reading === undefined) {
-      // A missing reading is NOT a zero — the row says so.
-      row.appendChild(el("div", "devices-reading-value", t("devices.p10.missing")));
-    } else if (readout?.primitive === "snapshot") {
-      // The camera's own vocabulary: base64 JPEG rides as an image or
-      // not at all. No frame is rendered as the dash, never as a box.
-      if (typeof reading.value === "string" && reading.value !== "") {
-        const img = el("img", "devices-snapshot");
-        img.src = `data:image/jpeg;base64,${reading.value}`;
-        img.alt = `${metric} — ${t("devices.p10.frame")}`;
-        row.appendChild(img);
-      } else {
-        row.appendChild(el("div", "devices-reading-value", t("devices.p10.missing")));
+  // The snapshot's last-rendered frame. A data-URI reassignment reloads
+  // the image, and the sim carries the SAME frame every cycle — so the
+  // node is reused until a new frame actually arrives (the rail tile's
+  // rule: one signature gate, no per-cycle re-decode).
+  let lastFrameValue: string | null = null;
+  let frameImg: HTMLImageElement | null = null;
+
+  function renderReadouts(): void {
+    // The doc is read FRESH on every render (P12's discipline): deltas
+    // land in the mailbox while this pop-up is open, and a render from
+    // the open-time snapshot would show yesterday's lifecycle. A null
+    // mailbox (sign-out mid-open) leaves the last good render on screen.
+    const fresh = getDevices();
+    if (fresh === null) return;
+    const placedNow = placedById(fresh, announcedId);
+    readoutHost.replaceChildren();
+    if (placedNow === null) {
+      // The placement left the doc mid-open — removed through another
+      // door (this pop-up's own remove flow closes it via reloadDevices).
+      // Named, never a stale row.
+      readoutHost.appendChild(
+        el("div", "devices-reading-value", t("devices.p10.noDevice")),
+      );
+      return;
+    }
+    for (const metric of metricNames) {
+      const readout = profile?.readouts.find((r) => r.metric === metric);
+      const reading = resolvePlacedReading(fresh, placedNow, metric);
+      const row = el("div", "devices-reading-row");
+      const head = el("div", "devices-reading-head");
+      head.appendChild(el("span", "devices-reading-metric", metric));
+      if (readout !== undefined) {
+        head.appendChild(
+          el(
+            "span",
+            "devices-reading-kind",
+            readout.primitive + (readout.unit !== undefined ? ` · ${readout.unit}` : ""),
+          ),
+        );
       }
-    } else {
-      row.appendChild(
-        el("div", "devices-reading-value", fmtReadingValue(reading.value)),
-      );
+      row.appendChild(head);
+
+      if (reading === undefined) {
+        // A missing reading is NOT a zero — the row says so.
+        row.appendChild(el("div", "devices-reading-value", t("devices.p10.missing")));
+      } else if (readout?.primitive === "snapshot") {
+        // The camera's own vocabulary: base64 JPEG rides as an image or
+        // not at all. No frame is rendered as the dash, never as a box.
+        if (typeof reading.value === "string" && reading.value !== "") {
+          let img = frameImg;
+          if (img === null || lastFrameValue !== reading.value) {
+            img = el("img", "devices-snapshot");
+            img.alt = `${metric} — ${t("devices.p10.frame")}`;
+            img.src = `data:image/jpeg;base64,${reading.value}`;
+            lastFrameValue = reading.value;
+            frameImg = img;
+          }
+          row.appendChild(img);
+        } else {
+          // The frame went away (or never arrived): drop the cached node
+          // with it — a stale image must not ride a missing frame.
+          frameImg = null;
+          lastFrameValue = null;
+          row.appendChild(el("div", "devices-reading-value", t("devices.p10.missing")));
+        }
+      } else {
+        row.appendChild(
+          el("div", "devices-reading-value", fmtReadingValue(reading.value)),
+        );
+      }
+      if (reading !== undefined) {
+        // Provenance: when the reading was observed — and, when the fold
+        // carried it, from which canonical log line. A live-lane reading
+        // has no inputs_used (the hub's deltas carry no citation
+        // vocabulary): the clock alone tells the truth, the citation is
+        // dropped, not invented.
+        const prov = reading.inputs_used.length > 0
+          ? ` · ${t("devices.p10.line")} ${reading.inputs_used[0].line}`
+          : "";
+        row.appendChild(
+          el(
+            "div",
+            "devices-reading-prov",
+            `${fmtClock(reading.ts)}${prov}`,
+          ),
+        );
+      }
+      readoutHost.appendChild(row);
     }
-    if (reading !== undefined) {
-      // Provenance: when and from which canonical log line the reading
-      // came. The twin states the source; it never renders an unbacked
-      // number (the gate: derived readouts carry inputs_used). An
-      // empty inputs_used means no backing line to name — then the
-      // clock alone tells the truth; the citation is dropped, not
-      // invented.
-      const prov = reading.inputs_used.length > 0
-        ? ` · ${t("devices.p10.line")} ${reading.inputs_used[0].line}`
-        : "";
-      row.appendChild(
-        el(
-          "div",
-          "devices-reading-prov",
-          `${fmtClock(reading.ts)}${prov}`,
-        ),
-      );
-    }
-    body.appendChild(row);
   }
+  renderReadouts();
 
   // --- history: the room's telemetry fold for each metric that has one --------------
   const st = replay.get();
@@ -400,6 +451,19 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
     body.appendChild(status);
     honestNote(body, t("devices.p10.removeWarning"));
   }
+
+  // The live lane's deltas re-render the readouts while this pop-up is
+  // open (m8 T2 — the same self-cleaning subscription P12's pool uses:
+  // PopupHandle has no teardown hook, so the listener leaves on the
+  // first notification after the body detaches). Only the readouts host
+  // re-renders — it is the ONLY section the deltas touch.
+  const unsubDoc = onDevicesChange(() => {
+    if (!body.isConnected) {
+      unsubDoc();
+      return;
+    }
+    renderReadouts();
+  });
 };
 
 // --- P11: the config pop-up -----------------------------------------------------------------
