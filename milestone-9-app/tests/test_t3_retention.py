@@ -2,9 +2,9 @@
 
 The criteria, pinned one by one:
 
-- Compression after the NAMED hot window, per-class policy on the
-  TELEMETRY side only — the log side is ``forever``, and that half is
-  enforced by m6's log-bytes-pinned test, not guessed here.
+- Compression after the NAMED compress_after window, per-class policy
+  on the TELEMETRY side only — the log side is ``forever``, and that
+  half is enforced by m6's log-bytes-pinned test, not guessed here.
 - Dry report by DEFAULT; ``--apply`` is explicit. A dry run leaves the
   catalog untouched — and the gate reads the catalog back to prove it.
 - The canonical log's sha256 is unchanged before/after an apply (the
@@ -66,7 +66,6 @@ def test_shipped_policy_carries_the_declared_window():
     classes = {item["class"]: item for item in doc["classes"]}
     telemetry = classes["telemetry"]
     assert telemetry["target"] == "readings"
-    assert telemetry["hot_window"] == "30 days"
     assert telemetry["compress_after"] == "30 days"
     assert telemetry["drop_after"] == "90 days"
     assert classes["log"]["policy"] == "forever"

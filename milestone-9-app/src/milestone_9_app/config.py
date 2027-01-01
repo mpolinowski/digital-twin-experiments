@@ -30,7 +30,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-# The milestone root: this file lives at src/milestone_8_app/config.py,
+# The milestone root: this file lives at src/milestone_9_app/config.py,
 # so parents[2] is the milestone directory — where .env.example lives
 # and where `cp .env.example .env` puts the live file.
 _MILESTONE_ROOT = Path(__file__).resolve().parents[2]

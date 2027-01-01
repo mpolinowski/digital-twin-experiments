@@ -330,6 +330,40 @@ def test_zone_bounded_top_refused(tmp_path):
     assert "open-ended" in str(excinfo.value)
 
 
+def test_zone_open_ended_before_last_refused(tmp_path):
+    # An open-ended band anywhere but the last swallows every band
+    # after it — a reading would belong to TWO bands at once. This is
+    # the shape that used to slip through: the contiguity tracker
+    # reset on an open band, so every band after it skipped the check.
+    doc = _seed("vibration")
+    doc["metrics"][0]["zones"] = [
+        {"id": "A", "label": "A", "from": 0, "to": None},
+        {"id": "B", "label": "B", "from": 5, "to": None},
+    ]
+    d = _write_registry(tmp_path, {"vibration": doc})
+    with pytest.raises(TemplateError) as excinfo:
+        load_template_registry(d)
+    msg = str(excinfo.value)
+    assert "open-ended" in msg
+    assert "not the LAST band" in msg
+
+
+def test_zone_open_ended_then_bounded_refused(tmp_path):
+    # The other shape through the same hole: open top, bounded middle,
+    # open top — the middle band's edges were never checked against
+    # the bands around it.
+    doc = _seed("vibration")
+    doc["metrics"][0]["zones"] = [
+        {"id": "A", "label": "A", "from": 0, "to": None},
+        {"id": "B", "label": "B", "from": 5, "to": 10},
+        {"id": "C", "label": "C", "from": 10, "to": None},
+    ]
+    d = _write_registry(tmp_path, {"vibration": doc})
+    with pytest.raises(TemplateError) as excinfo:
+        load_template_registry(d)
+    assert "open-ended" in str(excinfo.value)
+
+
 def test_zone_duplicate_id_refused(tmp_path):
     doc = _seed("vibration")
     doc["metrics"][0]["zones"][1]["id"] = "A"

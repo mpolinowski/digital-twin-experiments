@@ -14,7 +14,8 @@ What enforcement means on Timescale (2.32.3, drilled):
 - **compression** — ``readings`` gains the columnstore layout
   (segmentby ``device_id, metric``, orderby ``ts DESC`` — the store's
   schema design, not policy data), and a background job compresses
-  chunks older than the hot window. Chunks compress, tables don't:
+  chunks older than ``compress_after``. Chunks compress, tables
+  don't:
   reads pass through compressed chunks transparently (drilled:
   ``compress_chunk`` then SELECT works, ``decompress_chunk`` reverts).
 - **retention** — a background job drops chunks whose entire range is
@@ -80,7 +81,7 @@ def load_policy(path: str | Path) -> dict:
 
     The checks are the shape of the decision: the schema marker, the
     class vocabulary, and — for the telemetry class — a target this
-    store actually owns plus three named intervals in Timescale
+    store actually owns plus two named intervals in Timescale
     grammar. For the log class, exactly one honest answer exists:
     ``forever``. A policy that says otherwise is not enforced, not
     even parsed into meaning — it is refused, by name."""
@@ -128,7 +129,7 @@ def load_policy(path: str | Path) -> dict:
             f"{telemetry.get('target')!r}, not 'readings' — this store "
             "owns exactly that hypertable; a policy naming another "
             "target is refused, not redirected")
-    for field in ("hot_window", "compress_after", "drop_after"):
+    for field in ("compress_after", "drop_after"):
         interval = telemetry.get(field)
         if not isinstance(interval, str) or not _INTERVAL_RE.match(interval):
             raise RetentionError(
@@ -194,7 +195,6 @@ def plan(store: LiveStore, policy: dict) -> dict:
         "mode": "dry",
         "telemetry": {
             "target": telemetry["target"],
-            "hot_window": telemetry["hot_window"],
             "compression": compression,
             "jobs": jobs,
             "chunks": chunks,
@@ -256,8 +256,8 @@ def _print_report(report: dict, dsn: str, policy_path: Path) -> None:
     tel = report["telemetry"]
     compression = tel["compression"]
     state = ("enabled" if compression["enabled"] else "OFF")
-    print(f"m9-retention: telemetry/{tel['target']} — hot window "
-          f"{tel['hot_window']}; compression: {state}"
+    print(f"m9-retention: telemetry/{tel['target']} — compression: "
+          f"{state}"
           + (f" (segmentby {compression['segmentby']}, orderby "
              f"{compression['orderby']})" if compression["enabled"] else ""),
           file=sys.stderr)

@@ -99,8 +99,11 @@ def _validate_zones(path: Path, template_id: str, metric_id: str,
     Gaps and overlaps are both lies (a reading between bands would
     belong to nowhere or to both); the last band MUST be open-ended —
     a bounded top cannot say "beyond", and ISO 20816's D runs to
-    infinity. Boundaries are [from, to): a reading ON a boundary rides
-    the UPPER band (the stricter one — the honest side to err toward).
+    infinity — and ONLY the last: an open-ended band anywhere earlier
+    in the list would swallow every band after it, coding readings to
+    two bands at once. Boundaries are [from, to): a reading ON a
+    boundary rides the UPPER band (the stricter one — the honest side
+    to err toward).
     """
     if not isinstance(zones, list) or not zones:
         raise TemplateError(
@@ -144,6 +147,17 @@ def _validate_zones(path: Path, template_id: str, metric_id: str,
                 f"{path} (template {template_id!r}): metric "
                 f"{metric_id!r} zone {zid!r} spans {z_from}..{z_to} — "
                 "a band must have width")
+        if z_to is None and i != len(zones) - 1:
+            # The contiguity tracker resets on an open-ended band —
+            # which is exactly why this shape must never reach it:
+            # every band after an open one would skip the check and
+            # overlap the open band silently.
+            raise TemplateError(
+                f"{path} (template {template_id!r}): metric "
+                f"{metric_id!r} zone {zid!r} is open-ended (to: null) "
+                "but not the LAST band — only the top band may run to "
+                "infinity; an open band earlier in the list would "
+                "swallow every band after it")
         if previous_to is not None and z_from != previous_to:
             raise TemplateError(
                 f"{path} (template {template_id!r}): metric "

@@ -1,11 +1,10 @@
 {
   "schema": "milestone-9-retention/1",
-  "note": "Retention is DATA, applied explicitly (m6's dry-by-default discipline: the report is the default, --apply is a decision). The TELEMETRY class is the only prunable side: raw rows compress after the named hot window — m3 L5's 30-days-hot rule, the same window the camera JPEG blobs keep (m6's BLOB_RETAIN_S) — and leave the store after 90 days, the named raw-history horizon. The LOG class is forever: the canonical log is the immutable record, and the m6 'log bytes pinned' test carries that enforcement — this CLI never opens the log, and a policy saying otherwise is refused by name, not obeyed. Intervals are Timescale grammar ('N unit'); the store's policy jobs carry them verbatim, and the report reads them back from the catalog so a re-apply's idempotence is checkable, not assumed.",
+  "note": "Retention is DATA, applied explicitly (m6's dry-by-default discipline: the report is the default, --apply is a decision). The TELEMETRY class is the only prunable side: raw rows compress after 30 days — m3 L5's 30-days-hot rule, the same window the camera JPEG blobs keep (m6's BLOB_RETAIN_S) — and leave the store after 90 days, the named raw-history horizon. The LOG class is forever: the canonical log is the immutable record, and the m6 'log bytes pinned' test carries that enforcement — this CLI never opens the log, and a policy saying otherwise is refused by name, not obeyed. Intervals are Timescale grammar ('N unit'); the store's policy jobs carry them verbatim, and the report reads them back from the catalog so a re-apply's idempotence is checkable, not assumed.",
   "classes": [
     {
       "class": "telemetry",
       "target": "readings",
-      "hot_window": "30 days",
       "compress_after": "30 days",
       "drop_after": "90 days"
     },
