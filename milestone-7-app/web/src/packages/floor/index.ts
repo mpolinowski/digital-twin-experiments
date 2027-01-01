@@ -23,6 +23,7 @@ import { t } from "../../i18n/index.ts";
 import { fmtClock, fmtHhmm, fmtMinutes } from "../../format.ts";
 import type { Package, PanelCtx, PanelHandle, PanelMount, PopupCtx, PopupOpener } from "../../registry/registry.ts";
 import { buildChart, shiftHour, shiftStart, type Series } from "../../charts/grammar.ts";
+import { throughputChart } from "../../charts/throughput.ts";
 import { getLane, getScenario, isSim, onLaneChange } from "../../lane.ts";
 import {
   fetchSimIndex,
@@ -337,6 +338,16 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     coldSpark,
     el("p", "panel-note", t("floor.coldNote")),
   );
+
+  // Windowed throughput (m8 T4 ruling (a) — relocated into this rail by
+  // Mike, 2027-01-01): the chart rides WITH the fold. PanelCtx carries
+  // the KPI strip's own /v1/kpis payload, so tile and chart can never
+  // disagree, and this panel never fetches a second time. The rail's h3
+  // names the section ("Windowed throughput" — the m2 per-step block
+  // above keeps the plain "Throughput" title; two charts, two names);
+  // the chart module owns the geometry.
+  const throughputBox = sideSection("throughput", "floor.throughputTitle");
+  throughputBox.appendChild(throughputChart(ctx.kpis));
 
   // Orders / escalations / findings — the N4 lists (m2's sections).
   const orderHost = el("div");

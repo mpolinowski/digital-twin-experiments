@@ -122,13 +122,16 @@ function el(tag: string, className: string, text?: string): HTMLElement {
   return node;
 }
 
-/** The panel the shell mounts below the KPI strip: title, the window
- * selector, the chart, and the fold's own basis line. Rendered from
- * the SAME /v1/kpis fetch as the strip — tile and chart can never
- * disagree about what the twin said. */
-export function throughputPanel(kpis: KpisResponse): HTMLElement {
-  const panel = el("section", "panel panel-throughput");
-  panel.appendChild(el("h2", "panel-title", t("throughput.title")));
+/** The chart body: window selector, the ramps, and the fold's own
+ * basis line — NO title and no panel chrome. The caller owns the
+ * frame: the floor's right rail mounts it as a section beside the
+ * temperature readout (Mike's call, 2027-01-01), and the rail's h3
+ * names it. Rendered from the SAME /v1/kpis payload the KPI strip is
+ * built from (m8 T4 ruling (a): the chart rides WITH the fold) — tile
+ * and chart can never disagree about what the twin said, and the
+ * floor never fetches a second time. */
+export function throughputChart(kpis: KpisResponse): HTMLElement {
+  const body = el("div", "throughput-body");
 
   const fold = kpis.throughput;
   // The chosen window is resolved from the FOLD on every draw — a
@@ -148,10 +151,10 @@ export function throughputPanel(kpis: KpisResponse): HTMLElement {
     select.appendChild(opt);
   }
   controls.appendChild(select);
-  panel.appendChild(controls);
+  body.appendChild(controls);
 
   const chartHost = el("div", "throughput-chart");
-  panel.appendChild(chartHost);
+  body.appendChild(chartHost);
 
   const draw = (): void => {
     const win = fold.windows.find((w) => w.minutes === currentMinutes);
@@ -170,7 +173,11 @@ export function throughputPanel(kpis: KpisResponse): HTMLElement {
         received: t("throughput.seriesReceived"),
         shipped: t("throughput.seriesShipped"),
       }), {
-        width: 560,
+        // Drawn for the rail it lives in: 17.5rem wide (280px), so a
+        // 260-wide viewBox renders near 1:1 and the 9px labels stay
+        // legible — the old 560-wide frame scaled to half size in the
+        // rail and the labels shrank with it.
+        width: 260,
         height: 180,
         xTicks: ticks.x,
         xLabels: ticks.labels,
@@ -191,9 +198,9 @@ export function throughputPanel(kpis: KpisResponse): HTMLElement {
 
   // The basis line: what the ramps count, where the numbers come from,
   // and what a flat stretch means. Data provenance, visible.
-  panel.appendChild(
+  body.appendChild(
     el("p", "panel-detail",
       `${t("throughput.detail")} ${t("throughput.asOf", { at: fmtClock(fold.as_of) })}`),
   );
-  return panel;
+  return body;
 }

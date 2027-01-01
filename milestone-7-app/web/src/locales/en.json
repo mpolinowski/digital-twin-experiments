@@ -126,6 +126,7 @@
     "title": "Shop floor",
     "wipTitle": "Work in process",
     "tpTitle": "Throughput",
+    "throughputTitle": "Windowed throughput",
     "gatesTitle": "Quality gates",
     "escTitle": "Escalations",
     "ordersTitle": "Orders",

@@ -198,17 +198,17 @@ test("the shell modules import only from the approved infrastructure set", () =>
   // and session.ts. The badge says "running" only after the hub has
   // spoken: the mailbox never fabricates a confident state (flag #8b).
   //
-  // m8 T4 review: ../charts/throughput.ts joins the set — it is SHELL
-  // INFRASTRUCTURE by the same test as grammar.ts's consumers: the
-  // windowed-throughput chart is a KPI-strip companion (m8 T4 ruling
-  // (a): the chart rides WITH the fold, rendered from the SAME
-  // /v1/kpis fetch as the strip). It imports no package: grammar (the
-  // §5 chart language), format (display only), i18n, and the api client
-  // TYPE — the fold's numbers arrive pre-computed from the backend;
-  // the module draws geometry, it never re-derives a count (the
-  // rejected (b) variant stays rejected). The selector's window choice
-  // is module-level state so the shell re-renders never drop the
-  // operator's last decision.
+  // m8 T4 review (updated 2027-01-01): ../charts/throughput.ts joined
+  // this set while the shell mounted the windowed chart below the KPI
+  // strip. Mike moved the chart into the floor's right rail, beside the
+  // temperature readout — the shell no longer imports it, and the entry
+  // left with the mount. The module's own discipline is unchanged and
+  // still true: it imports no package (grammar, format, i18n, and the
+  // api client's TYPES), the fold's numbers arrive pre-computed from the
+  // backend, and it never re-derives a count (the rejected (b) variant
+  // stays rejected). Its consumer, the floor package, imports it the
+  // same way it already imports charts/grammar.ts — packages have no
+  // allowlist here; this gate guards src/shell only.
   const allowedInfra = new Set([
     "./api/client.ts",
     "../api/client.ts",
@@ -234,7 +234,6 @@ test("the shell modules import only from the approved infrastructure set", () =>
     "../registry/roles.ts",
     "../session.ts",
     "../feed.ts",
-    "../charts/throughput.ts",
   ]);
   const violations: string[] = [];
   for (const file of tsFilesUnder(join(SRC, "shell"))) {

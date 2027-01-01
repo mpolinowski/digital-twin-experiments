@@ -14,6 +14,7 @@
 // knowledge — this module is wiring only.
 
 import type { PopupHandle } from "../shell/popup.ts";
+import type { KpisResponse } from "../api/client.ts";
 
 /** The locale helper, narrowed — the registry never touches the i18n module. */
 export type TFn = (key: string) => string;
@@ -57,6 +58,14 @@ export interface PanelCtx {
    * a typo'd popup id is a build-time mistake, not a silent no-op. */
   openPopup(popupId: string, args?: Record<string, unknown>): void;
   refresh(): void;
+  /** The fold's /v1/kpis payload — the SAME object the KPI strip is
+   * built from (m8 T4 ruling (a): the windowed throughput chart rides
+   * WITH the fold, and the floor's rail charts it). A panel that uses
+   * it never fetches a second time: one payload, one truth — tile and
+   * chart can never disagree. Panels that don't chart the fold ignore
+   * it; the shell re-renders (and remounts) on every data change, so
+   * what a mount sees is the fold the strip was built from. */
+  kpis: KpisResponse;
   /** The devices refetch (O7) — same contract as PopupCtx.reloadDevices:
    * after a successful write, the surface comes back carrying the new
    * fold; a failed refetch rejects and renders honestly. */

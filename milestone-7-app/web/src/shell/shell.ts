@@ -43,7 +43,6 @@ import {
   type RoomLabel,
 } from "../devices.ts";
 import { cycleTile, fulfillmentTile, gatePassTile, oeeTile, wipAgeTile, type TileValue } from "../kpi.ts";
-import { throughputPanel } from "../charts/throughput.ts";
 import { perceptionRows, schemaLine, summaryLine } from "../perception.ts";
 import { fmtClock } from "../format.ts";
 import { DOORWAYS } from "../doorways.ts";
@@ -1045,12 +1044,6 @@ export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbac
   body.appendChild(sidebar(data.hierarchy, data.devices, data.rooms, cb));
   const content = el("div", "content");
   content.appendChild(kpiStrip(data.kpis));
-  // The windowed throughput chart rides WITH the fold (m8 T4 ruling
-  // (a)): same /v1/kpis fetch as the strip, so tile and chart can
-  // never disagree about what the twin said. The panel owns its
-  // selector state (module-level in charts/throughput.ts) — the shell
-  // stays thin.
-  content.appendChild(throughputPanel(data.kpis));
 
   // Dashboard skeleton: doorway tab row + registry panels. The shell knows
   // the chrome and the mount points; what fills the panels is the
@@ -1074,6 +1067,11 @@ export function renderShell(root: HTMLElement, data: ShellData, cb: ShellCallbac
     refresh: recomputeBadges,
     reloadDevices,
     reloadDevicesMailbox,
+    // The fold's own payload — the strip's, not a second fetch (m8 T4
+    // ruling (a)). The floor's rail charts it beside the temperature
+    // readout (Mike's call, 2027-01-01): tile and chart can never
+    // disagree about what the twin said.
+    kpis: data.kpis,
   };
   for (const pkg of packages()) {
     for (const mount of pkg.panels ?? []) {
