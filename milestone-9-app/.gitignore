@@ -13,3 +13,5 @@ __pycache__/
 # .env is ignored by the ROOT .gitignore too — templates carry
 # placeholders only (.env.example); live broker/PG/RO values never
 # enter git.
+
+REVIEW.md
