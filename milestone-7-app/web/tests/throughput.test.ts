@@ -89,6 +89,20 @@ test("ticks name the points' own stamps, end always included", () => {
   assert.deepEqual(ticksTiny.x, [0, 1]);
 });
 
+test("an empty window's ticks are honestly empty — no fabricated labels", () => {
+  // The fold lands buckets+1 points today, so this arm is unreachable
+  // in production — but the module's contract is honest-empty, and the
+  // crash it used to hit (points[n - 1] on an empty array) was the one
+  // lie left in the chart. No points, no labels, nothing invented.
+  const empty: ThroughputWindow = {
+    minutes: 60,
+    start: "2026-12-25T06:00:00",
+    end: "2026-12-25T07:00:00",
+    points: [],
+  };
+  assert.deepEqual(throughputTicks(empty), { x: [], labels: [] });
+});
+
 test("the selector table pins the backend's declared windows", () => {
   // m4 kpi.THROUGHPUT_WINDOW_MINUTES, pinned here so a contract change
   // on either side fails a suite instead of silently dropping an option.

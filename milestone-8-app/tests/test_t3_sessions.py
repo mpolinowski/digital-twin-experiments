@@ -6,26 +6,34 @@ Three layers, one story each:
    the roster provider's failure modes, and the lockout rule (Mike's
    approved scope addition: the stack never loses its last
    configure-rung person).
-2. The BRAIN tests — decide() with a session layer injected: the login
+2. The CREDENTIAL MECHANISM unit tests — the password hashing (stdlib
+   scrypt, fresh salt per password), the sidecar's read/write shapes,
+   and the login gate's verifications: wrong password, missing record,
+   unreadable store — each a NAMED answer, none an oracle.
+3. The BRAIN tests — decide() with a session layer injected: the login
    gate, the named revoked-token 401, the actor/actor_subject record
    shape, and the byte-identity of the static path (the O7 gate's
    promise, re-proven WITH sessions present).
-3. The SOCKET tests — the production topology end to end: login ->
+4. The SOCKET tests — the production topology end to end: login ->
    decision -> audit lane shows the username with the subject beside
    it, the bearer swap carries the subject's OWN credential to the
    twin, two users at two levels decide differently on the same clock,
-   revocation is named, and the canonical log never moves.
+   revocation is named, the credential sidecar FOLLOWS the roster
+   (add stores, rename moves, remove drops — plaintext never rides the
+   lane), and the canonical log never moves.
 
-The credential seam is named, not tested away: session.py's docstring
-carries it (the roster IS the login gate at PoC scale; no password
-exists anywhere in this repo's data tier). These tests prove the seam
-behaves as declared — not that it is production authentication.
+The credential seam (named in session.py's docstring from T3's build,
+CLOSED by post-review hardening — MISSION.md Open decisions #10):
+login proves the caller holds a roster name AND that name's password.
+The hashes live in the sidecar and NOWHERE else — not the roster, not
+the audit lane, not the SQL mirror, not any response.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -52,6 +60,25 @@ ROSTER = [
     {"username": "jo", "level": "engineer", "subject": "contractor"},
 ]
 
+# Test-only passwords. Every user the socket tests adds carries one;
+# every login presents it. They are deliberately trivial — the point
+# is the MECHANISM (hashing, the sidecar, the gates), not password
+# policy (a named follow-up seam, not this build's).
+PW = {"mia": "pw-mia", "jo": "pw-jo", "vin": "pw-vin", "kim": "pw-kim",
+      "x": "pw-x", "ghost": "pw-ghost"}
+
+
+def _creds(**passwords: str) -> dict:
+    """A credential doc with one hashed record per user.
+
+    The gateway's own hash_password — the tests build the doc the
+    sidecar would hold, so the gate tests never hand-roll a record
+    shape of their own.
+    """
+    return {"schema": gateway.CREDENTIALS_SCHEMA,
+            "credentials": {u: gateway.hash_password(p)
+                            for u, p in passwords.items()}}
+
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -66,7 +93,7 @@ def tokens():
     return gateway.parse_tokens(TOKEN_SPEC)
 
 
-def _registry(roster=None):
+def _registry(roster=None, ttl_seconds=None):
     """A registry over a fixed roster (None = the provider fails)."""
     if roster is None:
         def provider():
@@ -74,7 +101,8 @@ def _registry(roster=None):
     else:
         def provider():
             return roster
-    return SessionRegistry(roster_provider=provider)
+    kwargs = {} if ttl_seconds is None else {"ttl_seconds": ttl_seconds}
+    return SessionRegistry(roster_provider=provider, **kwargs)
 
 
 def _get(url: str, token: str | None = None):
@@ -103,11 +131,14 @@ def _post(url: str, token: str, body: str | None):
         return exc.code, json.loads(exc.read())
 
 
-def _login(url: str, username: str):
-    """The auth family's one bearer-free endpoint."""
+def _login(url: str, username: str, password: str):
+    """The auth family's one bearer-free endpoint — username AND
+    password (the credential seam, closed: the edge authenticates
+    against the sidecar)."""
     request = urllib.request.Request(
         f"{url}/v1/auth/login", method="POST",
-        data=json.dumps({"username": username}).encode("utf-8"),
+        data=json.dumps({"username": username,
+                         "password": password}).encode("utf-8"),
         headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=5) as resp:
@@ -248,6 +279,185 @@ def test_fifty_concurrent_mints_all_resolve():
     assert sum(reg.resolve(t)[0] == "active" for t in issued) == 49
 
 
+def test_a_session_expires_by_name_after_its_lifespan():
+    # GIVEN a registry with a short lifespan:
+    reg = _registry(ROSTER, ttl_seconds=0.05)
+    token = reg.mint("mia", "ops", "operator")
+    assert reg.resolve(token)[0] == "active"
+
+    # WHEN the lifespan runs out:
+    time.sleep(0.06)
+    state, binding, at = reg.resolve(token)
+
+    # THEN the answer is "expired" BY NAME — never silent "unknown",
+    # and the binding is withheld: an expired session is not a
+    # principal to name. The token stays in the active set (it answers
+    # "expired" consistently, not "unknown" — the registry does not
+    # forget what it handed out).
+    assert state == "expired"
+    assert binding is None and at is None
+
+
+def test_revoke_for_user_tombstones_every_live_token_under_a_username():
+    reg = _registry(ROSTER)
+    mia_1 = reg.mint("mia", "ops", "operator")
+    mia_2 = reg.mint("mia", "ops", "operator")
+    jo = reg.mint("jo", "contractor", "engineer")
+
+    # WHEN the roster moves (a remove or rename lands):
+    assert reg.revoke_for_user("mia") == 2
+
+    # THEN every live token under the name is dead, BY NAME:
+    assert reg.resolve(mia_1)[0] == "revoked"
+    assert reg.resolve(mia_2)[0] == "revoked"
+    # the untouched user keeps working:
+    assert reg.resolve(jo)[0] == "active"
+    # and the sweep is idempotent by answer, like revoke:
+    assert reg.revoke_for_user("mia") == 0
+    assert reg.revoke_for_user("ghost") == 0
+
+
+def test_casefolded_level_does_not_dodge_the_lockout_guard():
+    # GIVEN the last engineer's level spelled "Engineer" — the roster
+    # stores levels as given:
+    reg = _registry(ROSTER)
+    roster = [{"username": "jo", "level": "Engineer", "subject": "ops"}]
+
+    # WHEN her remove is checked:
+    verdict, detail = reg.lockout(roster, {"action": "remove",
+                                           "username": "jo"})
+
+    # THEN the guard catches it — casefold is part of the vocabulary,
+    # the same way strip() is:
+    assert verdict == "refused"
+    assert "last engineer-level user" in detail
+
+
+def test_tombstones_older_than_a_lifespan_sweep_to_unknown():
+    reg = _registry(ROSTER, ttl_seconds=0.05)
+    dead = reg.mint("mia", "ops", "operator")
+    reg.revoke(dead)
+    assert reg.resolve(dead)[0] == "revoked"
+
+    # WHEN a full lifespan passes and the next mint rides the sweep:
+    time.sleep(0.06)
+    reg.mint("jo", "contractor", "engineer")
+
+    # THEN the old tombstone stops answering "revoked" — a token dead
+    # longer than a session could ever live is indistinguishable from
+    # one never minted; the replay-honesty window matches the token's
+    # own lifespan and the set stays bounded without a background
+    # thread.
+    assert reg.resolve(dead)[0] == "unknown"
+
+
+def test_an_unparseable_tombstone_stamp_is_kept_not_swept():
+    reg = _registry(ROSTER, ttl_seconds=0.05)
+    # The poke plants what no public API can produce: a tombstone
+    # stamped with garbage. Our own writes always parse; a stranger's
+    # does not get to erase evidence — the sweep keeps it.
+    reg._revoked["m8s_stranger"] = "not-a-stamp"
+    time.sleep(0.06)
+    reg.mint("mia", "ops", "operator")
+    assert reg.resolve("m8s_stranger")[0] == "revoked"
+
+
+# ---------------------------------------------------------------------------
+# 1b. the credential mechanism — hashing, the sidecar, the gates
+#     (post-review hardening: the seam named in session.py from T3's
+#      build, CLOSED — MISSION.md Open decisions #10)
+# ---------------------------------------------------------------------------
+def test_hash_password_round_trips_and_carries_its_own_parameters():
+    # GIVEN a password:
+    record = gateway.hash_password("s3cret-ish")
+
+    # THEN the record is self-describing — algorithm, parameters, salt,
+    # derived key — and verifies against the SAME password:
+    assert record.startswith("scrypt$")
+    parts = record.split("$")
+    assert len(parts) == 6
+    assert int(parts[1]) == gateway.SCRYPT_N  # parameters ride IN the
+    assert int(parts[2]) == gateway.SCRYPT_R  # record, so a future
+    assert int(parts[3]) == gateway.SCRYPT_P  # raise never strands one
+    assert gateway.verify_password("s3cret-ish", record)
+    # and NOT against any other password:
+    assert not gateway.verify_password("s3cret-iss", record)
+    assert not gateway.verify_password("", record)
+
+
+def test_two_users_with_the_same_password_get_unrelated_records():
+    # The salt is fresh per password — two users sharing a password
+    # get records that share nothing (no rainbow table across users,
+    # no "same password" tell):
+    a = gateway.hash_password("shared-pw")
+    b = gateway.hash_password("shared-pw")
+    assert a != b
+    assert gateway.verify_password("shared-pw", a)
+    assert gateway.verify_password("shared-pw", b)
+
+
+def test_verify_password_refuses_a_corrupt_record_instead_of_crashing():
+    # ANY defect in a stored record answers False — a corrupt store is
+    # a refused login, never a crash and never an allow:
+    for bad in ("", "not-a-record", "scrypt", "scrypt$x$8$1$aa$bb",
+                "md5$1$2$3$aa$bb$cc", "scrypt$16384$8$1$zz$bb",
+                "scrypt$16384$8$1$aa$", "scrypt$16384$8$1", None, 42):
+        assert not gateway.verify_password("whatever", bad)
+    # a record asking for absurd memory is refused by hashlib's own
+    # limit — a corrupt store cannot be a DoS:
+    assert not gateway.verify_password("whatever",
+                                       "scrypt$99999999999$8$1$aa$bb")
+
+
+def test_load_credentials_doc_missing_file_is_the_honest_empty_state(
+        tmp_path):
+    # The store is configured, nothing has been set yet — the honest
+    # empty state, not an error (every user is added through the lane,
+    # which writes the record):
+    doc, err = gateway.load_credentials_doc(tmp_path / "credentials.json")
+    assert err is None
+    assert doc == {"schema": gateway.CREDENTIALS_SCHEMA,
+                   "credentials": {}}
+
+
+def test_load_credentials_doc_refuses_a_corrupt_or_stranger_store(tmp_path):
+    # A file that exists but cannot be trusted is an ERROR — the edge
+    # refuses to authenticate blind against a store it cannot read:
+    p = tmp_path / "credentials.json"
+
+    p.write_text("{not json", encoding="utf-8")
+    doc, err = gateway.load_credentials_doc(p)
+    assert doc is None and err is not None
+    assert "not valid JSON" in err
+
+    p.write_text(json.dumps({"schema": "credentials/999",
+                             "credentials": {}}), encoding="utf-8")
+    doc, err = gateway.load_credentials_doc(p)
+    assert doc is None and "unknown schema" in err
+
+    p.write_text(json.dumps({"schema": gateway.CREDENTIALS_SCHEMA,
+                             "credentials": {"mia": 42}}),
+                 encoding="utf-8")
+    doc, err = gateway.load_credentials_doc(p)
+    assert doc is None and "malformed" in err
+
+
+def test_save_credentials_doc_round_trips_and_leaves_no_temp(tmp_path):
+    # The atomic write: temp + replace. A crash mid-write never leaves
+    # a torn store, and a successful save leaves no .tmp behind:
+    p = tmp_path / "credentials.json"
+    doc = _creds(mia=PW["mia"], jo=PW["jo"])
+    gateway.save_credentials_doc(p, doc)
+
+    loaded, err = gateway.load_credentials_doc(p)
+    assert err is None
+    assert loaded == doc
+    assert not (tmp_path / "credentials.json.tmp").exists()
+    # and the round-tripped records still verify:
+    assert gateway.verify_password(PW["mia"],
+                                   loaded["credentials"]["mia"])
+
+
 # ---------------------------------------------------------------------------
 # 2. the brain — decide() with a session layer injected
 # ---------------------------------------------------------------------------
@@ -264,20 +474,31 @@ def test_auth_family_without_a_session_layer_is_503_by_name(policies,
 
 def test_login_get_is_405_and_a_bad_body_is_400(policies, tokens):
     reg = _registry(ROSTER)
+    creds = _creds(mia=PW["mia"])
     out = gateway.decide("GET", None, "/v1/auth/login", policies, tokens,
-                         sessions=reg, roster=ROSTER)
+                         sessions=reg, roster=ROSTER, credentials=creds)
     assert out["status"] == 405
 
     out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
-                         body=b"{not json", sessions=reg, roster=ROSTER)
+                         body=b"{not json", sessions=reg, roster=ROSTER,
+                         credentials=creds)
     assert out["status"] == 400
     assert "not valid JSON" in out["payload"]["detail"]
 
     out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
                          body=json.dumps({"level": "operator"}),
-                         sessions=reg, roster=ROSTER)
+                         sessions=reg, roster=ROSTER, credentials=creds)
     assert out["status"] == 400
     assert "username" in out["payload"]["detail"]
+
+    # a username WITHOUT a password is not a credential — 400 by name
+    # (the shape validator demands both; the gate never reaches the
+    # roster for a request that cannot carry one)
+    out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
+                         body=json.dumps({"username": "mia"}),
+                         sessions=reg, roster=ROSTER, credentials=creds)
+    assert out["status"] == 400
+    assert "password" in out["payload"]["detail"]
 
 
 def test_login_against_a_blind_roster_is_503(policies, tokens):
@@ -293,9 +514,11 @@ def test_login_against_a_blind_roster_is_503(policies, tokens):
 
 def test_login_of_a_stranger_is_401_naming_them(policies, tokens):
     reg = _registry(ROSTER)
+    creds = _creds(mia=PW["mia"])
     out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
-                         body=json.dumps({"username": "ghost"}),
-                         sessions=reg, roster=ROSTER)
+                         body=json.dumps({"username": "ghost",
+                                          "password": PW["ghost"]}),
+                         sessions=reg, roster=ROSTER, credentials=creds)
     assert out["status"] == 401
     assert "ghost" in out["payload"]["detail"]
     # the denial log names the subject-less stranger as such
@@ -306,9 +529,11 @@ def test_login_of_a_stranger_is_401_naming_them(policies, tokens):
 def test_login_on_the_roster_allows_and_the_log_carries_the_username(
         policies, tokens):
     reg = _registry(ROSTER)
+    creds = _creds(mia=PW["mia"])
     out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
-                         body=json.dumps({"username": "mia"}),
-                         sessions=reg, roster=ROSTER)
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=ROSTER, credentials=creds)
     assert out["status"] == 200
     # the binding rides the payload; the TOKEN is the handler's to mint
     assert out["payload"] == {"username": "mia", "subject": "ops",
@@ -317,6 +542,84 @@ def test_login_on_the_roster_allows_and_the_log_carries_the_username(
     assert out["log"]["subject"] == "ops"
     assert out["log"]["username"] == "mia"
     assert out["log"]["decision"] == "allow"
+    # the password rides NO log line and NO payload — the decision's
+    # whole output is the binding, and the secret stays in the request
+    assert PW["mia"] not in json.dumps(out)
+
+
+def test_login_with_a_wrong_password_is_a_named_401(policies, tokens):
+    # GIVEN a roster user whose password the caller does NOT hold:
+    reg = _registry(ROSTER)
+    creds = _creds(mia=PW["mia"])
+
+    # WHEN she logs in with the wrong password:
+    out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": "not-it"}),
+                         sessions=reg, roster=ROSTER, credentials=creds)
+
+    # THEN the answer is 401 BY NAME — the credential did not verify:
+    assert out["status"] == 401
+    assert "wrong password" in out["payload"]["detail"]
+    # the log names the refusal, and the plaintext never rides it:
+    assert out["log"]["decision"] == "unauthorized"
+    assert "not-it" not in json.dumps(out)
+
+
+def test_login_with_a_missing_credential_record_is_401_by_name(
+        policies, tokens):
+    # GIVEN a roster user with NO record in the sidecar (the roster
+    # moved by hand, or the sidecar lagged — an 'add' through the lane
+    # always stores one):
+    reg = _registry(ROSTER)
+    creds = _creds(mia=PW["mia"])  # jo is absent on purpose
+
+    # WHEN jo presents ANY password:
+    out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
+                         body=json.dumps({"username": "jo",
+                                          "password": "anything"}),
+                         sessions=reg, roster=ROSTER, credentials=creds)
+
+    # THEN the answer is the same named 401 family — no username-
+    # existence oracle beyond what the roster gate itself gives:
+    assert out["status"] == 401
+    assert "no password is set" in out["payload"]["detail"]
+
+
+def test_login_without_a_credential_store_is_503_by_name(policies,
+                                                          tokens):
+    # GIVEN a session layer with NO credential store wired:
+    reg = _registry(ROSTER)
+
+    # WHEN anyone tries to log in:
+    out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=ROSTER)
+
+    # THEN the edge refuses to authenticate BLIND — named 503, never a
+    # silent allow (and never today's old "the roster is the gate"):
+    assert out["status"] == 503
+    assert "no credential store" in out["payload"]["detail"]
+
+
+def test_login_with_an_unreadable_credential_store_is_503(policies,
+                                                           tokens):
+    # GIVEN a credential store that could not be read:
+    reg = _registry(ROSTER)
+
+    # WHEN anyone tries to log in:
+    out = gateway.decide("POST", None, "/v1/auth/login", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=ROSTER,
+                         credentials_error="the credential store is not "
+                                           "valid JSON: boom")
+
+    # THEN the edge refuses to authenticate against a store it cannot
+    # read — same discipline as the blind roster:
+    assert out["status"] == 503
+    assert "cannot read" in out["payload"]["detail"]
 
 
 def test_revoked_session_token_is_a_named_401_and_never_falls_through(
@@ -333,6 +636,27 @@ def test_revoked_session_token_is_a_named_401_and_never_falls_through(
     assert out["payload"]["revoked_at"]
     # the revocation is named in the log — never a silent "unknown"
     assert "revoked" in out["log"]["why"]
+
+
+def test_expired_session_token_is_a_named_401_that_never_falls_through(
+        policies, tokens):
+    # GIVEN a session whose lifespan has run out:
+    reg = _registry(ROSTER, ttl_seconds=0.05)
+    token = reg.mint("mia", "ops", "operator")
+    time.sleep(0.06)
+
+    # WHEN it is presented:
+    out = gateway.decide("GET", f"Bearer {token}", "/v1/health", policies,
+                         tokens, sessions=reg)
+
+    # THEN the edge answers 401 by NAME — "expired", not the revoked
+    # words, and never a silent fall-through to the twin. The edge
+    # quotes no lifespan number it does not own.
+    assert out["status"] == 401
+    assert out["payload"]["error"] == "unauthorized"
+    assert "expired" in out["payload"]["detail"]
+    assert "revoked_at" not in out["payload"]
+    assert "expired" in out["log"]["why"]
 
 
 def test_active_session_token_resolves_subject_and_username(policies,
@@ -365,8 +689,9 @@ def test_session_mode_user_record_names_the_actor_and_the_bound_subject(
         "POST", f"Bearer {token}", "/v1/users", policies, tokens,
         body=json.dumps({"action": "add", "username": "kim",
                          "level": "engineer", "subject": "contractor",
-                         "base_version": 1}),
-        versions={"users": 1}, sessions=reg, roster=ROSTER)
+                         "base_version": 1, "password": PW["kim"]}),
+        versions={"users": 1}, sessions=reg, roster=ROSTER,
+        credentials=_creds(mia=PW["mia"]))
     assert out["status"] == 201
     record = out["payload"]
     # the actor is the USERNAME; the subject never disappears — it
@@ -380,6 +705,11 @@ def test_session_mode_user_record_names_the_actor_and_the_bound_subject(
     assert record["version"] == 2
     assert record["origin"] == "ui"
     assert out["log"]["username"] == "mia"
+    # the password NEVER rides the record — the lane is append-only
+    # forever, and a plaintext (or hashed) credential there could
+    # never be taken back:
+    assert "password" not in record
+    assert PW["kim"] not in json.dumps(out)
 
 
 def test_static_user_record_keeps_todays_bytes_with_sessions_present(
@@ -389,13 +719,83 @@ def test_static_user_record_keeps_todays_bytes_with_sessions_present(
         "POST", "Bearer tok-ops", "/v1/users", policies, tokens,
         body=json.dumps({"action": "add", "username": "kim",
                          "level": "engineer", "subject": "contractor",
-                         "base_version": 1}),
-        versions={"users": 1}, sessions=reg, roster=ROSTER)
+                         "base_version": 1, "password": PW["kim"]}),
+        versions={"users": 1}, sessions=reg, roster=ROSTER,
+        credentials=_creds(mia=PW["mia"]))
     assert out["status"] == 201
     record = out["payload"]
     assert record["actor"] == "ops"  # the subject, as today
     assert "actor_subject" not in record
     assert "username" not in out["log"]
+
+
+def test_an_add_without_a_password_under_a_session_layer_is_400(
+        policies, tokens):
+    # GIVEN a session layer (the stack's shape) and an add that
+    # carries no password:
+    reg = _registry(ROSTER)
+
+    # WHEN the add arrives:
+    out = gateway.decide(
+        "POST", "Bearer tok-ops", "/v1/users", policies, tokens,
+        body=json.dumps({"action": "add", "username": "kim",
+                         "level": "engineer", "subject": "contractor",
+                         "base_version": 1}),
+        versions={"users": 1}, sessions=reg, roster=ROSTER,
+        credentials=_creds(mia=PW["mia"]))
+
+    # THEN the edge refuses to create a user who can never log in —
+    # named 400, before any version or lockout verdict:
+    assert out["status"] == 400
+    assert "password" in out["payload"]["detail"]
+    assert "can never log in" in out["payload"]["detail"]
+
+
+def test_an_add_without_a_password_on_the_static_edge_keeps_todays_bytes(
+        policies, tokens):
+    # The static edge (no session layer) never consults a credential
+    # at all — the add keeps today's exact answer, password or not:
+    out = gateway.decide(
+        "POST", "Bearer tok-ops", "/v1/users", policies, tokens,
+        body=json.dumps({"action": "add", "username": "kim",
+                         "level": "engineer", "subject": "contractor",
+                         "base_version": 1}),
+        versions={"users": 1})
+    assert out["status"] == 201
+    assert out["payload"]["username"] == "kim"
+
+
+def test_a_user_write_without_a_credential_store_is_503_by_name(
+        policies, tokens):
+    # GIVEN a session layer with NO credential store wired and an add
+    # that carries a password:
+    reg = _registry(ROSTER)
+
+    # WHEN the add arrives:
+    out = gateway.decide(
+        "POST", "Bearer tok-ops", "/v1/users", policies, tokens,
+        body=json.dumps({"action": "add", "username": "kim",
+                         "level": "engineer", "subject": "contractor",
+                         "base_version": 1, "password": PW["kim"]}),
+        versions={"users": 1}, sessions=reg, roster=ROSTER)
+
+    # THEN the edge refuses to create a user whose credential cannot
+    # be stored — named 503, not a silent half-user:
+    assert out["status"] == 503
+    assert "no credential store" in out["payload"]["detail"]
+
+
+def test_a_user_write_with_an_unreadable_credential_store_is_503(
+        policies, tokens):
+    reg = _registry(ROSTER)
+    out = gateway.decide(
+        "POST", "Bearer tok-ops", "/v1/users", policies, tokens,
+        body=json.dumps({"action": "remove", "username": "mia",
+                         "base_version": 1}),
+        versions={"users": 1}, sessions=reg, roster=ROSTER,
+        credentials_error="the credential store is not valid JSON: boom")
+    assert out["status"] == 503
+    assert "cannot read or store" in out["payload"]["detail"]
 
 
 def test_logout_answers_for_sessions_only(policies, tokens):
@@ -434,7 +834,8 @@ def test_last_engineer_remove_through_a_session_is_403_not_409(
         body=json.dumps({"action": "remove", "username": "jo",
                          "base_version": 1}),
         sessions=reg, roster=[{"username": "jo", "level": "engineer",
-                               "subject": "ops"}])
+                               "subject": "ops"}],
+        credentials=_creds(jo=PW["jo"]))
     # 403, NOT 409: a UI that retries on 409 would hammer a verdict no
     # retry can change
     assert out["status"] == 403
@@ -480,7 +881,8 @@ def test_an_unknown_lockout_verdict_is_refused_not_guessed(policies,
                          "base_version": 1}),
         sessions=WeirdRegistry(),
         roster=[{"username": "mia", "level": "engineer",
-                 "subject": "ops"}])
+                 "subject": "ops"}],
+        credentials=_creds(mia=PW["mia"]))
     assert out["status"] == 503
     assert "unknown verdict" in out["payload"]["detail"]
 
@@ -488,9 +890,13 @@ def test_an_unknown_lockout_verdict_is_refused_not_guessed(policies,
 # ---------------------------------------------------------------------------
 # 3. the sockets — the production topology, end to end
 # ---------------------------------------------------------------------------
-def _stack(tmp_path, tokens, policies):
+def _stack(tmp_path, tokens, policies, sessions=None):
     """The m8 topology: the store from the seeds, the twin on the
-    projection, the edge with the store mirror AND the session layer."""
+    projection, the edge with the store mirror, the session layer,
+    AND the credential sidecar beside the store (the stack's shape —
+    the sidecar is derived from the db path, so the test places it
+    the same way). ``sessions`` overrides the session registry (the
+    race test injects one whose roster fetch it controls)."""
     lane = tmp_path / "audit.jsonl"
     lane.write_text("", encoding="utf-8")
     store = migrate(tmp_path / "twin.db", audit_path=lane)
@@ -500,11 +906,14 @@ def _stack(tmp_path, tokens, policies):
                                  store=store)
     twin_server = m4_server.serve(twin_app, tokens, host="127.0.0.1",
                                   port=0)
+    if sessions is None:
+        sessions = SessionRegistry(roster_provider=store.roster)
     gw_server = gateway.serve(
         policies, tokens,
         f"http://127.0.0.1:{twin_server.server_address[1]}",
         host="127.0.0.1", port=0, audit_path=lane, store=store,
-        sessions=SessionRegistry(roster_provider=store.roster))
+        sessions=sessions,
+        credentials_path=tmp_path / "credentials.json")
     threads = [threading.Thread(target=s.serve_forever, daemon=True)
                for s in (twin_server, gw_server)]
     for t in threads:
@@ -516,31 +925,56 @@ def _stack(tmp_path, tokens, policies):
 def test_login_accountability_and_the_subject_swap_end_to_end(
         policies, tokens, tmp_path):
     # The T3 evidence, over real sockets: a static add lands with the
-    # subject as actor (today's bytes), a login mints a per-user token,
-    # a session decision lands in the lane against the USERNAME with
-    # the bound subject beside it — and the swap carries the subject's
-    # OWN credential to the twin (the standalone twin re-verifies; a
+    # subject as actor (today's bytes) AND a hashed credential in the
+    # sidecar (the closed seam — plaintext never rides the lane), a
+    # login with the password mints a per-user token, a session
+    # decision lands in the lane against the USERNAME with the bound
+    # subject beside it — and the swap carries the subject's OWN
+    # credential to the twin (the standalone twin re-verifies; a
     # session token there would be a 401 from the TWIN, not the edge).
     canonical_before = hashlib.sha256(M1_LOG.read_bytes()).hexdigest()
     base, lane, servers = _stack(tmp_path, tokens, policies)
+    creds_path = tmp_path / "credentials.json"
     try:
         # GIVEN the roster starts empty — names are the operator's:
         assert _lane_records(lane) == []
+        # and with it, the credential sidecar does not exist yet —
+        # the honest empty state (a missing file, never an error):
+        assert not creds_path.exists()
 
         # WHEN the static ops credential adds mia (the O7 shape):
         status, rec = _post(
             f"{base}/v1/users", "tok-ops", json.dumps(
                 {"action": "add", "username": "mia", "level": "operator",
-                 "subject": "ops", "base_version": 1}))
-        # THEN the record keeps today's exact shape — subject as actor:
+                 "subject": "ops", "base_version": 1,
+                 "password": PW["mia"]}))
+        # THEN the record keeps today's exact shape — subject as actor,
+        # and NO password on it (the lane is append-only forever):
         assert status == 201
         line1 = _lane_records(lane)[0]
         assert line1["actor"] == "ops"
         assert "actor_subject" not in line1
         assert line1["username"] == "mia"
+        assert "password" not in line1
+        # and the sidecar holds the HASHED record — plaintext nowhere
+        # on disk outside the request itself:
+        doc, err = gateway.load_credentials_doc(creds_path)
+        assert err is None
+        assert set(doc["credentials"]) == {"mia"}
+        assert gateway.verify_password(PW["mia"],
+                                       doc["credentials"]["mia"])
+        assert PW["mia"] not in creds_path.read_text(encoding="utf-8")
+        assert PW["mia"] not in lane.read_text(encoding="utf-8")
 
-        # WHEN mia logs in:
-        status, session = _login(base, "mia")
+        # WHEN mia logs in with the WRONG password:
+        status, payload = _login(base, "mia", "not-it")
+        # THEN the edge answers 401 BY NAME — the roster knows her,
+        # the credential does not verify:
+        assert status == 401
+        assert "wrong password" in payload["detail"]
+
+        # WHEN mia logs in with her password:
+        status, session = _login(base, "mia", PW["mia"])
         # THEN the payload carries the binding and a per-user token:
         assert status == 200
         assert session["username"] == "mia"
@@ -565,7 +999,8 @@ def test_login_accountability_and_the_subject_swap_end_to_end(
         status, rec = _post(
             f"{base}/v1/users", session["token"], json.dumps(
                 {"action": "add", "username": "jo", "level": "engineer",
-                 "subject": "contractor", "base_version": 2}))
+                 "subject": "contractor", "base_version": 2,
+                 "password": PW["jo"]}))
         # THEN the lane names the ACTOR by username, with the ACTOR's
         # bound subject beside it — distinct from the GRANT:
         assert status == 201
@@ -575,9 +1010,13 @@ def test_login_accountability_and_the_subject_swap_end_to_end(
         assert line2["subject"] == "contractor"
         assert line2["username"] == "jo"
         assert line2["version"] == 3
+        # and the sidecar followed — two users, two unrelated records:
+        doc, err = gateway.load_credentials_doc(creds_path)
+        assert err is None
+        assert set(doc["credentials"]) == {"mia", "jo"}
 
         # WHEN a stranger tries to log in:
-        status, payload = _login(base, "ghost")
+        status, payload = _login(base, "ghost", PW["ghost"])
         # THEN the roster is the gate, and the 401 names them:
         assert status == 401
         assert "ghost" in payload["detail"]
@@ -586,6 +1025,196 @@ def test_login_accountability_and_the_subject_swap_end_to_end(
         assert hashlib.sha256(M1_LOG.read_bytes()).hexdigest() == \
             canonical_before
     finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+
+
+def test_removing_a_user_revokes_the_departed_users_sessions_end_to_end(
+        policies, tokens, tmp_path):
+    # The closed seam, over real sockets: a remove lands, and the
+    # departed user's live tokens die WITH the write — under the same
+    # _WRITE_LOCK as the record, so there is no window in which the
+    # roster has moved and old sessions still answer. The credential
+    # sidecar follows the same record: a remove DROPS the login record
+    # with it — no orphaned hash outlives the user it named.
+    base, lane, servers = _stack(tmp_path, tokens, policies)
+    creds_path = tmp_path / "credentials.json"
+    try:
+        # GIVEN a user on the roster with a live session:
+        status, _ = _post(
+            f"{base}/v1/users", "tok-ops", json.dumps(
+                {"action": "add", "username": "mia", "level": "operator",
+                 "subject": "ops", "base_version": 1,
+                 "password": PW["mia"]}))
+        assert status == 201
+        status, mia = _login(base, "mia", PW["mia"])
+        assert status == 200
+        status, _ = _get(f"{base}/v1/health", mia["token"])
+        assert status == 200
+
+        # WHEN the roster removes her:
+        status, rec = _post(
+            f"{base}/v1/users", "tok-ops", json.dumps(
+                {"action": "remove", "username": "mia",
+                 "base_version": 2}))
+        assert status == 201
+
+        # THEN her old token is a NAMED 401 — revoked, not unknown,
+        # and the roster no longer knows her either:
+        status, payload = _get(f"{base}/v1/health", mia["token"])
+        assert status == 401
+        assert "revoked at" in payload["detail"]
+        status, payload = _login(base, "mia", PW["mia"])
+        assert status == 401
+        # the ROSTER gate answers her now — the roster moved, and a
+        # departed name is a stranger again:
+        assert "no roster user" in payload["detail"]
+        # AND the sidecar dropped her record with the roster:
+        doc, err = gateway.load_credentials_doc(creds_path)
+        assert err is None
+        assert doc["credentials"] == {}
+    finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+
+
+def test_renaming_a_user_revokes_the_old_name_and_the_new_one_logs_in(
+        policies, tokens, tmp_path):
+    # The same seam for a rename: the tokens die under the OLD name
+    # (the record carries the then-current name), and the new name
+    # starts from a fresh login — a rename never resurrects a session.
+    # The credential sidecar MOVES with the record: the new name's
+    # password is the old name's password (the person kept it).
+    base, lane, servers = _stack(tmp_path, tokens, policies)
+    creds_path = tmp_path / "credentials.json"
+    try:
+        status, _ = _post(
+            f"{base}/v1/users", "tok-ops", json.dumps(
+                {"action": "add", "username": "mia", "level": "operator",
+                 "subject": "ops", "base_version": 1,
+                 "password": PW["mia"]}))
+        assert status == 201
+        status, mia = _login(base, "mia", PW["mia"])
+        assert status == 200
+
+        # WHEN the roster renames her:
+        status, rec = _post(
+            f"{base}/v1/users", "tok-ops", json.dumps(
+                {"action": "rename", "username": "mia",
+                 "new_username": "kim", "base_version": 2}))
+        assert status == 201
+
+        # THEN the old name's token is dead, BY NAME:
+        status, payload = _get(f"{base}/v1/health", mia["token"])
+        assert status == 401
+        assert "revoked at" in payload["detail"]
+        # the new name starts from a fresh login — with the SAME
+        # password (the record moved, it was not re-minted):
+        status, kim = _login(base, "kim", PW["mia"])
+        assert status == 200
+        status, _ = _get(f"{base}/v1/health", kim["token"])
+        assert status == 200
+        # and the old name is no one:
+        status, payload = _login(base, "mia", PW["mia"])
+        assert status == 401
+        # the sidecar moved with the roster — old name gone, new name
+        # holds the record:
+        doc, err = gateway.load_credentials_doc(creds_path)
+        assert err is None
+        assert set(doc["credentials"]) == {"kim"}
+        assert gateway.verify_password(PW["mia"], doc["credentials"]["kim"])
+    finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+
+
+def test_a_user_write_cannot_land_between_a_login_and_its_mint(
+        policies, tokens, tmp_path):
+    # The race this pins: login's roster-fetch -> mint must not straddle
+    # a concurrent user write — a remove landing IN BETWEEN would mint
+    # a token for a person the roster no longer knows. The write lock
+    # covers the fetch: while a login is inside it, a remove CANNOT
+    # land (it waits on the same lock), so the mint can only ever be
+    # against a roster no write has moved — and any write that lands
+    # AFTER the mint revokes the minted token under the same lock.
+    #
+    # The registry's roster provider blocks on the FIRST call (login's
+    # fetch) — the remove's own fetch (second call) answers freely, so
+    # the only thing standing between them is the lock.
+    #
+    # The roster is hand-crafted (no add lands through the lane), so
+    # the sidecar is seeded BEFORE the servers start — the race is
+    # about the lock, not about who seeded what.
+    entered = threading.Event()
+    release = threading.Event()
+    roster = [{"username": "mia", "level": "operator", "subject": "ops"}]
+    gateway.save_credentials_doc(tmp_path / "credentials.json",
+                                 _creds(mia=PW["mia"]))
+    calls = []
+
+    def provider():
+        calls.append(1)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(timeout=10)  # the test releases
+        return roster
+
+    reg = SessionRegistry(roster_provider=provider)
+    base, lane, servers = _stack(tmp_path, tokens, policies, sessions=reg)
+    results = {}
+    login_done = threading.Event()
+    remove_done = threading.Event()
+
+    def run_login():
+        try:
+            results["login"] = _login(base, "mia", PW["mia"])
+        finally:
+            login_done.set()
+
+    def run_remove():
+        try:
+            results["remove"] = _post(
+                f"{base}/v1/users", "tok-ops", json.dumps(
+                    {"action": "remove", "username": "mia",
+                     "base_version": 1}))
+        finally:
+            remove_done.set()
+
+    try:
+        login_thread = threading.Thread(target=run_login)
+        login_thread.start()
+        # GIVEN a login blocked inside its roster fetch (and holding
+        # the write lock):
+        assert entered.wait(timeout=5)
+
+        # WHEN a user write arrives mid-login:
+        remove_thread = threading.Thread(target=run_remove)
+        remove_thread.start()
+        # THEN it cannot land — the lock is the one thing between the
+        # login's fetch and its mint:
+        assert not remove_done.wait(timeout=0.3), \
+            "the write landed while the login held the lock"
+
+        # WHEN the login's fetch finally answers:
+        release.set()
+        login_thread.join(timeout=10)
+        remove_thread.join(timeout=10)
+
+        # THEN the login completed AND the write that followed it
+        # killed the minted token — same lock, no window:
+        assert login_done.is_set() and remove_done.is_set()
+        status, session = results["login"]
+        assert status == 200
+        status, payload = results["remove"]
+        assert status == 201
+        status, payload = _get(f"{base}/v1/health", session["token"])
+        assert status == 401
+        assert "revoked at" in payload["detail"]
+    finally:
+        release.set()
         for s in servers:
             s.shutdown()
             s.server_close()
@@ -605,16 +1234,18 @@ def test_two_users_two_levels_lockout_and_revocation_end_to_end(
         status, _ = _post(
             f"{base}/v1/users", "tok-ops", json.dumps(
                 {"action": "add", "username": "vin", "level": "viewer",
-                 "subject": "contractor", "base_version": 1}))
+                 "subject": "contractor", "base_version": 1,
+                 "password": PW["vin"]}))
         assert status == 201
         status, _ = _post(
             f"{base}/v1/users", "tok-ops", json.dumps(
                 {"action": "add", "username": "jo", "level": "engineer",
-                 "subject": "ops", "base_version": 2}))
+                 "subject": "ops", "base_version": 2,
+                 "password": PW["jo"]}))
         assert status == 201
 
-        status_vin, vin = _login(base, "vin")
-        status_jo, jo = _login(base, "jo")
+        status_vin, vin = _login(base, "vin", PW["vin"])
+        status_jo, jo = _login(base, "jo", PW["jo"])
         assert status_vin == 200 and status_jo == 200
         assert vin["token"] != jo["token"]
 
@@ -637,7 +1268,8 @@ def test_two_users_two_levels_lockout_and_revocation_end_to_end(
         status, rec = _post(
             f"{base}/v1/users", jo["token"], json.dumps(
                 {"action": "add", "username": "kim", "level": "engineer",
-                 "subject": "ops", "base_version": 3}))
+                 "subject": "ops", "base_version": 3,
+                 "password": PW["kim"]}))
         # THEN it lands — and the lane names jo, not the token:
         assert status == 201
         assert _lane_records(lane)[2]["actor"] == "jo"
@@ -675,7 +1307,7 @@ def test_two_users_two_levels_lockout_and_revocation_end_to_end(
         assert "revoked at" in payload["detail"]
 
         # WHEN jo logs in again:
-        status, fresh = _login(base, "jo")
+        status, fresh = _login(base, "jo", PW["jo"])
         # THEN a fresh token works — the tombstone is per-token:
         assert status == 200
         assert fresh["token"] != jo["token"]

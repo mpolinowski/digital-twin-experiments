@@ -6,30 +6,44 @@ folded over the audit sidecar) binds every user to ONE gateway subject;
 this registry is the session/authn layer on top of it:
 
 - ``mint``    — login succeeded at the edge (the username resolved
-                against the roster); hand the caller a per-user token
-                carrying the binding (username, subject, level).
+                against the roster AND the password verified against
+                the credential sidecar — the edge's job, before mint);
+                hand the caller a per-user token carrying the binding
+                (username, subject, level) AND a lifespan
+                (``SESSION_TTL_SECONDS`` — a session must not outlive
+                the shift it was minted for).
 - ``resolve`` — bearer token -> the binding, or a NAMED state: a revoked
-                token answers ``"revoked"`` (never silent "unknown" — the
+                token answers ``"revoked"``, a token past its lifespan
+                answers ``"expired"`` (never silent "unknown" — the
                 denial log says why, same discipline as m6's denials).
 - ``revoke``  — logout. The token is tombstoned; every later use is the
                 named 401.
+- ``revoke_for_user`` — the roster moves, the sessions die with it:
+                remove/rename tombstones every live token under the
+                affected username (the closed seam, below).
 - ``lockout`` — the Engineer-protection rule (Mike-approved scope
                 addition): removing the LAST engineer-level user is
                 refused by name. The stack must never lose its only
                 configure-rung person.
 
 In-memory BY DECISION, and the limit is named: sessions die with the
-gateway (every restart re-logs-in; a revoked token stays dead for the
-process's life). Production session persistence is a named seam, not
-built here — the revocation tombstone grows unbounded at PoC scale.
+gateway (every restart re-logs-in). Production session persistence is a
+named seam, not built here. The tombstone set IS bounded: a revoked
+token that has been dead longer than a full session lifespan stops
+answering "revoked" and answers "unknown" like any never-minted string
+— the replay-honesty window matches the token's own lifespan (the sweep
+rides every mint). An expired ACTIVE token keeps answering "expired"
+until the process dies — its name is worth the bytes.
 
-A SECOND named seam, same discipline: a user write (remove/rename) does
-NOT invalidate the removed user's live sessions — the roster moves, the
-registry does not know. Their token keeps resolving until logout or
-process death. The fix is a username->token index minted alongside each
-binding (and a revoke-all on the write lane); it is a scope addition to
-name before production, not this gate's build step — T3's approved
-guard is the lockout rule, not session invalidation.
+A SECOND seam lived here once, and it is CLOSED (post-review hardening,
+recorded in MISSION.md): a user write (remove/rename) used to leave the
+removed user's live sessions resolving — the roster moved, the registry
+did not know. The registry now keeps a username->token index, and the
+write lane calls ``revoke_for_user`` the moment the record lands, under
+the same ``_WRITE_LOCK`` as the write itself — there is no window in
+which the roster has moved and the old sessions still answer. A removed
+person's token answers "revoked"; a renamed person's old token answers
+"revoked" too — the new name starts from a fresh login.
 
 The roster lives OUTSIDE this module: ``roster_provider`` is a callable
 the stack wires (the store's users table in the m8 shape). The registry
@@ -37,20 +51,30 @@ never opens a database — the gateway's AST gate stays clean because
 nothing here is imported by gateway.py; the object is INJECTED, duck-
 typed, exactly like the live store.
 
-THE CREDENTIAL SEAM (named, not hidden): login validates the USERNAME
-against the roster — there is no password anywhere in this repo's data
-tier (users.json carries username/level/subject, and the users lane's
-wire contract is pinned). The roster IS the login gate at PoC scale:
-anyone who knows a roster name can hold that name's session. That is
-honest for a dev stack behind loopback; it is NOT authentication, and
-credentials (a password/credential column on the users lane) are a
-scope change to name before production — not this gate's build step.
+A THIRD seam lived here too, and it is CLOSED as well (post-review
+hardening, MISSION.md Open decisions #10, Mike's ruling 2027-01-01):
+login used to validate the USERNAME against the roster alone — there
+was no password anywhere in this repo's data tier, and anyone who knew
+a roster name could hold that name's session. The credential seam is
+now built: every user carries a password, hashed (stdlib scrypt, fresh
+salt per password) into a SIDECAR beside the live store —
+``credentials.json``, written by the user-write lane (add stores,
+rename moves, remove drops) under the same ``_WRITE_LOCK`` as the
+roster record it follows. The edge verifies the password at login
+(constant-time; wrong password and missing record answer the same
+named 401 family — no username-existence oracle). The hashes live
+NOWHERE else: not in the roster, not in the audit lane (append-only
+forever — a hash there could never be removed, not even when the user
+leaves), not in the SQL mirror, not in any response. What remains
+NAMED, not built: password CHANGE, login rate-limiting, and TLS
+transport — follow-up seams, each a scope change of its own.
 """
 from __future__ import annotations
 
 import hmac
 import secrets
 import threading
+import time
 from datetime import datetime, timezone
 
 # The ladder's configure rung (roles.ts: engineer -> Configure). The
@@ -63,6 +87,14 @@ ENGINEER_LEVEL = "engineer"
 # session token from a static config token at a glance. Never carries
 # identity — the binding lives in the registry, not the token.
 TOKEN_PREFIX = "m8s_"
+
+# A session does not outlive its shift. The lifespan is named HERE —
+# the registry owns it, and the gateway never quotes a number it does
+# not know. Past it, a token answers "expired" BY NAME (resolve), and
+# a revoked tombstone older than a full lifespan stops answering
+# "revoked" (the sweep rides every mint — the tombstone set stays
+# bounded without a background thread).
+SESSION_TTL_SECONDS = 12 * 3600
 
 
 class SessionError(RuntimeError):
@@ -80,7 +112,8 @@ class SessionRegistry:
     ThreadingHTTPServer; one lock guards every mutation and every read
     snapshots under the same lock)."""
 
-    def __init__(self, roster_provider):
+    def __init__(self, roster_provider,
+                 ttl_seconds: float = SESSION_TTL_SECONDS):
         """``roster_provider()`` -> list of {username, level, subject}.
 
         Called fresh at every login and every lockout check — the roster
@@ -88,11 +121,24 @@ class SessionRegistry:
         that guards nothing. The provider's own failures (a store that
         cannot be read) surface as ``SessionError`` from ``roster`` and
         the guard; callers name them.
+
+        ``ttl_seconds`` is a token's lifespan (``SESSION_TTL_SECONDS``
+        by default — a session must not outlive its shift). Expiry is
+        stamped at mint on the MONOTONIC clock: a wall-clock jump can
+        never resurrect or kill a session early.
         """
         self._roster_provider = roster_provider
+        self._ttl_seconds = ttl_seconds
         self._lock = threading.Lock()
-        self._active: dict[str, dict] = {}     # token -> binding
+        # token -> (binding, monotonic expiry deadline). The binding
+        # stays a plain {username, subject, level} dict — the deadline
+        # is the registry's private fact and never rides a payload.
+        self._active: dict[str, tuple[dict, float]] = {}
         self._revoked: dict[str, str] = {}     # token -> revoked-at iso
+        # username -> the live tokens minted under it. The roster's
+        # answer to "the write lane moved, kill the sessions" (the
+        # closed seam): revoke_for_user walks THIS, never a scan.
+        self._by_user: dict[str, set[str]] = {}
 
     # --- the roster ---------------------------------------------------------
 
@@ -119,33 +165,45 @@ class SessionRegistry:
         the roster was decided at the edge (decide() against the roster
         data), and minting is the registry's one job — hand out a token
         no one else can guess (``secrets.token_urlsafe``, constant-time
-        lookups at resolve) and record the binding behind it.
+        lookups at resolve), record the binding behind it, and stamp
+        the lifespan (monotonic — see ``__init__``). The sweep of old
+        tombstones rides every mint: the tombstone set stays bounded
+        without a background thread.
         """
         token = TOKEN_PREFIX + secrets.token_urlsafe(24)
         binding = {"username": username, "subject": subject, "level": level}
         with self._lock:
-            self._active[token] = binding
+            self._sweep_tombstones()
+            self._active[token] = (binding,
+                                   time.monotonic() + self._ttl_seconds)
+            self._by_user.setdefault(username, set()).add(token)
         return token
 
     def resolve(self, token: str) -> tuple[str, dict | None, str | None]:
         """(state, binding, revoked-at). state: "active" | "revoked" |
-        "unknown".
+        "expired" | "unknown".
 
         Revoked is checked FIRST and named: a revoked token is not
-        "unknown" — the denial log says what happened to it. Comparison
-        is constant-time over the active set (same discipline as the
-        gateway's static-token scan: a dict lookup leaks a prefix
-        oracle).
+        "unknown" — the denial log says what happened to it. Expired is
+        named at the active match: the token was live once and its
+        lifespan ran out — never silent "unknown" either (the binding
+        is withheld: an expired session is not a principal to name).
+        Comparison is constant-time over the active set (same
+        discipline as the gateway's static-token scan: a dict lookup
+        leaks a prefix oracle).
         """
         supplied = token.encode("utf-8")
+        now = time.monotonic()
         with self._lock:
             for revoked_token, at in self._revoked.items():
                 if hmac.compare_digest(supplied,
                                        revoked_token.encode("utf-8")):
                     return "revoked", None, at
-            for active_token, binding in self._active.items():
+            for active_token, (binding, deadline) in self._active.items():
                 if hmac.compare_digest(supplied,
                                        active_token.encode("utf-8")):
+                    if now >= deadline:
+                        return "expired", None, None
                     return "active", dict(binding), None
         return "unknown", None, None
 
@@ -156,12 +214,71 @@ class SessionRegistry:
         (the gateway names it), rather than pretending a revoke worked.
         """
         with self._lock:
-            binding = self._active.pop(token, None)
-            if binding is None:
+            entry = self._active.pop(token, None)
+            if entry is None:
                 return False
+            binding, _ = entry
             self._revoked[token] = (
                 datetime.now(timezone.utc).isoformat())
+            self._unindex(binding["username"], token)
             return True
+
+    def revoke_for_user(self, username: str) -> int:
+        """Tombstone EVERY live token under a username. The roster
+        moved (a remove or rename landed) and the sessions die with it
+        — the write lane calls this the moment the record lands, under
+        the same _WRITE_LOCK as the write itself, so there is no window
+        in which the roster has moved and the old sessions still
+        answer.
+
+        Returns the number of tokens tombstoned (0 = none live:
+        already logged out, or the rename target whose tokens died
+        earlier). Idempotent by answer, like ``revoke``.
+        """
+        with self._lock:
+            tokens = self._by_user.pop(username, set())
+            if not tokens:
+                return 0
+            at = datetime.now(timezone.utc).isoformat()
+            count = 0
+            for token in tokens:
+                if self._active.pop(token, None) is not None:
+                    self._revoked[token] = at
+                    count += 1
+            return count
+
+    def _unindex(self, username: str, token: str) -> None:
+        """Drop one token from the username index (the caller holds
+        the lock; the empty set goes too — the index holds no dead
+        usernames)."""
+        tokens = self._by_user.get(username)
+        if tokens is not None:
+            tokens.discard(token)
+            if not tokens:
+                del self._by_user[username]
+
+    def _sweep_tombstones(self) -> None:
+        """Drop tombstones older than a full lifespan (the caller holds
+        the lock). A revoked token that has been dead longer than a
+        session could ever live stops answering "revoked" and answers
+        "unknown" like any never-minted string — the replay-honesty
+        window matches the token's own lifespan, and the tombstone set
+        stays bounded without a background thread. A stamp that does
+        not parse is KEPT (conservative — our own writes always parse;
+        a stranger's does not get to erase evidence)."""
+        now = datetime.now(timezone.utc)
+        stale = []
+        for token, at in self._revoked.items():
+            try:
+                revoked_at = datetime.fromisoformat(at)
+            except ValueError:
+                continue
+            if revoked_at.tzinfo is None:
+                revoked_at = revoked_at.replace(tzinfo=timezone.utc)
+            if (now - revoked_at).total_seconds() > self._ttl_seconds:
+                stale.append(token)
+        for token in stale:
+            del self._revoked[token]
 
     # --- the lockout rule (Mike-approved scope addition) ---------------------
 
@@ -220,7 +337,10 @@ class SessionRegistry:
 
     @staticmethod
     def _level_of(user: dict) -> str | None:
-        """The user's level, stripped — the roster stores levels as
-        given, and a padded " engineer" must not dodge the guard."""
+        """The user's level, stripped AND CASEFOLDED — the roster stores
+        levels as given, and neither a padded " engineer" nor an
+        "Engineer" may dodge the guard. The comparison target
+        (``ENGINEER_LEVEL``) is lowercase, so casefolding here is the
+        whole fix: one vocabulary, one spelling of the comparison."""
         level = user.get("level")
-        return level.strip() if isinstance(level, str) else None
+        return level.strip().casefold() if isinstance(level, str) else None

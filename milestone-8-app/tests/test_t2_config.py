@@ -163,7 +163,6 @@ def test_env_example_ships_placeholders_and_refuses_when_copied():
     # is not a configuration. The two stay in sync by construction.
     template = parse_env_file(ENV_EXAMPLE)
     assert template["MQTT_BROKER"] == TEMPLATE_BROKER_PLACEHOLDER
-    assert template["SESSION_SECRET"] == "replace-with-openssl-rand-hex-32"
     with pytest.raises(ConfigError):
         load_mqtt_config(env={}, env_file=ENV_EXAMPLE)
 

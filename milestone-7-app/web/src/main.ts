@@ -80,7 +80,22 @@ function showError(root: HTMLElement, err: unknown, onRetry: () => void): void {
   action.type = "button";
   if (refused) {
     action.textContent = t("shell.logout");
-    action.addEventListener("click", () => signOut());
+    // A 403 refusal is authenticated-but-denied: the token is STILL
+    // ALIVE at the edge. A local-only signOut would clear this tab's
+    // store and leave a live bearer behind — so the way out goes
+    // through the revocation path (logout() -> the edge's revoke, or
+    // the honest 401 arm when it is already dead). onLogout never
+    // rejects: the confirmed arm swaps the screen through the session
+    // listener; an UNconfirmed sign-out is named here rather than
+    // pretended away — the hint carries the edge's own words.
+    action.addEventListener("click", () => {
+      void (async () => {
+        const result = await onLogout();
+        if (result.status === "refused") {
+          hint.textContent = result.detail;
+        }
+      })();
+    });
   } else {
     action.textContent = t("state.retry");
     action.addEventListener("click", onRetry);
@@ -91,13 +106,14 @@ function showError(root: HTMLElement, err: unknown, onRetry: () => void): void {
 
 // --- the login view (m8 T3) --------------------------------------------------
 //
-// The screen before the shell: the roster gate, rendered honestly. The
-// edge's refusals ARE the messages ("no roster user 'x' — the login gate
-// is the roster…") — they render verbatim in the card's error slot,
-// never rewritten into chrome that could disagree with the edge. The
-// card is built here, not in shell.ts: the same precedent as the
-// error-state/loading-state DOM already in this file — the shell owns
-// the rendered surface, main.ts owns the screens around it.
+// The screen before the shell: the roster gate plus the credential,
+// rendered honestly. The edge's refusals ARE the messages ("no roster
+// user 'x'…", "wrong password for user 'x'…") — they render verbatim in
+// the card's error slot, never rewritten into chrome that could disagree
+// with the edge. The card is built here, not in shell.ts: the same
+// precedent as the error-state/loading-state DOM already in this file —
+// the shell owns the rendered surface, main.ts owns the screens around
+// it.
 
 function showLogin(root: HTMLElement): void {
   // A dead session must not leave orphaned panels polling detached DOM
@@ -118,11 +134,18 @@ function showLogin(root: HTMLElement): void {
   input.type = "text";
   input.placeholder = t("auth.usernamePlaceholder");
   input.autocomplete = "username";
-  // The credential seam (named for the walkthrough): there is no
-  // password — the login gate IS the roster, and the edge says so in
-  // its own 401 wording. A password lane would be a second gate the
-  // audit lane does not know about; this one it does.
   form.appendChild(input);
+  // The credential seam (CLOSED — post-review hardening, MISSION.md
+  // Open decisions #10): the password rides the request to the edge,
+  // which verifies it against the sidecar. It is never stored, logged,
+  // or shown back — type="password" keeps it out of the page, and the
+  // refusal renders the edge's own words, never a rewritten guess.
+  const password = document.createElement("input");
+  password.className = "login-input";
+  password.type = "password";
+  password.placeholder = t("auth.passwordPlaceholder");
+  password.autocomplete = "current-password";
+  form.appendChild(password);
   const button = document.createElement("button");
   button.className = "login-button";
   button.type = "submit";
@@ -137,7 +160,7 @@ function showLogin(root: HTMLElement): void {
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    void doLogin(root, input.value, button, error);
+    void doLogin(root, input.value, password.value, button, error);
   });
   root.appendChild(card);
   input.focus();
@@ -146,10 +169,11 @@ function showLogin(root: HTMLElement): void {
 /** The sign-in attempt: transport through api/auth.ts, the role scope
  * set from the edge's OWN level (fail-closed on an unknown one), then
  * the normal load. A refusal stays on the card — the edge's words,
- * verbatim, and the username stays typed so the fix is one edit away. */
+ * verbatim, and what's typed stays typed so the fix is one edit away. */
 async function doLogin(
   root: HTMLElement,
   username: string,
+  password: string,
   button: HTMLButtonElement,
   error: HTMLElement,
 ): Promise<void> {
@@ -157,7 +181,7 @@ async function doLogin(
   button.textContent = t("auth.signingIn");
   error.hidden = true;
   try {
-    const session = await login(username);
+    const session = await login(username, password);
     // The session listener ignores non-null answers — this flow owns
     // the sign-in. setRole BEFORE load: the shell renders under the
     // signed-in level from the first paint, never a viewer flash.

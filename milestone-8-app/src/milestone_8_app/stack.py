@@ -99,6 +99,16 @@ def main(argv: list[str] | None = None) -> int:
     # memory: they die with this process (named seam in session.py).
     sessions = SessionRegistry(roster_provider=store.roster)
 
+    # m8 credentials (post-review hardening — the seam named in
+    # session.py's docstring from T3's build, now CLOSED): the login
+    # records live in a SIDECAR beside the store — NOT in the roster
+    # (users.json is a seed; the runtime roster is the store's users
+    # table), NOT in the audit lane (append-only forever — a hash
+    # there could never be removed, not even when the user leaves).
+    # Derived from --db so the pair can never be split across
+    # directories: the store and its login records live together.
+    credentials_path = db.parent / "credentials.json"
+
     # m8 T2: the ingestion lane — config, hub, bridge. The lane is
     # OPTIONAL: no MQTT config anywhere means NOT CONFIGURED (named,
     # honest — /v1/live answers 503 by name, the Live badge renders
@@ -133,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
                            llm_url=args.llm_url, llm_model=args.llm_model,
                            sim_root=args.sim_root,
                            store=store, sessions=sessions,
+                           credentials_path=credentials_path,
                            live=hub if bridge is not None else None)
     lane = (f"live lane on {mqtt_config.describe()}"
             if bridge is not None else
@@ -141,7 +152,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"m8-gateway: authn+RBAC on http://{args.host}:{args.port} -> "
           f"{args.upstream} — {len(tokens)} token(s), "
           f"{len(policies['subjects'])} subject(s), fail-closed, "
-          f"live-store mirror on {db}, session layer (login/logout/me) "
+          f"live-store mirror on {db}, credential sidecar on "
+          f"{credentials_path}, session layer (login/logout/me) "
           f"on /v1/auth/, {lane}", file=sys.stderr)
     try:
         server.serve_forever()

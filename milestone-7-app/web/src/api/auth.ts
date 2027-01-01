@@ -8,11 +8,11 @@
 // around it would be a second source of truth that can disagree with
 // the edge; the login card shows ApiError.detail as-is instead.
 //
-// The credential seam, named for the walkthrough: there is no password.
-// The login gate is the roster, and the edge's 401 wording says so.
-// Adding a password lane would be a second gate the audit lane does not
-// know about; this one it does (every decision lands against a
-// username).
+// The credential seam (CLOSED — post-review hardening, MISSION.md Open
+// decisions #10): login carries the username AND the password; the edge
+// verifies the pair against the credential sidecar and the roster. The
+// plaintext rides only the request — the audit lane, the responses, and
+// this client never see it again.
 
 import { getJson, postJson, ApiError } from "./client.ts";
 import { signIn, signOut, type Session } from "../session.ts";
@@ -36,12 +36,17 @@ interface MeResponse {
   level: string;
 }
 
-/** The login POST. On success the session store holds the new identity
+/** The login POST: username AND password, both demanded by the edge's
+ * credential gate. On success the session store holds the new identity
  * (signIn notifies — main.ts's listener ignores non-null; the caller
  * owns the sign-in flow). On refusal the ApiError carries the edge's
- * detail verbatim and NOTHING is stored. */
-export async function login(username: string): Promise<Session> {
-  const res = await postJson<LoginResponse>("/v1/auth/login", { username });
+ * detail verbatim and NOTHING is stored. The password is used once —
+ * it is never stored, logged, or re-sent by this client. */
+export async function login(username: string, password: string): Promise<Session> {
+  const res = await postJson<LoginResponse>("/v1/auth/login", {
+    username,
+    password,
+  });
   // The transport is a boundary: a malformed answer is a named failure,
   // never a session holding undefined fields (the next /v1/ call would
   // send "Bearer undefined" and the edge would 401 by name anyway).
@@ -86,5 +91,21 @@ export async function logout(): Promise<void> {
  * the auth family is exempt from client.ts's 401 hook, so bootSession
  * owns that arm and signs out by name. */
 export async function me(): Promise<MeResponse> {
-  return getJson<MeResponse>("/v1/auth/me");
+  const res = await getJson<MeResponse>("/v1/auth/me");
+  // The transport is a boundary — the SAME discipline as login(): a
+  // malformed answer is a named failure, never a role set from
+  // undefined. A well-typed annotation is a promise the wire did not
+  // make; the field-by-field check is what keeps a garbage 200 from
+  // rendering a shell under a binding the edge never gave. (A refusal
+  // here is NOT a dead session — the token is alive; bootSession's
+  // catch arm renders the failure with a retry.)
+  for (const field of ["username", "subject", "level"] as const) {
+    const value = res[field];
+    if (typeof value !== "string" || value === "") {
+      throw new Error(
+        `me answer is malformed — "${field}" is missing or empty`,
+      );
+    }
+  }
+  return res;
 }

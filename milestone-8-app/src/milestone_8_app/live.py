@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from datetime import datetime, timezone
 
 # Transport states — the bridge's own link, nothing about devices.
 TRANSPORT_CONNECTING = "connecting"
@@ -45,6 +46,28 @@ REASON_RESTART_UNOBSERVED = "restart_unobserved"
 # (its EventSource reconnects and re-snapshots) — a stalled browser must
 # never grow the gateway's memory without bound.
 MAX_QUEUE = 256
+
+
+def _instant(stamp: str) -> datetime:
+    """An ISO stamp as an aware instant — the hub's mirror of the
+    store's rule: stamps are compared as INSTANTS, never as strings
+    (string order lies across offset spellings, and an unparseable
+    stamp like "zzz" outranks every honest stamp there too). Naive
+    stamps are UTC — the lane's convention. The bridge validates every
+    stamp at the door, so this is the last line, not the first; a
+    stamp that still cannot be parsed raises RuntimeError BY NAME
+    (the bridge's divergence accounting carries it), never a guessed
+    comparison."""
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        raise RuntimeError(
+            f"reading stamp {stamp!r} is not ISO-8601 — the hub compares "
+            "stamps as instants, not strings; a stamp that cannot be "
+            "parsed cannot order anything") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 class Subscription:
@@ -185,9 +208,13 @@ class LiveHub:
                     f"(state={dev.get('state')!r}) — rebirth first")
             readings = dev.setdefault("readings", {})
             current = readings.get(metric)
-            # Latest-wins by ts — a late-arriving older reading never
-            # rewinds the readout (the store enforces the same rule).
-            if current is None or ts > current["ts"]:
+            # Latest-wins by INSTANT — a late-arriving older reading
+            # never rewinds the readout (the store enforces the same
+            # rule; ties do not overwrite, same as the store's strict
+            # comparison). A stamp that cannot be parsed is named by
+            # _instant, never compared as a string.
+            reading_at = _instant(ts)
+            if current is None or _instant(current["ts"]) < reading_at:
                 readings[metric] = {"value": value, "ts": ts}
                 dev["last_seen"] = ts
                 self._devices[device_id] = dev

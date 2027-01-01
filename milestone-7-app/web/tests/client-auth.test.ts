@@ -14,6 +14,7 @@ import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
 import { getJson, postJson, ApiError } from "../src/api/client.ts";
+import { login, me, logout } from "../src/api/auth.ts";
 import {
   currentSession,
   signIn,
@@ -35,6 +36,7 @@ const SESSION: Session = {
 interface CapturedCall {
   url: string;
   headers: Record<string, string>;
+  body?: string;
 }
 
 const realFetch = globalThis.fetch;
@@ -53,7 +55,11 @@ function stubFetch(status: number, body: string): void {
     if (passed !== undefined) {
       for (const [k, v] of Object.entries(passed)) headers[k] = String(v);
     }
-    captured.push({ url: String(input), headers });
+    captured.push({
+      url: String(input),
+      headers,
+      body: typeof init?.body === "string" ? init.body : undefined,
+    });
     return new Response(body, {
       status,
       headers: { "Content-Type": "application/json" },
@@ -99,6 +105,60 @@ test("no session — no Authorization header: the edge names the absence, the cl
   });
 });
 
+// --- the login wire: the credential seam (CLOSED — post-review --------
+// --- hardening, MISSION.md Open decisions #10) ------------------------
+
+test("login carries the username AND the password — the edge verifies the pair", async () => {
+  // GIVEN no session (login is the door — there is no token to carry):
+  resetSession();
+  stubFetch(200, JSON.stringify({
+    username: "mia", subject: "ops", level: "operator",
+    token: "m8s_test_token",
+  }));
+
+  // WHEN the card submits the pair:
+  const session = await login("mia", "pw-mia");
+
+  // THEN the wire carries BOTH — and nothing else:
+  assert.equal(captured.length, 1);
+  assert.ok(captured[0]!.url.endsWith("/v1/auth/login"));
+  assert.deepEqual(JSON.parse(captured[0]!.body ?? ""),
+                   { username: "mia", password: "pw-mia" });
+  assert.equal(captured[0]!.headers["Authorization"], undefined);
+
+  // AND the answer becomes the stored session — the binding is the
+  // edge's, not the form's:
+  assert.deepEqual(currentSession(), session);
+  assert.equal(session.token, "m8s_test_token");
+  assert.equal(session.username, "mia");
+});
+
+test("login's refusal is the edge's words, verbatim — and stores nothing", async () => {
+  // The credential-era 401s ("wrong password", "no password is set",
+  // "no roster user") all ride the same ApiError.detail the card
+  // renders — the client never rewrites them into a guess.
+  const detail = "wrong password for user 'mia' — the credential did not verify";
+  stubFetch(401, JSON.stringify({ detail }));
+  await assert.rejects(
+    () => login("mia", "not-it"),
+    (err: unknown) =>
+      err instanceof ApiError && err.status === 401 && err.detail === detail,
+  );
+  assert.equal(currentSession(), null, "a refused login stores nothing");
+});
+
+test("login validates the answer field by field — a malformed 200 is a named failure", async () => {
+  // Same boundary discipline as me(): a well-typed annotation is a
+  // promise the wire did not make. A missing token must never become a
+  // session holding undefined — the next call would send "Bearer
+  // undefined".
+  stubFetch(200, JSON.stringify({
+    username: "mia", subject: "ops", level: "operator",
+  }));
+  await assert.rejects(() => login("mia", "pw-mia"), /"token" is missing or empty/);
+  assert.equal(currentSession(), null);
+});
+
 // --- the 401 hook ----------------------------------------------------------------
 
 test("a 401 OUTSIDE the auth family kills the session — named, notified once", async () => {
@@ -137,10 +197,11 @@ test("a 401 INSIDE the auth family is the login card's business — the session 
   }
   assert.ok(caught instanceof ApiError);
   assert.equal(caught.status, 401);
-  // NOTE: getJson does not parse the envelope's detail — that is the
-  // O4 write contract, postJson's lane. A GET refusal arrives as the
-  // typed status (the signed m7 behavior); the login card's verbatim
-  // rendering rides on POST refusals, where the edge's words matter.
+  // The edge's words ride the GET refusal too — ONE envelope
+  // extraction for both transport paths. The login card renders
+  // ApiError.detail verbatim; a GET that dropped it would leave the
+  // card with a bare status where the edge said something.
+  assert.equal(caught.detail, detail);
   assert.deepEqual(currentSession(), SESSION, "the session rides through");
 });
 
@@ -182,5 +243,74 @@ test("postJson renders the edge's envelope detail verbatim (the O4 contract, pin
   );
   // A refusal is not a dead session: the store rides through, the row
   // stays in edit mode, the fix is one keystroke away.
+  assert.deepEqual(currentSession(), SESSION);
+});
+
+// --- the logout's three honest arms ----------------------------------------------------
+//
+// The sign-out the refusal screen and the shell chip both ride: the
+// token must DIE at the edge, not just in this tab's store. (The
+// refusal screen's click wiring lives in main.ts — boot code, outside
+// this suite's no-DOM convention; these arms pin the transport it
+// depends on.)
+
+test("logout 200: the edge revoked, the local store clears — one notification", async () => {
+  signIn(SESSION);
+  let notifications = 0;
+  const unsub = onSessionChange(() => notifications++);
+  try {
+    stubFetch(200, JSON.stringify({ username: "jo", status: "revoked" }));
+    await logout();
+    assert.equal(currentSession(), null);
+    assert.equal(notifications, 1);
+  } finally {
+    unsub();
+  }
+});
+
+test("logout 401: already dead at the edge — signing out locally IS the truth, it resolves", async () => {
+  // Revoked, or the gateway restarted and lost its memory: the token
+  // is gone either way. Pretending the sign-out failed would strand
+  // the user on a login screen they already are on.
+  signIn(SESSION);
+  stubFetch(401, JSON.stringify({ detail: "bearer m8s_test_token is not active" }));
+  await logout(); // must not throw
+  assert.equal(currentSession(), null);
+});
+
+test("logout anything else: the token may still be LIVE — propagate, the caller renders the refusal", async () => {
+  signIn(SESSION);
+  stubFetch(503, JSON.stringify({ detail: "no session layer is configured" }));
+  await assert.rejects(() => logout(), (err: unknown) =>
+    err instanceof ApiError && err.status === 503);
+  // A sign-out the edge did not confirm is not a sign-out: the store
+  // stays put rather than lie with a button.
+  assert.deepEqual(currentSession(), SESSION);
+});
+
+// --- the me() boundary ----------------------------------------------------------------
+
+test("me() validates the edge's answer field by field — a malformed 200 is a named failure", async () => {
+  signIn(SESSION);
+
+  // A well-formed binding passes through untouched:
+  stubFetch(200, JSON.stringify({ username: "mia", subject: "ops", level: "operator" }));
+  assert.deepEqual(await me(), {
+    username: "mia",
+    subject: "ops",
+    level: "operator",
+  });
+
+  // A missing field is named — never a role set from undefined:
+  stubFetch(200, JSON.stringify({ username: "mia", subject: "ops" }));
+  await assert.rejects(() => me(), /"level" is missing or empty/);
+
+  // An empty string is as malformed as an absent one:
+  stubFetch(200, JSON.stringify({ username: "", subject: "ops", level: "operator" }));
+  await assert.rejects(() => me(), /"username" is missing or empty/);
+
+  // And none of it touches the session: the token is ALIVE — a
+  // malformed answer is a broken edge, not a dead session (bootSession
+  // renders the failure with a retry; it does not sign out).
   assert.deepEqual(currentSession(), SESSION);
 });

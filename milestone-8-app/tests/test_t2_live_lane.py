@@ -14,7 +14,10 @@ and the twin never sees a byte. These tests pin:
     token rides ?token= — synthesized into the SAME Bearer shape
     decide() already understands, one auth authority, no second gate;
   - the stream: snapshot at subscribe, deltas after, SSE frames the
-    web client's addEventListener binds to;
+    web client's addEventListener binds to; and the stream's OWN
+    death: it re-resolves its bearer on every wake and closes when
+    the bearer is revoked or expired — a static bearer ("unknown" to
+    the registry) keeps its stream;
   - the honesty: an unconfigured hub answers 503 BY NAME (never a
     silent empty stream), and the query token NEVER rides the access
     log (redaction at the one choke point every log line passes).
@@ -24,6 +27,7 @@ from __future__ import annotations
 import http.client
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -31,6 +35,7 @@ import pytest
 from milestone_6_app.deploy.gateway import gateway
 
 from milestone_8_app.live import LiveHub
+from milestone_8_app.session import SessionRegistry
 
 GATEWAY_POLICIES = (Path(gateway.__file__).resolve().parents[2] / "api"
                     / "policies.json")
@@ -120,6 +125,135 @@ def _get_stream(port: int, path: str, timeout: float = 5.0):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     conn.request("GET", path)
     return conn, conn.getresponse()
+
+
+def _read_frame(fp):
+    """One SSE frame: the name line, the data line, the terminator."""
+    name = fp.readline()
+    data = fp.readline()
+    assert name.startswith(b"event: ")
+    assert fp.readline() == b"\n"
+    return json.loads(data[len(b"data: "):].strip())
+
+
+# ---------------------------------------------------------------------------
+# the bearer's death — the stream never outlives the session
+# ---------------------------------------------------------------------------
+def _serve_with_sessions(policies, tokens, sessions):
+    """A hub-backed gateway WITH a session layer — the stream's
+    re-resolve needs a registry to re-resolve against."""
+    hub = LiveHub()
+    server = gateway.serve(policies, tokens, upstream="http://127.0.0.1:1",
+                           host="127.0.0.1", port=0, live=hub,
+                           sessions=sessions)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, hub
+
+
+@pytest.fixture(scope="module")
+def session_live_stack(policies, tokens):
+    """The live lane with a registry whose roster is mia (operator on
+    ops — the subject the read:devices grant answers for)."""
+    roster = [{"username": "mia", "level": "operator", "subject": "ops"}]
+    sessions = SessionRegistry(roster_provider=lambda: roster)
+    server, hub = _serve_with_sessions(policies, tokens, sessions)
+    yield server, hub, sessions
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_static_bearer_keeps_its_stream_with_sessions_present(
+        session_live_stack):
+    # A static token is not the registry's to judge — "unknown" KEEPS
+    # the stream. The static lanes run exactly as they did before the
+    # session layer existed; re-resolve must never close them.
+    server, hub, _sessions = session_live_stack
+    port = server.server_address[1]
+    conn, resp = _get_stream(port, "/v1/live?token=tok-ops")
+    try:
+        assert resp.status == 200
+        _read_frame(resp.fp)  # the snapshot
+        hub.note_birth("SIM-CAM", "2026-12-31T12:00:00.000+00:00",
+                       "m8-sim", ["snapshot"])
+        event = _read_frame(resp.fp)  # the stream SURVIVED the wake
+        assert event["device_id"] == "SIM-CAM"
+    finally:
+        conn.close()
+
+
+def test_the_stream_dies_when_the_bearer_is_revoked(session_live_stack):
+    server, hub, sessions = session_live_stack
+    port = server.server_address[1]
+    token = sessions.mint("mia", "ops", "operator")
+    conn, resp = _get_stream(port, f"/v1/live?token={token}")
+    try:
+        assert resp.status == 200
+        _read_frame(resp.fp)  # the snapshot — the session opened it
+
+        # A live bearer keeps the stream alive across events:
+        hub.note_birth("SIM-CAM", "2026-12-31T12:00:00.000+00:00",
+                       "m8-sim", ["snapshot"])
+        assert _read_frame(resp.fp)["device_id"] == "SIM-CAM"
+
+        # WHEN the bearer is revoked and the next event wakes the lane:
+        sessions.revoke(token)
+        hub.note_birth("SIM-DOOR", "2026-12-31T12:00:01.000+00:00",
+                       "m8-sim", ["snapshot"])
+
+        # THEN the stream closes — EOF, not an event, not an error:
+        # a logged-out principal's stream cannot outlive its session.
+        assert resp.fp.readline() == b""
+    finally:
+        conn.close()
+
+
+def test_the_stream_dies_when_the_bearer_expires(policies, tokens):
+    # The same death, second name: a session whose lifespan ran out.
+    roster = [{"username": "mia", "level": "operator", "subject": "ops"}]
+    sessions = SessionRegistry(roster_provider=lambda: roster,
+                               ttl_seconds=0.05)
+    server, hub = _serve_with_sessions(policies, tokens, sessions)
+    try:
+        port = server.server_address[1]
+        token = sessions.mint("mia", "ops", "operator")
+        conn, resp = _get_stream(port, f"/v1/live?token={token}")
+        try:
+            assert resp.status == 200
+            _read_frame(resp.fp)
+            time.sleep(0.06)  # the lifespan runs out
+            hub.note_birth("SIM-CAM", "2026-12-31T12:00:00.000+00:00",
+                           "m8-sim", ["snapshot"])
+            # the wake carries the re-resolve: "expired" closes it
+            assert resp.fp.readline() == b""
+        finally:
+            conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_an_expired_token_at_the_door_is_a_named_401(policies, tokens):
+    # Expiry is named at OPEN too — never a silent fall-through:
+    roster = [{"username": "mia", "level": "operator", "subject": "ops"}]
+    sessions = SessionRegistry(roster_provider=lambda: roster,
+                               ttl_seconds=0.05)
+    server, _hub = _serve_with_sessions(policies, tokens, sessions)
+    try:
+        port = server.server_address[1]
+        token = sessions.mint("mia", "ops", "operator")
+        time.sleep(0.06)
+        conn, resp = _get_stream(port, f"/v1/live?token={token}")
+        try:
+            assert resp.status == 401
+            body = json.loads(resp.read())
+            assert body["error"] == "unauthorized"
+            assert "expired" in body["detail"]
+        finally:
+            conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_event_source_token_synthesizes_a_bearer_and_streams(live_stack):

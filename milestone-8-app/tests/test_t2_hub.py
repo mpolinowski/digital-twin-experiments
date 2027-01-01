@@ -163,6 +163,36 @@ def test_latest_wins_by_ts_and_a_stale_reading_is_silent():
     assert [e["type"] for e in events] == ["device_birth", "reading", "reading"]
 
 
+def test_readings_compare_as_instants_not_strings():
+    hub = LiveHub()
+    sub, _ = hub.subscribe()
+    hub.note_birth("SIM-T", BIRTH_AT, None, ["temp_c"])
+    hub.note_reading("SIM-T", "temp_c", 3.5,
+                     "2026-12-31T12:00:01.000+00:00")
+
+    # The SAME instant spelled with an offset — 13:00:01+01:00 IS
+    # 12:00:01Z: a tie, not a rewrite (the string sorts higher):
+    hub.note_reading("SIM-T", "temp_c", 9.9,
+                     "2026-12-31T13:00:01.000+01:00")
+    device = hub.status()["devices"][0]
+    assert device["readings"]["temp_c"]["value"] == 3.5
+
+    # An OLDER instant whose string sorts higher — 12:59:59+01:00 is
+    # 11:59:59Z, older than 12:00:01Z: the readout stands (a string
+    # comparison would have rewound it):
+    hub.note_reading("SIM-T", "temp_c", 7.7,
+                     "2026-12-31T12:59:59.000+01:00")
+    device = hub.status()["devices"][0]
+    assert device["readings"]["temp_c"]["value"] == 3.5
+    assert device["last_seen"] == "2026-12-31T12:00:01.000+00:00"
+
+    # And a stamp that cannot be parsed is refused BY NAME — the hub
+    # is the last line (the bridge validates at the door), never a
+    # guessed string comparison:
+    with pytest.raises(RuntimeError, match="ISO-8601"):
+        hub.note_reading("SIM-T", "temp_c", 1.0, "zzz")
+
+
 def test_reading_from_an_unknown_device_raises_by_name():
     hub = LiveHub()
     with pytest.raises(RuntimeError, match="unknown device"):

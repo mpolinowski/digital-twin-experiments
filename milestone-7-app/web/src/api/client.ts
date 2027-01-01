@@ -35,15 +35,35 @@ function noteAuthFailure(status: number, path: string): void {
   }
 }
 
+/** The refusal's own words: the edge's envelope ``detail`` when it gave
+ * one, the raw body otherwise (a proxy error, a torn response — the
+ * text is the honest detail), null for an empty body (the error speaks
+ * in its status alone). ONE extraction for both transport paths: a GET
+ * refusal's words matter exactly where a POST's do — the refusal screen
+ * and the alarm tooltip render them verbatim. */
+function refusalDetail(text: string): string | null {
+  if (text === "") return null;
+  try {
+    const doc = JSON.parse(text) as { detail?: unknown };
+    if (typeof doc.detail === "string" && doc.detail !== "") {
+      return doc.detail;
+    }
+  } catch {
+    // Not JSON — fall through to the raw text.
+  }
+  return text;
+}
+
 export async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(path, {
     headers: { Accept: "application/json", ...authHeaders() },
   });
+  const text = await res.text();
   if (!res.ok) {
     noteAuthFailure(res.status, path);
-    throw new ApiError(res.status, path);
+    throw new ApiError(res.status, path, "GET", refusalDetail(text));
   }
-  return (await res.json()) as T;
+  return (text === "" ? undefined : JSON.parse(text)) as T;
 }
 
 /** The write path's transport (O4, widened by O7's writes and m8 T3's
@@ -62,18 +82,8 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
   });
   const text = await res.text();
   if (!res.ok) {
-    let detail: string | null = text === "" ? null : text;
-    try {
-      const doc = JSON.parse(text) as { detail?: unknown };
-      if (typeof doc.detail === "string" && doc.detail !== "") {
-        detail = doc.detail;
-      }
-    } catch {
-      // A non-JSON body (proxy error, torn response) — the raw text is
-      // the honest detail.
-    }
     noteAuthFailure(res.status, path);
-    throw new ApiError(res.status, path, "POST", detail);
+    throw new ApiError(res.status, path, "POST", refusalDetail(text));
   }
   return (text === "" ? undefined : JSON.parse(text)) as T;
 }

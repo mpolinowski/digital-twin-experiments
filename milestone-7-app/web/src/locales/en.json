@@ -35,6 +35,7 @@
   "auth": {
     "title": "Sign in",
     "usernamePlaceholder": "username",
+    "passwordPlaceholder": "password",
     "signIn": "Sign in",
     "signingIn": "Signing in…"
   },

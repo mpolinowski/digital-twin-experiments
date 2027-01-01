@@ -44,6 +44,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA = "sqlite/2"
@@ -175,6 +176,29 @@ def _dumps(value) -> str:
     would pass while the bytes diverged. Same input -> same bytes
     either way: determinism never needed a sort, fidelity does."""
     return json.dumps(value, allow_nan=False)
+
+
+def _parse_stamp(stamp: str, what: str) -> datetime:
+    """An ISO stamp as an aware instant — stamps are compared as
+    INSTANTS, never as strings. String order lies across offset
+    spellings ("…T10:00:00Z" vs "…T09:00:00+01:00" sort backwards
+    against their own instants), and a stamp that does not parse at
+    all ("zzz") outranks every honest stamp in a string comparison —
+    pinning a metric forever. Naive stamps are UTC: the lane's
+    convention is that every stamp this repo writes carries an
+    offset, and a bare one is read as the zero meridian's. Unparseable
+    stamps are refused BY NAME — a comparison against garbage is a
+    guess, and the lane never guesses."""
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        raise StoreError(
+            f"{what} stamp {stamp!r} is not ISO-8601 — the lane compares "
+            "stamps as instants, not strings; a stamp that cannot be "
+            "parsed cannot order anything") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 class LiveStore:
@@ -543,6 +567,19 @@ class LiveStore:
         device's last_seen advances only FORWARD — a late-arriving older
         reading never rewinds the clock.
 
+        Stamps are compared as INSTANTS, not strings (see
+        ``_parse_stamp``): the same instant spelled two ways ties, a
+        different instant spelled oddly still orders correctly, and a
+        stamp that cannot be parsed is refused by name — it can never
+        pin a metric the way "zzz" outranking every honest string did.
+
+        The comparison reads the current row and decides in Python,
+        then writes: safe because readings are written by exactly ONE
+        writer — the bridge's single paho thread (the gateway mirrors
+        write records, never readings). Two writers would need the
+        SQL-side ``WHERE`` the string comparison used to give them;
+        the lane does not have two.
+
         Fail-closed: a reading for a device the store has never seen
         announced is refused BY NAME, and so is one from a device that
         is not online (rebirth first). Data alone never invents a
@@ -560,10 +597,11 @@ class LiveStore:
             raise StoreError(
                 f"reading value for {device_id!r}/{metric!r} is not a "
                 "JSON scalar — the lane carries scalars, not shapes")
+        reading_at = _parse_stamp(ts, "reading")
         with self._conn(writer=True) as conn:
             self._assert_schema(conn)
             row = conn.execute(
-                "SELECT state FROM devices WHERE device_id = ?",
+                "SELECT state, last_seen FROM devices WHERE device_id = ?",
                 (device_id,)).fetchone()
             if row is None:
                 raise StoreError(
@@ -577,17 +615,27 @@ class LiveStore:
                     "born-and-online device; rebirth (NBIRTH) first, "
                     "the lane is fail-closed and never renders a "
                     "confident value from a device that left the pool")
-            conn.execute(
-                "INSERT INTO readings (device_id, metric, value, ts) "
-                "VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(device_id, metric) DO UPDATE SET "
-                "value = excluded.value, ts = excluded.ts "
-                "WHERE excluded.ts > readings.ts",
-                (device_id, metric, blob, ts))
-            conn.execute(
-                "UPDATE devices SET last_seen = ? WHERE device_id = ? "
-                "AND (last_seen IS NULL OR last_seen < ?)",
-                (ts, device_id, ts))
+            current = conn.execute(
+                "SELECT ts FROM readings WHERE device_id = ? AND metric = ?",
+                (device_id, metric)).fetchone()
+            # Latest-wins by instant: the stored stamp (a row that
+            # cannot be parsed is named, not overwritten on a guess)
+            # decides; ties do NOT overwrite — the first writer of an
+            # instant keeps it, same as the old strict ">".
+            if current is None or (
+                    _parse_stamp(current["ts"], "stored") < reading_at):
+                conn.execute(
+                    "INSERT INTO readings (device_id, metric, value, ts) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(device_id, metric) DO UPDATE SET "
+                    "value = excluded.value, ts = excluded.ts",
+                    (device_id, metric, blob, ts))
+            # last_seen advances only FORWARD — by instant, same rule.
+            seen = row["last_seen"]
+            if seen is None or _parse_stamp(seen, "stored") < reading_at:
+                conn.execute(
+                    "UPDATE devices SET last_seen = ? WHERE device_id = ?",
+                    (ts, device_id))
 
     def note_transport(self, event: str, at: str,
                        detail: str | None = None) -> None:

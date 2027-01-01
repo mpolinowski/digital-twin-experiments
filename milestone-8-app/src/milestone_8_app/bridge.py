@@ -285,6 +285,20 @@ class MqttBridge:
             self._malformed(f"{TOPIC_ROOT}/NDATA/{device_id}",
                             "NDATA must carry a 'timestamp' (ISO stamp)")
             return
+        try:
+            datetime.fromisoformat(ts)
+        except ValueError:
+            # The door check: a stamp that cannot be parsed cannot
+            # order anything — the store and the hub both compare
+            # stamps as instants, and an unparseable string ("zzz")
+            # would outrank every honest stamp in a string world.
+            # Refused as malformed wire, BY NAME, before it lands.
+            self._malformed(f"{TOPIC_ROOT}/NDATA/{device_id}",
+                            f"NDATA timestamp {ts!r} is not ISO-8601 — "
+                            "the lane compares stamps as instants, not "
+                            "strings; a stamp that cannot be parsed "
+                            "cannot order anything")
+            return
         metrics = self._metric_values(payload.get("metrics"))
         if metrics is None:
             self._malformed(f"{TOPIC_ROOT}/NDATA/{device_id}",

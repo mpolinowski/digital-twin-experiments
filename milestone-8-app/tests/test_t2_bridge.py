@@ -258,6 +258,34 @@ def test_ndata_for_an_unknown_device_is_refused_not_malformed(tmp_path):
     assert "unknown device" in json.loads(rows[0]["detail"])["detail"]
 
 
+def test_an_unparseable_ndata_timestamp_is_malformed_never_lands(bridge):
+    b, store, hub = bridge
+    b.ingest(f"{TOPIC_ROOT}/NBIRTH/{SIM_DEV}", _birth_payload())
+
+    # WHEN a reading arrives with a stamp that cannot be parsed:
+    b.ingest(f"{TOPIC_ROOT}/NDATA/{SIM_DEV}",
+             _data_payload({"temp_c": 3.5}, ts="zzz"))
+
+    # THEN it is malformed wire BY NAME — not a policy refusal — and
+    # it cannot pin the metric the way "zzz" outranking every honest
+    # stamp would in a string comparison. The store and the hub both
+    # compare stamps as instants; this is the door that keeps garbage
+    # from ever reaching them.
+    assert b.summary()["malformed"] == 1
+    assert b.summary()["refused"] == 0
+    assert [row["event"] for row in _lifecycle_rows(b)] == ["birth",
+                                                            "malformed"]
+    device = hub.status()["devices"][0]
+    assert "temp_c" not in device["readings"]
+
+    # WHEN an honest reading follows:
+    b.ingest(f"{TOPIC_ROOT}/NDATA/{SIM_DEV}",
+             _data_payload({"temp_c": 1.1}))
+    # THEN the metric flows — nothing was pinned:
+    device = hub.status()["devices"][0]
+    assert device["readings"]["temp_c"]["value"] == 1.1
+
+
 def test_ndata_after_death_is_refused_by_name(tmp_path):
     b, _, hub = _fresh(tmp_path)
     b.ingest(f"{TOPIC_ROOT}/NBIRTH/{SIM_DEV}", _birth_payload())

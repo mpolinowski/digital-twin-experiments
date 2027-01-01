@@ -65,11 +65,13 @@ Run it:  python gateway.py --upstream http://twin:8799 \
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import math
 import os
 import re
+import secrets
 import sys
 import threading
 import urllib.error
@@ -572,35 +574,170 @@ def _validate_device_write(
     return fields, None
 
 
-def _validate_login(
-        body: str | bytes | None) -> tuple[str | None, str | None]:
-    """Parse and validate a login body. (username, error).
+# ---------------------------------------------------------------------------
+# credentials (m8 post-review hardening — Mike-approved scope addition,
+# MISSION.md Open decisions #10): a password per roster user, hashed,
+# verified at login. The seam this closes was NAMED in session.py's
+# docstring from T3's build: username-only login against the roster.
+#
+# The store is a SIDECAR (run/credentials.json), NOT the roster and NOT
+# the audit lane: the lane is an append-only record of what a human
+# decided — a password hash there could never be removed, not even
+# when the user leaves, and the sacred log would carry offline
+# cracking targets forever. The SQL mirror folds the ROSTER, never
+# credentials. The sidecar is the one place the hashes live, written
+# by the user-write lane (add stores, rename moves, remove drops)
+# under the same _WRITE_LOCK as the roster record it follows.
+# ---------------------------------------------------------------------------
 
-    m8 T3: the login gate is the ROSTER, and the roster is the edge's
-    data — this validator checks SHAPE only (a username is a non-empty
-    string); the membership decision is decide()'s, against the
-    roster the handler fetched. The credential seam is NAMED in
-    session.py: no password exists anywhere in this repo's data tier,
-    and this endpoint will not pretend one does.
+# scrypt: memory-hard, stdlib (hashlib), no dependency. The parameters
+# are OWASP's 2024 floor for interactive logins; the record carries
+# them, so a future raise never strands the records already stored.
+SCRYPT_N = 16384
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_DKLEN = 32
+SALT_BYTES = 16
+
+CREDENTIALS_SCHEMA = "credentials/1"
+
+
+def hash_password(password: str) -> str:
+    """One password -> one self-describing record:
+    ``scrypt$<n>$<r>$<p>$<salt-hex>$<derived-key-hex>``.
+
+    The salt is fresh per password (two users with the same password
+    get unrelated records), the parameters ride IN the record (a raise
+    never strands stored records), and the plaintext is this function's
+    only input — it never rides a record, a log, or a payload anywhere.
+    """
+    salt = secrets.token_bytes(SALT_BYTES)
+    derived = hashlib.scrypt(password.encode("utf-8"), salt=salt,
+                             n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P,
+                             dklen=SCRYPT_DKLEN)
+    return (f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}"
+            f"${salt.hex()}${derived.hex()}")
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    """Constant-time verification against a stored record.
+
+    ANY defect in the record — wrong algorithm, bad parameters, torn
+    hex, a non-string — answers False: a corrupt record is a refused
+    login, never a crash and never an allow. The parameters are parsed
+    out of the record itself, and a record that asks for an absurd
+    memory size is refused by hashlib's own limit (ValueError), not
+    served — a corrupt store cannot be a DoS.
+    """
+    if not isinstance(encoded, str):
+        return False
+    parts = encoded.split("$")
+    if len(parts) != 6 or parts[0] != "scrypt":
+        return False
+    try:
+        n, r, p = int(parts[1]), int(parts[2]), int(parts[3])
+        salt = bytes.fromhex(parts[4])
+        expected = bytes.fromhex(parts[5])
+    except ValueError:
+        return False
+    if not expected:
+        return False
+    try:
+        derived = hashlib.scrypt(password.encode("utf-8"), salt=salt,
+                                 n=n, r=r, p=p, dklen=len(expected))
+    except (ValueError, MemoryError, TypeError):
+        return False
+    return hmac.compare_digest(derived, expected)
+
+
+def load_credentials_doc(path: str | Path) -> tuple[dict | None, str | None]:
+    """(doc, error) — the credential sidecar, read and shape-validated.
+
+    A MISSING file is the honest empty state: the store is configured,
+    nothing has been set yet (every user is added through the lane,
+    which writes the record — an empty file means no passwords exist,
+    and login answers "no password is set" by name). A file that exists
+    but does not parse, or carries a stranger schema, is an ERROR: the
+    edge refuses to authenticate blind against a store it cannot read —
+    the same discipline as the roster provider's failures.
+    """
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"schema": CREDENTIALS_SCHEMA, "credentials": {}}, None
+    except OSError as exc:
+        return None, f"the credential store could not be read: {exc}"
+    try:
+        doc = json.loads(text)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return None, f"the credential store is not valid JSON: {exc}"
+    if not isinstance(doc, dict) or doc.get("schema") != CREDENTIALS_SCHEMA:
+        return None, ("the credential store carries an unknown schema — "
+                      f"expected {CREDENTIALS_SCHEMA!r}, got "
+                      f"{doc.get('schema') if isinstance(doc, dict) else type(doc).__name__!r}")
+    creds = doc.get("credentials")
+    if (not isinstance(creds, dict)
+            or any(not isinstance(k, str) or not isinstance(v, str)
+                   for k, v in creds.items())):
+        return None, ("the credential store's 'credentials' map is "
+                      "malformed — every entry must be a username to "
+                      "an encoded record, both strings")
+    return doc, None
+
+
+def save_credentials_doc(path: str | Path, doc: dict) -> None:
+    """Write the sidecar atomically: temp file + os.replace.
+
+    A crash mid-write never leaves a torn store — the previous doc is
+    whole until the replacement lands. The caller holds _WRITE_LOCK,
+    so the read-modify-write has no competitor; the atomic replace is
+    for the crash, not for concurrency.
+    """
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+def _validate_login(
+        body: str | bytes | None) -> tuple[str | None, str | None,
+                                             str | None]:
+    """Parse and validate a login body. (username, password, error).
+
+    The ROSTER decides membership (decide(), against the roster the
+    handler fetched); this validator checks SHAPE only: a username is a
+    non-empty string, and so is a password. Both are required — the
+    credential seam (named in session.py from T3's build) is CLOSED
+    (post-review hardening, MISSION.md Open decisions #10): login
+    authenticates against the credential sidecar, and an empty or
+    absent password is not a credential.
     """
     if body is None:
-        return None, "a login needs a JSON body"
+        return None, None, "a login needs a JSON body"
     try:
         doc = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        return None, f"body is not valid JSON: {exc}"
+        return None, None, f"body is not valid JSON: {exc}"
     if not isinstance(doc, dict):
-        return None, "body must be a JSON object"
+        return None, None, "body must be a JSON object"
     username = doc.get("username")
     if not isinstance(username, str) or not username.strip():
-        return None, "'username' must be a non-empty string"
-    return username, None
+        return None, None, "'username' must be a non-empty string"
+    password = doc.get("password")
+    if not isinstance(password, str) or not password.strip():
+        return None, None, ("'password' must be a non-empty string — "
+                            "the edge authenticates against the "
+                            "credential store, and an empty password "
+                            "is not one")
+    return username, password, None
 
 
 def _validate_user_write(
         body: str | bytes | None,
-        policies: dict) -> tuple[dict | None, str | None]:
-    """Parse and validate a user roster write. (record fields, error).
+        policies: dict) -> tuple[dict | None, str | None, str | None]:
+    """Parse and validate a user roster write. (record fields, password,
+    error).
 
     add/rename/remove. The ROSTER is the fold's to resolve (a rename of
     someone not on the roster is named in the doc's notes, never applied
@@ -610,50 +747,71 @@ def _validate_user_write(
     subject decides what the edge grants"), and a binding to a ghost
     subject would grant nothing forever, so it is a 400 naming the
     known subjects.
+
+    The password rides ONLY on 'add' and ONLY as the second element —
+    NEVER inside the record: the audit lane is an append-only record of
+    what a human decided, and a plaintext (or even hashed) credential
+    there could never be taken back. decide() enforces its presence
+    under a session layer (the static edge keeps today's bytes); the
+    HANDLER hashes it into the credential sidecar once the record
+    lands. rename/remove carry no password — a rename MOVES the stored
+    record to the new name, a remove DROPS it.
     """
     if body is None:
-        return None, "a user write needs a JSON body"
+        return None, None, "a user write needs a JSON body"
     try:
         doc = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        return None, f"body is not valid JSON: {exc}"
+        return None, None, f"body is not valid JSON: {exc}"
     if not isinstance(doc, dict):
-        return None, "body must be a JSON object"
+        return None, None, "body must be a JSON object"
     action = doc.get("action")
     if action not in USER_WRITE_ACTIONS:
-        return None, ("'action' must be one of "
-                      + ", ".join(repr(a) for a in USER_WRITE_ACTIONS)
-                      + f" — got {action!r}")
+        return None, None, ("'action' must be one of "
+                            + ", ".join(repr(a) for a in USER_WRITE_ACTIONS)
+                            + f" — got {action!r}")
     username = doc.get("username")
     if not isinstance(username, str) or not username.strip():
-        return None, "'username' must be a non-empty string"
+        return None, None, "'username' must be a non-empty string"
     err = _validate_base_version(doc)
     if err is not None:
-        return None, err
+        return None, None, err
     fields = {"action": action, "username": username,
               "base_version": doc["base_version"]}
+    password: str | None = None
     if action == "add":
         level = doc.get("level")
         if not isinstance(level, str) or not level.strip():
-            return None, ("an 'add' needs 'level' to be a non-empty "
-                          "string — the ladder is the twin's data, the "
-                          "edge records it as given")
+            return None, None, ("an 'add' needs 'level' to be a non-empty "
+                                "string — the ladder is the twin's data, "
+                                "the edge records it as given")
         fields["level"] = level
         subject = doc.get("subject")
         subjects = policies.get("subjects", {})
         if not isinstance(subject, str) or subject not in subjects:
-            return None, ("'subject' must be a policies.json subject — "
-                          "known: "
-                          + ", ".join(repr(s) for s in sorted(subjects))
-                          + f" — got {subject!r}")
+            return None, None, ("'subject' must be a policies.json subject — "
+                                "known: "
+                                + ", ".join(repr(s) for s in sorted(subjects))
+                                + f" — got {subject!r}")
         fields["subject"] = subject
+        # The password: SHAPE here, PRESENCE is decide()'s (only a
+        # session layer demands it — the static edge keeps today's
+        # bytes). A password that rides along but is malformed is
+        # refused HERE, by name, before anything lands.
+        password = doc.get("password")
+        if password is not None and (not isinstance(password, str)
+                                     or not password.strip()):
+            return None, None, ("'password' must be a non-empty string — "
+                                "the edge stores it hashed in the "
+                                "credential sidecar, and an empty "
+                                "password is not one")
     elif action == "rename":
         new = doc.get("new_username")
         if not isinstance(new, str) or not new.strip():
-            return None, "'new_username' must be a non-empty string"
+            return None, None, "'new_username' must be a non-empty string"
         fields["new_username"] = new
     # remove: username + base_version is the whole record.
-    return fields, None
+    return fields, password, None
 
 
 def _validate_name_write(
@@ -1412,7 +1570,9 @@ def decide(method: str, auth_header: str | None, path: str,
            versions: dict | None = None,
            sessions: object | None = None,
            roster: list | None = None,
-           roster_error: str | None = None) -> dict:
+           roster_error: str | None = None,
+           credentials: dict | None = None,
+           credentials_error: str | None = None) -> dict:
     """One request, one decision. Pure: (status, payload, log row).
 
     The whole edge in one function — tests drive this directly, no
@@ -1435,6 +1595,15 @@ def decide(method: str, auth_header: str | None, path: str,
     (same file-free discipline as ``versions``). With ``sessions``
     None, every session branch is skipped and the decision is today's
     byte-for-byte — the static-token edge is untouched, not patched.
+
+    m8 credentials (post-review hardening): ``credentials``/
+    ``credentials_error`` are the credential sidecar the HANDLER read
+    (load_credentials_doc's shape). Login verifies the password against
+    it; an 'add' under a session layer is refused without it — the edge
+    creates no user it cannot give a password to. None = unconfigured
+    (503, never a blind allow); an error = the store could not be read
+    (503, same discipline as the roster). The static edge (``sessions``
+    None) never consults either — byte-for-byte unchanged.
     """
     at = datetime.now(timezone.utc).isoformat()
 
@@ -1469,17 +1638,20 @@ def decide(method: str, auth_header: str | None, path: str,
     #     because establishing a bearer is its whole job. It runs
     #     before the lane-param validation (step 1a) because it folds
     #     no lane — there is no malformed-lane answer for a request
-    #     that cannot serve one. The ROSTER is the gate: every user
-    #     binds to one subject, and a login proves the caller holds a
-    #     roster name. NO credential check — the credential seam is
-    #     NAMED in session.py: at PoC scale the roster IS the gate;
-    #     passwords are a scope change, not this endpoint's silence.
+    #     that cannot serve one. The ROSTER decides membership and the
+    #     CREDENTIAL SIDEcar decides the password (post-review
+    #     hardening — the credential seam named in session.py from
+    #     T3's build is CLOSED, MISSION.md Open decisions #10): a
+    #     login proves the caller holds a roster name AND that name's
+    #     password. The edge's denials stay NAMED — the same
+    #     discipline as every other refusal at this edge.
     if path == AUTH_LOGIN_PATH:
         if method != "POST":
             return row(None, None, "method_not_allowed", 405,
                        {"error": "method not allowed",
                         "detail": "login is POST-only — it carries the "
-                                  "username in the body"},
+                                  "username and the password in the "
+                                  "body"},
                        "login is POST-only")
         if roster_error is not None:
             detail = (f"the roster could not be read: {roster_error} — "
@@ -1487,7 +1659,20 @@ def decide(method: str, auth_header: str | None, path: str,
                       f"blind roster")
             return row(None, None, "refused", 503,
                        {"error": "unavailable", "detail": detail}, detail)
-        username, err = _validate_login(body)
+        if credentials_error is not None:
+            detail = (f"{credentials_error} — the edge refuses to "
+                      f"authenticate against a credential store it "
+                      f"cannot read")
+            return row(None, None, "refused", 503,
+                       {"error": "unavailable", "detail": detail}, detail)
+        if credentials is None:
+            detail = ("no credential store is configured on this edge — "
+                      "login is not available (the stack wires the "
+                      "credential sidecar; without it the edge refuses "
+                      "to authenticate blind)")
+            return row(None, None, "refused", 503,
+                       {"error": "unavailable", "detail": detail}, detail)
+        username, password, err = _validate_login(body)
         if err is not None:
             return row(None, None, "bad_request", 400,
                        {"error": "bad request", "detail": err}, err)
@@ -1499,6 +1684,28 @@ def decide(method: str, auth_header: str | None, path: str,
                       f"the roster (users.json folded over the audit "
                       f"sidecar); names are added through the "
                       f"write:users lane")
+            return row(None, None, "unauthorized", 401,
+                       {"error": "unauthorized", "detail": detail},
+                       detail)
+        # The password: the record must EXIST (an 'add' under a session
+        # layer always stores one — a missing record means the sidecar
+        # lagged or the store was hand-edited) and must VERIFY. Both
+        # failures are the same named 401 family the roster gate
+        # already names; neither leaks more than the roster gate's own
+        # stranger answer does. The comparison itself is constant-time
+        # (verify_password) — a dict miss here is not the secret.
+        record = credentials.get("credentials", {}).get(username)
+        if record is None:
+            detail = (f"no password is set for user {username!r} — every "
+                      f"user added through the write:users lane carries "
+                      f"one; a missing record means the credential "
+                      f"sidecar lagged the roster")
+            return row(None, None, "unauthorized", 401,
+                       {"error": "unauthorized", "detail": detail},
+                       detail)
+        if not verify_password(password, record):
+            detail = (f"wrong password for user {username!r} — the "
+                      f"credential did not verify")
             return row(None, None, "unauthorized", 401,
                        {"error": "unauthorized", "detail": detail},
                        detail)
@@ -1537,6 +1744,15 @@ def decide(method: str, auth_header: str | None, path: str,
                            {"error": "unauthorized", "detail": detail,
                             "revoked_at": revoked_at},
                            f"revoked token: revoked at {revoked_at}")
+            if state == "expired":
+                # The registry owns the lifespan; the edge quotes none
+                # of its own — the named answer is simply "expired".
+                detail = ("this session has expired — a session does not "
+                          "outlive its shift; log in again for a fresh "
+                          "one")
+                return row(None, None, "unauthorized", 401,
+                           {"error": "unauthorized", "detail": detail},
+                           "session expired")
             if state == "active":
                 subject = binding["subject"]
                 username = binding["username"]
@@ -1740,7 +1956,7 @@ def decide(method: str, auth_header: str | None, path: str,
                 # collide with the fresh one.
                 fields["placement_id"] = str(uuid.uuid4())
         elif path == "/v1/users":
-            fields, err = _validate_user_write(body, policies)
+            fields, password, err = _validate_user_write(body, policies)
         else:  # "/v1/names" — the display-names lane
             fields, err = _validate_name_write(body)
         if err is not None:
@@ -1763,6 +1979,47 @@ def decide(method: str, auth_header: str | None, path: str,
                           f"consequences it cannot verify")
                 return row(subject, action, "refused", 503,
                            {"error": "unavailable", "detail": detail,
+                            "subject": subject, "action": action}, detail)
+            # The credential seam (CLOSED — post-review hardening,
+            # MISSION.md Open decisions #10): every user write under a
+            # session layer needs a READABLE credential store. The
+            # roster record lands in the audit lane; the login record
+            # lands in the sidecar beside it — a write whose credential
+            # cannot be stored would create a user who can never log in.
+            # The stack always wires the store; an error is a corrupt or
+            # unreadable one (named first — the specific failure beats
+            # the generic misconfiguration), and None alone is a
+            # misconfiguration. Same order as login: the roster's state
+            # first, then the credential store's.
+            if credentials_error is not None:
+                detail = (f"{credentials_error} — the edge refuses a "
+                          f"user write whose credential record it "
+                          f"cannot read or store")
+                return row(subject, action, "refused", 503,
+                           {"error": "unavailable", "detail": detail,
+                            "subject": subject, "action": action}, detail)
+            if credentials is None:
+                detail = ("no credential store is configured on this "
+                          "edge — user writes store a login record "
+                          "beside the roster, and the edge refuses to "
+                          "create a user whose credential cannot be "
+                          "stored")
+                return row(subject, action, "refused", 503,
+                           {"error": "unavailable", "detail": detail,
+                            "subject": subject, "action": action}, detail)
+            # 'add' is refused WITHOUT a password: the edge creates no
+            # user it cannot give a login to. Shape was checked above;
+            # PRESENCE is the session layer's demand — the static edge
+            # (no sessions) keeps today's bytes and never consults a
+            # credential at all.
+            if fields["action"] == "add" and password is None:
+                detail = ("an 'add' under a session layer needs "
+                          "'password' — every user the edge creates "
+                          "carries a login (stored hashed in the "
+                          "credential sidecar); an add without one "
+                          "would create a user who can never log in")
+                return row(subject, action, "bad_request", 400,
+                           {"error": "bad request", "detail": detail,
                             "subject": subject, "action": action}, detail)
             verdict, detail = sessions.lockout(roster, fields)
             if verdict == "refused":
@@ -1976,6 +2233,13 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     # layer: the auth family answers 503 by name, and every decision
     # rides the static path's unchanged bytes.
     sessions: object | None = None
+    # m8 credentials (post-review hardening): the credential sidecar's
+    # path (run/credentials.json in the stack). INJECTED like the rest —
+    # the hashes live HERE, never in the roster, the audit lane, or the
+    # SQL mirror. None = unconfigured: login answers 503 by name, and
+    # user writes are refused (the edge creates no user it cannot give
+    # a login to).
+    credentials_path: Path | None = None
     # m8 T2: the live hub (duck-typed — anything with the
     # subscribe/unsubscribe/status surface). INJECTED, never imported —
     # same discipline as the store and the sessions. None = the live
@@ -2018,25 +2282,35 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         # O7: the write lanes carry optimistic concurrency — fold +
         # staleness check + audit append are ONE atomic step under
         # _WRITE_LOCK (the 409 contract must hold under concurrency,
-        # not just in sequence). Only writes take the lock, and it is
-        # released before the response hits the wire — nothing holds
-        # it across network I/O. Writes are rare and single-operator:
-        # the lock costs nothing measurable.
-        if parsed.path in WRITE_PATHS and method in WRITE_METHODS:
+        # not just in sequence). The auth family's state endpoints join
+        # the lock for the same reason in reverse: login's
+        # roster-fetch -> mint must not straddle a concurrent user
+        # write — a remove landing in between would mint a token for a
+        # person the roster no longer knows. (The auth family does no
+        # network I/O inside _decide_and_land, so the lock still never
+        # rides across a socket.) Logout's revoke joins for symmetry.
+        # Writes are rare and single-operator: the lock costs nothing
+        # measurable. It is released before the response hits the wire.
+        auth_state = parsed.path in (AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH)
+        if (parsed.path in WRITE_PATHS and method in WRITE_METHODS
+                or auth_state):
             with _WRITE_LOCK:
-                status, body, ctype, log_row = self._decide_and_land(
-                    method, parsed, body)
+                status, body, ctype, log_row, bearer = \
+                    self._decide_and_land(method, parsed, body)
         else:
-            status, body, ctype, log_row = self._decide_and_land(
-                method, parsed, body)
+            status, body, ctype, log_row, bearer = \
+                self._decide_and_land(method, parsed, body)
 
         # m8 T2: the live lane STREAMS — no Content-Length, no buffer,
         # one thread per connection (ThreadingHTTPServer), and the log
         # row lands ONCE the stream ends. decide() already decided;
         # everything past here is the hub's state and this client's
-        # patience.
+        # patience. The bearer rides along: the stream re-resolves it
+        # on every wake and dies when the bearer dies (post-review
+        # hardening — a logged-out or removed principal's stream cannot
+        # outlive the session that opened it).
         if status == 200 and ctype == "text/event-stream":
-            self._stream_live(log_row)
+            self._stream_live(log_row, bearer)
             return
 
         self.send_response(status)
@@ -2050,9 +2324,10 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         print(json.dumps(log_row, sort_keys=True), flush=True)
 
     def _decide_and_land(self, method: str, parsed: ParseResult,
-                         body: bytes | None) -> tuple[int, bytes, str, dict]:
+                         body: bytes | None) -> tuple[int, bytes, str,
+                                                      dict, str | None]:
         """decide() the request and land an allowed write. -> (status,
-        body, ctype, log row); the caller sends the response.
+        body, ctype, log row, bearer); the caller sends the response.
 
         Everything between "request fully read" and "response ready":
         the sidecar fold, decide(), the O6 lane re-parse, the ask/sim
@@ -2060,10 +2335,17 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         For write requests the caller holds _WRITE_LOCK across this
         call — fold, staleness check, and append are one atomic step,
         and the 409 contract holds under concurrency, not just in
-        sequence.
+        sequence. The SAME lock also covers a landed user write's
+        session invalidation (a remove/rename tombstones the affected
+        user's live tokens before the caller releases the lock — the
+        roster never moves while old sessions still answer). The
+        bearer is the credential the request arrived with (header or
+        the live lane's ?token=), for the stream's re-resolve; None
+        when the request carried none.
         """
         versions = None
         roster, roster_error = None, None
+        credentials, credentials_error = None, None
         if parsed.path in WRITE_PATHS and method in WRITE_METHODS:
             versions = _sidecar_versions(self.audit_path)
         # m8 T3: the roster the session layer decides against — the
@@ -2071,9 +2353,15 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         # (the brain stays file-free), fresh per request: user writes
         # move the roster, and a stale answer is a guard that guards
         # nothing. Only the paths that consult it pay for the read.
+        # m8 credentials: the sidecar rides the SAME fetch — login
+        # verifies against it, and a landed user write's record
+        # follows into it (the 201 branch below holds the same doc).
         if self.sessions is not None and (
                 parsed.path == AUTH_LOGIN_PATH or parsed.path == "/v1/users"):
             roster, roster_error = self.sessions.roster()
+            if self.credentials_path is not None:
+                credentials, credentials_error = load_credentials_doc(
+                    self.credentials_path)
         # m8 T2: the live lane is EventSource — the browser cannot set
         # headers on it, so its token rides ?token=. Synthesize the SAME
         # Authorization shape decide() already understands and let the
@@ -2090,7 +2378,9 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                           parsed.path, self.policies, self.tokens, body,
                           parsed.query, versions,
                           sessions=self.sessions, roster=roster,
-                          roster_error=roster_error)
+                          roster_error=roster_error,
+                          credentials=credentials,
+                          credentials_error=credentials_error)
         status, payload, log_row = (decision["status"], decision["payload"],
                                     decision["log"])
 
@@ -2254,9 +2544,47 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                 if status != 201:
                     log_row["decision"] = "refused"
                     log_row["why"] = payload["detail"]
+                elif parsed.path == "/v1/users" and self.sessions is not None:
+                    # The roster moved — the affected person's live
+                    # sessions die with it (the closed seam in
+                    # session.py). remove tombstones the departed
+                    # user's tokens; rename tombstones the OLD name
+                    # (the record carries the then-current name in
+                    # "username"; the new name starts from a fresh
+                    # login). This runs under the caller's
+                    # _WRITE_LOCK, so there is no window in which the
+                    # roster has moved and old sessions still answer.
+                    if payload.get("action") in ("remove", "rename"):
+                        self.sessions.revoke_for_user(payload["username"])
+                    # m8 credentials: the sidecar FOLLOWS the roster —
+                    # same _WRITE_LOCK, same atomic step (add stores a
+                    # hashed record, rename moves it, remove drops it).
+                    # decide() refused every user write whose store was
+                    # unreadable or unconfigured, so the doc loaded at
+                    # the top of this request is always the live one.
+                    # A write failure is NAMED, not silent: the lane
+                    # record landed (the truth, and un-landing is not
+                    # an option), but the login record did not — the
+                    # user exists on the roster and cannot log in until
+                    # the sidecar is repaired.
+                    fail = self._follow_credential(body, payload,
+                                                   credentials)
+                    if fail is not None:
+                        status = 500
+                        payload = {
+                            "error": "internal",
+                            "detail": (f"the user write landed in the "
+                                       f"audit lane, but {fail} — the "
+                                       f"user exists on the roster and "
+                                       f"cannot log in until the "
+                                       f"credential sidecar is "
+                                       f"repaired")}
+                        log_row["status"] = 500
+                        log_row["why"] = payload["detail"]
             body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
             ctype = "application/json"
-        return status, body, ctype, log_row
+        bearer = _extract_bearer(auth_header) if auth_header else None
+        return status, body, ctype, log_row, bearer
 
     def _read_body(self) -> bytes | None:
         """The request body, capped at MAX_BODY_BYTES. None = no body.
@@ -2276,6 +2604,44 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         if length > MAX_BODY_BYTES:
             self.close_connection = True
         return body
+
+    def _follow_credential(self, body: bytes | None, record: dict,
+                           doc: dict) -> str | None:
+        """The credential sidecar follows a landed user record.
+
+        add STORES a hashed record — the plaintext rides the request
+        body and NOTHING else: re-extracted from the body HERE (the
+        same validator decide() ran), hashed before it touches disk,
+        never in the decision, the audit lane, the SQL mirror, or any
+        response. rename MOVES the old name's record to the new name
+        (a record that was never there stays absent — the user gets a
+        named "no password is set" at login, not a crash). remove
+        DROPS it. The caller holds _WRITE_LOCK and the doc is the one
+        this request loaded — the read-modify-write has no competitor.
+
+        Returns None on success, a NAMED failure otherwise (the caller
+        answers 500: the lane record landed, the derived record did
+        not — the user exists but cannot log in until it is repaired).
+        """
+        action = record.get("action")
+        username = record["username"]
+        creds = doc["credentials"]
+        if action == "add":
+            _, password, err = _validate_user_write(body, self.policies)
+            if err is not None:  # impossible: decide() ran this body
+                return f"the user write's password no longer parses: {err}"
+            creds[username] = hash_password(password)
+        elif action == "rename":
+            new = record["new_username"]
+            if username in creds:
+                creds[new] = creds.pop(username)
+        elif action == "remove":
+            creds.pop(username, None)
+        try:
+            save_credentials_doc(self.credentials_path, doc)
+        except OSError as exc:
+            return f"the credential sidecar could not be written: {exc}"
+        return None
 
     def _record_decision(self, record: dict) -> tuple[int, dict]:
         """Append the decision to the audit lane; (status, payload) after.
@@ -2528,11 +2894,11 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         except SimLaneError as exc:
             return exc.status, sim_error_payload(exc)
 
-    def _stream_live(self, log_row: dict) -> None:
+    def _stream_live(self, log_row: dict, bearer: str | None) -> None:
         """The SSE lane (m8 T2): subscribe ATOMICALLY (snapshot + queue
         — a delta can never land between the two), stream until the
-        client goes away or the hub drops this consumer by name, then
-        log the row ONCE.
+        client goes away, the BEARER dies, or the hub drops this
+        consumer by name, then log the row ONCE.
 
         The hub is duck-typed (this module never imports it): anything
         with subscribe()/unsubscribe() will do. A slow consumer is
@@ -2541,17 +2907,43 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         silent throttle. The keep-alive comment is invisible to
         EventSource and keeps quiet lanes warm through idle-reaping
         proxies.
+
+        Post-review hardening: the stream re-resolves its bearer on
+        every wake (an event or a keep-alive) and closes when the
+        bearer answers "revoked" or "expired" — a stream never
+        outlives the session that opened it. "unknown" KEEPS the
+        stream: a static token is not the registry's to judge, and a
+        tombstone older than a full lifespan answers "unknown" too
+        (the registry's own honesty window). With no session layer
+        injected there is nothing to re-resolve — static lanes run
+        exactly as before. The keep-alive cadence (LIVE_KEEPALIVE_S)
+        bounds how stale a quiet lane's death check can be; a busy
+        lane checks on every event.
+
+        "Closes" means the SOCKET closes: the response is served with
+        Connection: close and the handler flags the connection for
+        shutdown, so an ended stream is an EOF the EventSource sees —
+        and reconnects on (a fresh snapshot, or a named 401 once the
+        bearer is dead). A handler that merely returned while the
+        socket stayed open would leave the browser staring at a
+        silent stall — the one outcome the death check exists to
+        prevent. The same EOF is what makes the slow-consumer drop
+        above a reconnect, as documented.
         """
         sub, snapshot = self.live.subscribe()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
+            self.send_header("Connection", "close")
             self.end_headers()
             self._sse_write("snapshot", snapshot)
             while not sub.closed:
                 event = sub.get(timeout=LIVE_KEEPALIVE_S)
+                if bearer is not None and self.sessions is not None:
+                    state, _, _ = self.sessions.resolve(bearer)
+                    if state in ("revoked", "expired"):
+                        break  # the bearer died — the stream dies with it
                 if event is None:
                     self.wfile.write(b": keep-alive\n\n")
                 else:
@@ -2563,6 +2955,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             print(f"m8-gateway: live stream ended unexpectedly: {exc}",
                   file=sys.stderr, flush=True)
         finally:
+            self.close_connection = True  # EOF for the client, not a stall
             self.live.unsubscribe(sub)
             # One JSON line per request — denials land here with the
             # policy row that caused them; the live lane's row lands
@@ -2597,6 +2990,7 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
           sim_root: str | Path | None = None,
           store: object | None = None,
           sessions: object | None = None,
+          credentials_path: str | Path | None = None,
           live: object | None = None) -> ThreadingHTTPServer:
     _GatewayHandler.policies = policies
     _GatewayHandler.tokens = tokens
@@ -2614,6 +3008,13 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
     # the static edge: the auth family answers 503 by name, and every
     # decision rides the static path's unchanged bytes.
     _GatewayHandler.sessions = sessions
+    # m8 credentials (post-review hardening): the credential sidecar's
+    # path, INJECTED — same discipline. None = unconfigured: login
+    # answers 503 by name and user writes are refused (the edge never
+    # creates a user it cannot give a login to). The stack derives it
+    # from --db (the sidecar lives beside the store it mirrors).
+    _GatewayHandler.credentials_path = (Path(credentials_path)
+                                        if credentials_path else None)
     # m8 T2: the live hub, INJECTED — same discipline again. None =
     # the live lane answers 503 by name (nothing to stream).
     _GatewayHandler.live = live

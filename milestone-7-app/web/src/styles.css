@@ -146,12 +146,14 @@ body {
 .bell-medium { filter: drop-shadow(0 0 4px rgba(224, 163, 74, 0.85)); }
 .bell-low { filter: drop-shadow(0 0 3px rgba(215, 221, 230, 0.5)); }
 
-/* Error is NOT disabled: a grayscaled bell reads as "off", and this bell
- * is very much on — the click path is the only surface that names which
- * lane is closed and renders the edge's verbatim refusal, and deactivating
- * it would swallow that refusal. The red "!" badge plus a faint red ring
- * carry the error instead; the icon stays fully alive. (Mike's
- * walkthrough, 2026-12-31: the gray affordance lied.) */
+/* The error bell, per the ruling (1dcd697, Mike 2026-12-31): a refused
+ * scan DEACTIVATES the bell — disabled, not hidden; the click goes
+ * nowhere because a popup could only be an error wall. The refusal is
+ * not swallowed: the badge ('!' = unknown, never a confident 0) stays,
+ * and the tooltip carries the edge's verbatim words, merged across
+ * every refused lane. The faint red ring marks the bell as errored —
+ * a grayscaled bell would read as "off", and this one is on, and
+ * blind. */
 .bell-error {
   filter: drop-shadow(0 0 3px rgba(217, 127, 127, 0.6));
 }
@@ -527,6 +529,8 @@ button.tab:hover {
 
 .login-form {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 0.5rem;
 }
 

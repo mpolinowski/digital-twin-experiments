@@ -93,6 +93,15 @@ export function throughputSpec(win: ThroughputWindow, names: ThroughputNames): C
  * named: the ramp ends at as_of and the now-marker sits there. */
 export function throughputTicks(win: ThroughputWindow): { x: number[]; labels: string[] } {
   const n = win.points.length;
+  if (n === 0) {
+    // The honest empty: no points, no labels — the chart draws its
+    // axes and the fold's basis line, and nothing is fabricated to
+    // fill the gap. (The fold lands buckets+1 points today, so this
+    // is unreachable in production — the contract is the module's,
+    // not the fold's, and a crash on the empty arm would be the one
+    // lie left in the chart.)
+    return { x: [], labels: [] };
+  }
   const stride = n > 8 ? 2 : 1;
   const x: number[] = [];
   const labels: string[] = [];

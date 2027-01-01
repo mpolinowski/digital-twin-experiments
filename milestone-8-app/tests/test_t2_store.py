@@ -200,6 +200,56 @@ def test_readings_are_latest_wins_and_the_clock_never_rewinds(store):
     assert row["last_seen"] == T2  # only FORWARD
 
 
+def test_an_unparseable_stamp_is_refused_and_never_pins_a_metric(store):
+    # GIVEN a born device with one honest reading:
+    _birth(store, "SIM-CAM")
+    store.note_reading("SIM-CAM", "temp_c", 3.5, T1)
+
+    # WHEN a stamp that cannot be parsed arrives:
+    with pytest.raises(StoreError, match="zzz"):
+        store.note_reading("SIM-CAM", "temp_c", 9.9, "zzz")
+
+    # THEN the metric is NOT pinned — the clock has not moved, and the
+    # next honest reading still lands. ("zzz" outranks every honest
+    # stamp in a string comparison, forever; instants cannot be
+    # poisoned that way.)
+    row = [d for d in store.read_state()["discovered"]
+           if d["device_id"] == "SIM-CAM"][0]
+    assert row["last_seen"] == T1
+    store.note_reading("SIM-CAM", "temp_c", 1.1, T2)
+    assert store.read_state()["readings"]["SIM-CAM"]["temp_c"] == \
+        {"value": 1.1, "ts": T2}
+
+
+def test_stamps_compare_as_instants_not_strings(store):
+    # GIVEN a reading at 12:00:00Z (the birth precedes it, so the
+    # first reading DOES move the device's clock):
+    _birth(store, "SIM-CAM", at="2026-12-31T11:00:00.000+00:00")
+    store.note_reading("SIM-CAM", "temp_c", 3.5,
+                       "2026-12-31T12:00:00.000+00:00")
+
+    # WHEN the SAME instant arrives spelled with an offset — 13:00+01:00
+    # IS 12:00Z:
+    store.note_reading("SIM-CAM", "temp_c", 9.9,
+                       "2026-12-31T13:00:00.000+01:00")
+    # THEN it ties — no rewrite, no rewind (the string sorts HIGHER;
+    # the instant does not):
+    assert store.read_state()["readings"]["SIM-CAM"]["temp_c"] == \
+        {"value": 3.5, "ts": "2026-12-31T12:00:00.000+00:00"}
+
+    # WHEN an OLDER instant arrives whose string sorts higher —
+    # 12:59:59+01:00 is 11:59:59Z, older than 12:00Z:
+    store.note_reading("SIM-CAM", "temp_c", 7.7,
+                       "2026-12-31T12:59:59.000+01:00")
+    # THEN the metric stands — a string comparison would have rewound
+    # it ("…T12:59…" > "…T12:00…"):
+    assert store.read_state()["readings"]["SIM-CAM"]["temp_c"] == \
+        {"value": 3.5, "ts": "2026-12-31T12:00:00.000+00:00"}
+    row = [d for d in store.read_state()["discovered"]
+           if d["device_id"] == "SIM-CAM"][0]
+    assert row["last_seen"] == "2026-12-31T12:00:00.000+00:00"
+
+
 # ---------------------------------------------------------------------------
 # the lifecycle table — the lane's accounting, in record order
 # ---------------------------------------------------------------------------

@@ -21,7 +21,10 @@
 #     engineer, bound to ops) through the static ops bearer's
 #     /v1/users lane — the documented first-user path. The record
 #     lands in the audit sidecar with actor "ops", like any other
-#     write. An existing roster is left exactly as it is.
+#     write, AND the login record lands in run/credentials.json (the
+#     sidecar beside the store, derived from --db — the plaintext
+#     never does; the gateway stores its scrypt hash). An existing
+#     roster is left exactly as it is.
 #   - The broker lane (T2): a run-scoped loopback mosquitto (:18883,
 #     anonymous, persistence off — m6's config discipline minus compose)
 #     plus the m8-sim client publishing SIM- sensors under the
@@ -36,11 +39,15 @@
 # session's bearer for the SUBJECT's own credential before it rides to
 # the twin — a subject missing from the spec is a named 503 on the
 # first /v1/ read under that session. Loopback only; the tokens are
-# placeholders, never secrets.
+# placeholders, never secrets. The dev LOGIN rides the same discipline:
+# the bootstrap password (M8_DEV_PASSWORD, default below) is a
+# placeholder like the tokens — the sidecar keeps only its scrypt hash.
 #
-# Reset to a fresh shift:  rm run/twin.db run/audit.jsonl
-# (the next run rebuilds the store via m8-migrate; the canonical log
-#  and every seed stay untouched — the projection is regenerable).
+# Reset to a fresh shift:  rm run/twin.db run/audit.jsonl run/credentials.json
+# (the next run rebuilds the store via m8-migrate and re-bootstraps
+#  'dev' with the dev password; the canonical log and every seed stay
+#  untouched — the projection is regenerable. The credential sidecar
+#  goes WITH the store: its records name the roster's users.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -72,6 +79,10 @@ DEV_TOKENS="ops:${OPS_TOKEN}"
 for subject in analytics contractor auditor; do
   DEV_TOKENS="${DEV_TOKENS},${subject}:${DEV_TOKEN_BASE}-${subject}"
 done
+# The bootstrap user's password — the same placeholder discipline as the
+# tokens above (loopback only, never a secret). Override with
+# M8_DEV_PASSWORD when the loop needs a different one.
+DEV_PASSWORD="${M8_DEV_PASSWORD:-local-dev-password}"
 
 # --- preflight: named refusals, never a half-up stack -------------------
 if [[ ! -x "$M8_PY" ]]; then
@@ -168,6 +179,19 @@ print(len(state["users"]), state["users_version"])
 PY
 )"
 read -r ROSTER_COUNT USERS_VERSION <<< "$ROSTER_LINE"
+
+# The credential seam (post-review hardening): a roster written BEFORE
+# the credential build has no sidecar record — login refuses by name
+# ("no password is set"), and the script never repairs a roster it did
+# not write. It names the fix instead. (A sidecar that EXISTS carries
+# every record: any add through the lane stores one.)
+if [[ "$ROSTER_COUNT" -gt 0 && ! -f "$M8_DIR/run/credentials.json" ]]; then
+  echo "warning: the roster has ${ROSTER_COUNT} user(s) but no credential sidecar"
+  echo "         (run/credentials.json) — they predate the credential build, so"
+  echo "         login refuses by name ('no password is set'). For a fresh shift:"
+  echo "           rm run/twin.db run/audit.jsonl"
+  echo "         (the next run rebuilds and re-bootstraps 'dev' with a password)."
+fi
 
 # --- the edges -----------------------------------------------------------
 cleanup() {
@@ -294,7 +318,7 @@ fi
 SIM_PID=$!
 
 # --- the first-user bootstrap (only on an empty roster) ------------------
-LOGIN_HINT="login lane ready — ${ROSTER_COUNT} user(s) on the roster; sign in by username (no passwords in the dev loop)."
+LOGIN_HINT="login lane ready — ${ROSTER_COUNT} user(s) on the roster; sign in with your username AND password (the credential seam — the sidecar stores the hashes)."
 if [[ "$ROSTER_COUNT" -eq 0 ]]; then
   echo "roster is empty (the seed list is empty by design) — waiting for the gateway to answer /v1/health…"
   GATEWAY_UP=0
@@ -311,15 +335,18 @@ if [[ "$ROSTER_COUNT" -eq 0 ]]; then
     exit 1
   fi
   echo "bootstrapping dev user 'dev' (level engineer, bound to ops) through the"
-  echo "static ops bearer's /v1/users lane — the record lands in ${AUDIT_LANE}…"
+  echo "static ops bearer's /v1/users lane — the record lands in ${AUDIT_LANE},"
+  echo "the login record (scrypt hash, never the plaintext) in run/credentials.json…"
+  # The add carries a password: under a session layer the edge refuses an
+  # add without one (400 by name — no user who can never log in).
   if ! curl -sf -o /dev/null -X POST "http://127.0.0.1:${GATEWAY_PORT}/v1/users" \
       -H "Authorization: Bearer ${OPS_TOKEN}" \
       -H "Content-Type: application/json" \
-      -d "{\"action\":\"add\",\"username\":\"dev\",\"level\":\"engineer\",\"subject\":\"ops\",\"base_version\":${USERS_VERSION}}"; then
+      -d "{\"action\":\"add\",\"username\":\"dev\",\"level\":\"engineer\",\"subject\":\"ops\",\"base_version\":${USERS_VERSION},\"password\":\"${DEV_PASSWORD}\"}"; then
     echo "error: the bootstrap write was refused — the gateway named why above" >&2
     exit 1
   fi
-  LOGIN_HINT="login lane ready — sign in as 'dev' (engineer, bound to ops). The script bootstrapped it on an empty roster; the write is recorded in run/audit.jsonl."
+  LOGIN_HINT="login lane ready — sign in as 'dev' (engineer, bound to ops) with the password: ${DEV_PASSWORD}  (override: M8_DEV_PASSWORD). The script bootstrapped it on an empty roster; the write is recorded in run/audit.jsonl, the hashed credential in run/credentials.json."
 fi
 
 echo "twin /v1/ on :${TWIN_PORT} (live store: ${DB}) + gateway on :${GATEWAY_PORT} (login/logout/me on /v1/auth/, live lane on /v1/live) + broker (${LANE_NOTE}) + sim client — Vite starting…"
