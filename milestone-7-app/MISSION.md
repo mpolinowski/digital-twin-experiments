@@ -9,8 +9,8 @@
 > Every gate is verified against explicit criteria with tool output or Mike's
 > sign-off before it closes. **Never self-certify.**
 >
-> **Status (2026-12-30):** O1–O7 are **built** — evidence per gate in the
-> verification log, all pending Mike's sign-off. Q1–Q8 were decided during
+> **Status (2027-01-01):** O1–O7 + the Exit are **signed off** (Mike) —
+> evidence per gate in the verification log. Q1–Q8 were decided during
 > the build (shipped outcomes below). The post-gate rulings are built too:
 > #12 datatype inference (`74edefb`), the live feed (`2b30c40` + `924698e`
 > + `4c9413f`), and the `_cap` tail-keeping fix — evidence in the
@@ -25,10 +25,11 @@
 > history seed + append-only merge, verified live). Everything deferred
 > to milestone 8 — SQLite, MQTT/Sparkplug, login, the KPI fulfillment
 > fold, file-driven floor plans — is described in the **Milestone 8
-> pickup brief** below, ready for the next session. What's left for m7
-> is all Mike's: sign-offs, the Exit walkthrough (staging picked — the
-> live-feed ack path), the README row, the sim retest, the O7 PNGs, and
-> the windowed-throughput ruling.
+> pickup brief** below — milestone-8-app (T1–T5) picked it up. Nothing
+> is left for m7: the sign-offs, the Exit walkthrough (staging picked —
+> the live-feed ack path), the README row, the sim retest, the O7 PNGs,
+> and the windowed-throughput ruling are all closed (Mike, 2027-01-01) —
+> this leg is superseded by milestone-8.
 
 ---
 

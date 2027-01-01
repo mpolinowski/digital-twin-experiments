@@ -20,7 +20,11 @@ self-certified).
 
 ## Status
 
-**O1–O7 built — gates open, pending Mike's sign-off (never self-certified).**
+**O1–O7 built — every gate + the Exit signed off (Mike, 2027-01-01).**
+Superseded by [milestone-8-app](../milestone-8-app/) — the
+production-readiness leg (SQL live store, broker ingestion, login) reuses
+this surface and re-runs the O7 wire contract green against the new
+store.
 Live stack: the shell (sidebar nav, KPI strip, hierarchy navigation), the
 `/v1/` data path through the m6 gateway, the Babylon floor (the m2 lift),
 pop-ups P1/P2/P5/P7/P8/P9, the O7 device surfaces (P10 detail, P11 config,
@@ -41,7 +45,7 @@ Mike-approved on top of the original O1:
   (`run/energy.jsonl`); every reading carries its `basis` ("modeled …
   virtual meter, not measured"). The canonical log is untouched.
 
-Post-gate rulings, built and pending sign-off alongside the gates:
+Post-gate rulings, built and signed off alongside the gates:
 
 - **Datatype inference (#12)** — datatype rides discovery; the fold infers
   the primitive (`inferred` on every metric, null for legacy/unknown) and
@@ -63,9 +67,11 @@ Post-gate rulings, built and pending sign-off alongside the gates:
 
 Later scope changes (the gateway write path, `POST /v1/ask`, `GET /v1/sim`,
 `/v1/layout`) are logged per-gate in the
-[verification log](MISSION.md#verification-log). What remains is all
-Mike's: the open flagged decisions, the Exit staging pick, the
-non-technical walkthrough, the gate sign-offs, and the root README row.
+[verification log](MISSION.md#verification-log). Nothing remains open —
+the flagged decisions, the Exit walkthrough (staging: the live-feed ack
+path), every gate sign-off, and the root README row are all closed
+(Mike, 2027-01-01). This leg is superseded by
+[milestone-8-app](../milestone-8-app/).
 
 ## Architecture
 
