@@ -55,7 +55,7 @@ How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes
 | **The operational layer** | `milestone-4-app` (C1–C5) | ISA-95 hierarchy, machine states, KPIs + alarms, a versioned read-only HTTP + MCP API with RBAC enforced at the edge, one-command container stack (ROADMAP Stage 3) |
 | **The sim lane** | `milestone-5-app` (S1–S4) | What-if without contaminating what-did: discrete-event sim on a separate log, plan-vs-actual deviation, rules-first predictive — the physical log sha256-gated sacred (ROADMAP Stage 4) |
 | **Boring & recoverable** | `milestone-6-app` (R1–R5) | Production hardening, earned: gateway auth, observability, chaos suite, recovery drills, schema versioning — where the build stops being a demo and starts being infrastructure (ROADMAP Stage 5) |
-| **The operator surface** | `milestone-7-app` (O1–O6) | The twin becomes what operators watch: a role-scoped web surface over the same `/v1/` stack — alarms as the only writes (audit lane, canonical log sha256-identical), cited insights, named sim lanes |
+| **The operator surface** | `milestone-7-app` (O1–O7) | The twin becomes what operators watch: a role-scoped web surface over the same `/v1/` stack — alarms as the only writes (audit lane, canonical log sha256-identical), cited insights, named sim lanes, device onboarding by a human (P10–P13) |
 | **Production readiness** | `milestone-8-app` (T1–T5) | The stack out of PoC shape: the live store becomes SQLite (the canonical log stays sacred — a regenerable projection), ingestion rides a real broker under Sparkplug discipline, and login replaces the role switcher — every decision lands against a username, in the store and the audit sidecar |
 
 # Just Imagine
@@ -114,7 +114,7 @@ The building blocks, in the order they earn their place:
 🏢 milestone-4-app        C1–C5: ISA-95 hierarchy, machine state machines, KPIs + alarms, policy-gated read-only HTTP + MCP API, container stack   (the operational layer)
 🔮 milestone-5-app        S1–S4: discrete-event sim lane on a separate log, what-if scenarios, plan-vs-actual deviation, rules-first predictive maintenance   (the sim lane)
 🛡️ milestone-6-app        R1–R5: hardened stack + gateway auth, observability, chaos suite, recovery drills, schema versioning   (boring & recoverable)
-👷 milestone-7-app        O1–O6: operator surface over /v1/ — role-scoped shell, Babylon floor, alarm ack/resolve, cited insights, named sim lanes   (the operator surface)
+👷 milestone-7-app        O1–O7: operator surface over /v1/ — role-scoped shell, Babylon floor, alarm ack/resolve, cited insights, named sim lanes, device onboarding   (the operator surface)
 🚀 milestone-8-app        T1–T5: production readiness — SQLite live store + explicit migration, broker ingestion (NBIRTH/NDEATH/NDATA), login replaces the role switcher, fulfillment KPI, bundle split   (production readiness)
 ```
 
@@ -431,10 +431,14 @@ sha256-identical.
 | **O4 — alarms** | narrow gateway write path (ack/resolve) → audit sidecar; bell + P9/P5/P7/Logs surfaces; sha256 proof after a live ack | Alarms are the only writes — the log stays sacred, proven by hash, not promise |
 | **O5 — insights** | `POST /v1/ask` at the edge — grounded answers, citations validated against fetched event ids; ADVISORY recs with human approve; quality fold | Insights cite, or they don't render — unknown citations are named, never laundered |
 | **O6 — lanes** | `?lane=sim` folded at the edge + `/v1/sim` scenario menu; lane pill, simulator + what-if pop-ups, P1 plan-vs-actual curve | The lane is named, always — what-if never contaminates what-did, and the UI says which lane you're on |
+| **O7 — devices** | P10 detail, P11 config (stale writes refused by the edge), P12 pool/binding with the inferred-datatype chip, P13 users on a versioned roster | Devices are onboarded by a human, not by a config file — the UI binds existing profiles only, and datatype rides discovery, never guessed into a binding |
 
-O1–O6 are built; each gate closes on Mike's sign-off, never
-self-certified. The **Exit** — a non-technical walkthrough — is the only
-gate left.
+O1–O7 + the Exit walkthrough: built and **signed off** (Mike,
+2027-01-01) — every gate closed on tool output or his sign-off, never
+self-certified. milestone-7 is **superseded by
+[milestone-8-app](milestone-8-app/)** — the production-readiness leg
+reuses this surface, re-runs the O7 wire contract against the SQL live
+store, and replaces the role switcher with login.
 
 ![The operator shell — devices-tree sidebar, KPI strip, doorway tabs](milestone-7-app/assets/milestone-7-app_o1_shell.png)
 
@@ -557,7 +561,7 @@ standalone detector [13].
 | **C1–C5** | milestone-4-app: ISA-95 hierarchy, machine state machines, KPIs + alarms, policy-gated read-only HTTP + MCP API, container stack | ✅ done |
 | **S1–S4** | milestone-5-app: discrete-event sim lane on a separate log, what-if scenarios, plan-vs-actual deviation, rules-first predictive | ✅ done |
 | **R1–R5** | milestone-6-app: hardened stack + gateway auth, observability, chaos suite, recovery drills, schema versioning | ✅ done |
-| **O1–O6** | milestone-7-app: operator surface over /v1/ — role-scoped shell, Babylon floor, alarm ack/resolve (audit lane), cited insights, named sim lanes | ✅ built — gates pending sign-off; Exit test open |
+| **O1–O7** | milestone-7-app: operator surface over /v1/ — role-scoped shell, Babylon floor, alarm ack/resolve (audit lane), cited insights, named sim lanes, device onboarding (P10–P13) | ✅ done — all gates + Exit signed off; superseded by milestone-8-app |
 | **T1–T5** | milestone-8-app: SQLite live store + explicit migration, broker ingestion (NBIRTH/NDEATH/NDATA) behind the gateway, login replaces the role switcher (scrypt sessions, 12 h TTL), fulfillment KPI + windowed chart, Babylon bundle split | ✅ done — signed off 2027-01-01 |
 
 Phase numbers follow each repo's `MISSION.md` (build order), not the
@@ -572,7 +576,7 @@ N1–N4); L1–L5 = **perception-native listener** (P1′ delivered);
 C1–C5 = **operational layer** (hierarchy → policy-gated API);
 S1–S4 = **what-if lane + predictive twin** (rules-first; ML documented
 as a seam); R1–R5 = **infrastructure** (chaos-proven, recoverable,
-replayable); O1–O6 = **the operator surface** (the twin becomes what
+replayable); O1–O7 = **the operator surface** (the twin becomes what
 operators watch: roles at the edge, alarms as the only writes, cited
 insights, named lanes); T1–T5 = **production readiness** (the stack out
 of PoC shape: SQL live store, broker lane at the edge, login
@@ -617,8 +621,8 @@ mode polls a running log tail — the same loop, one adapter seam away from
 a real ERP. milestone-3 ingests live MQTT + camera data into that log;
 milestone-5 runs the what-if lane beside it; milestone-6 keeps the whole
 stack boring and recoverable under chaos; milestone-7-app is that frame
-made surface — the operator surface over the same stack, with the
-non-technical walkthrough as its one open gate; milestone-8-app is that
+made surface — the operator surface over the same stack, O1–O7 + Exit
+all signed off; milestone-8-app is that
 stack out of PoC shape — the live store becomes SQL, the broker lane
 rides inside the gateway, and login replaces the role switcher, so every
 decision lands against a username.
