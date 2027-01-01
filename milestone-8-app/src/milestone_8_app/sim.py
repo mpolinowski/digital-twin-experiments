@@ -36,6 +36,7 @@ code change here, only config.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import random
@@ -44,6 +45,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
@@ -53,6 +55,16 @@ from .config import ConfigError, load_mqtt_config
 EMITTER = "m8-sim"
 REASON_SHUTDOWN = "sim_shutdown"
 DEFAULT_INTERVAL_S = 2.0
+
+# The camera fixture's frame (Mike, 2027-01-01): the sim's camera emits
+# a REAL JPEG as bare base64 — the camera's own wire vocabulary (the m3
+# wire's snapshot metric; the devices panel and the rail's camera tile
+# render it directly). The fixture stands in for the real camera's
+# frames until the device arrives; resolved against the repo layout, so
+# the sim works from any cwd.
+DEFAULT_SNAPSHOT = (
+    Path(__file__).resolve().parents[2] / "assets" / "camera_snapshot.jpg"
+)
 
 
 def _stamp() -> str:
@@ -66,8 +78,10 @@ def _stamp() -> str:
 # goes green) and the fold's metric names are the ones the wire
 # actually carries. Values are honest PoC data: a cold store walks
 # around its setpoint, a vibration sensor walks in its band, a camera
-# counts triggers. Nothing here fabricates a reading the lane did not
-# carry — the walk IS the data.
+# counts triggers AND emits its fixture frame as base64 JPEG — the
+# camera's own wire vocabulary, a real image the surfaces render.
+# Nothing here fabricates a reading the lane did not carry — the walk
+# IS the data.
 class _SimSensor:
     """One SIM- device: its metrics, its walk, its birth payload."""
 
@@ -102,8 +116,15 @@ class _SimSensor:
         return {"emitter": EMITTER, "metrics": self.metric_names}
 
 
-def build_sensors(seed: int = 42) -> list[_SimSensor]:
+def build_sensors(seed: int = 42,
+                  snapshot_path: Path = DEFAULT_SNAPSHOT) -> list[_SimSensor]:
+    """The three SIM- devices, one per m4 profile. The camera's frame
+    is read ONCE here (a fixture is a fixture, not a per-cycle fetch):
+    a missing file is a named refusal at the source — the sim never
+    pretends to see when it cannot."""
     rng = random.Random(seed)
+    snapshot_b64 = base64.b64encode(
+        snapshot_path.read_bytes()).decode("ascii")
     return [
         _SimSensor("SIM-COLD-STORE-TEMP",
                    {"temp_c": ("walk", (0.5, 4.0, 0.15, 1.8))}, rng),
@@ -113,7 +134,7 @@ def build_sensors(seed: int = 42) -> list[_SimSensor]:
         _SimSensor("SIM-VISION-CAM",
                    {"trigger_count": ("counter", 0),
                     "alarm_state": ("fixed", 0),
-                    "snapshot": ("fixed", "sim/trigger-0000.jpg")}, rng),
+                    "snapshot": ("fixed", snapshot_b64)}, rng),
     ]
 
 
@@ -237,6 +258,10 @@ def main(argv: list[str] | None = None) -> int:
                              "cleanly either way)")
     parser.add_argument("--seed", type=int, default=42,
                         help="the walk's seed (reproducible PoC data)")
+    parser.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT,
+                        help="the camera fixture's JPEG frame (default: "
+                             "assets/camera_snapshot.jpg beside this "
+                             "package's repo)")
     parser.add_argument("--broker", default=None,
                         help="override MQTT_BROKER (env/.env otherwise)")
     parser.add_argument("--port", type=int, default=None,
@@ -261,7 +286,15 @@ def main(argv: list[str] | None = None) -> int:
               "speak to; it is not a silent no-op.", file=sys.stderr)
         return 1
 
-    sensors = build_sensors(seed=args.seed)
+    sensors = None
+    try:
+        sensors = build_sensors(seed=args.seed, snapshot_path=args.snapshot)
+    except OSError as exc:
+        # The named refusal: a camera that cannot see its fixture is
+        # not a silent no-op and not a fake frame — the sim says so.
+        print(f"m8-sim: refused to start: camera fixture {args.snapshot} "
+              f"is unreadable: {exc}", file=sys.stderr)
+        return 1
     pub = SimPublisher(config.broker, config.port, sensors,
                        user=config.user, password=config.password)
 
