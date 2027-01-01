@@ -1,0 +1,15 @@
+{
+  "template_id": "temperature",
+  "schema_version": "templates/1",
+  "standard_ref": "IEC 60751 (industrial platinum resistance thermometers): the metric unit (degC) and the probe-class naming vocabulary (AA / A / B / C) are borrowed from the standard's class tables. The range -20..60 degC mirrors the cold-store-temp profile's declared range — the repo's own domain schema, not the standard's. Borrowed schema, not certification of any probe.",
+  "placement_profile": "cold-store-temp",
+  "readout": "sparkline",
+  "metrics": [
+    {
+      "id": "temp_c",
+      "value_type": "float",
+      "unit": "degC",
+      "range": {"min": -20.0, "max": 60.0}
+    }
+  ]
+}

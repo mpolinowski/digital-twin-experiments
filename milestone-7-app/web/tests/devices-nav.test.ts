@@ -15,9 +15,11 @@ import {
   getDevices,
   onDevicesChange,
   placedDeviceForProfile,
+  readoutMetricNames,
   resolvePlacedReading,
   roomDisplayName,
   setDevices,
+  templateForDevice,
   toRoomLabels,
   type DevicesDoc,
 } from "../src/devices.ts";
@@ -159,6 +161,7 @@ test("discovered devices ride the model for the add-device dialogue", () => {
         metrics: [],
         profile: null,
         unbound: ["temp_c"],
+        template_id: null,
         state: "unknown",
         last_seen: null,
         readings: {},
@@ -372,10 +375,12 @@ test("placedDeviceForProfile names the device behind a tile, never guesses one",
 // --- resolvePlacedReading: ONE readout resolution for every surface ------------------------
 
 /** A discovered row — the pool's shape, minimal: the resolver reads
- * device_id and readings, nothing else. */
+ * device_id and readings, nothing else. ``template_id`` (T5) defaults
+ * to the honest null — a claimed template is the test's to say. */
 function discovered(
   device_id: string,
   readings: Record<string, { value: unknown; ts: string }> = {},
+  template_id: string | null = null,
 ): DevicesDoc["discovered"][number] {
   return {
     device_id,
@@ -384,6 +389,7 @@ function discovered(
     metrics: [],
     profile: null,
     unbound: [],
+    template_id,
     state: "online",
     last_seen: null,
     readings,
@@ -483,4 +489,157 @@ test("a delta landing in the mailbox is what the resolver then shows", () => {
   } finally {
     setDevices(null);
   }
+});
+
+// --- T5: the template resolution rule (templateForDevice) -------------------
+// ONE rule, every surface (the rail tile, the details modal): the
+// device's OWN validated binding first — the discovered row's
+// template_id, checked against the registry before the device existed
+// anywhere — the placement's profile as the fallback. Identity is its
+// template; a change is a human decision, and the surface never makes
+// one on a wire message's authority.
+
+test("a bound device renders through its OWN template — profile second", () => {
+  // GIVEN a device whose NBIRTH claimed the pressure template, placed
+  // under a profile the registry ALSO knows (cold-store-temp):
+  const bound = doc({
+    discovered: [discovered("SIM-PRESSURE-HEADER", {}, "pressure")],
+  });
+
+  // WHEN the surface resolves its template — with a profile on offer:
+  const template = templateForDevice(bound, "SIM-PRESSURE-HEADER",
+                                     "cold-store-temp");
+
+  // THEN the device's own binding answers (the pressure template —
+  // gauge, bar), NOT the profile's temperature template: identity is
+  // its template, and the profile never outvotes what the device said
+  // it is.
+  assert.equal(template?.template_id, "pressure");
+  assert.equal(template?.readout, "gauge");
+  assert.equal(template?.metrics[0]?.unit, "bar");
+});
+
+test("a hintless device falls through to the profile's template", () => {
+  // GIVEN a device born without a template hint (template_id null) —
+  // the seeded three's shape:
+  const hintless = doc({
+    discovered: [discovered("SIM-COLD-STORE-TEMP")],
+  });
+
+  // WHEN the surface resolves its template through its profile:
+  const template = templateForDevice(hintless, "SIM-COLD-STORE-TEMP",
+                                     "cold-store-temp");
+
+  // THEN the profile's template answers — byte-identical to the
+  // pre-T5 resolution (the seeded devices never claimed a template).
+  assert.equal(template?.template_id, "temperature");
+});
+
+test("a claimed template the registry does not know is undefined — never a guess", () => {
+  // GIVEN a device whose row carries a template_id the registry has
+  // never heard of (impossible through the wire — the bridge validates
+  // the hint before onboarding — but the surface stays honest about
+  // what it cannot resolve):
+  const bogus = doc({
+    discovered: [discovered("SIM-GHOST", {}, "pressure-2")],
+  });
+
+  // WHEN the surface resolves its template — with a profile on offer
+  // that WOULD resolve:
+  const template = templateForDevice(bogus, "SIM-GHOST",
+                                     "cold-store-temp");
+
+  // THEN the answer is undefined — the claimed template's absence
+  // names itself, and the profile's vocabulary is never a silent
+  // stand-in for an identity the device claimed and the registry
+  // refused to confirm.
+  assert.equal(template, undefined);
+});
+
+test("no doc, or an unknown device, still answers through the profile", () => {
+  // The registry is static — a profile's template resolves with or
+  // without a doc (the rail tile resolves it before any device is
+  // placed). An unknown device id behaves the same way: the profile
+  // is the only word on offer.
+  assert.equal(templateForDevice(null, "SIM-X", "cold-store-temp")
+                 ?.template_id, "temperature");
+  assert.equal(templateForDevice(doc(), "SIM-NOWHERE", "cold-store-temp")
+                 ?.template_id, "temperature");
+  assert.equal(templateForDevice(doc(), "SIM-X", null), undefined);
+  assert.equal(templateForDevice(doc(), null, null), undefined);
+});
+
+// --- T5: the readout vocabulary (readoutMetricNames) ---------------------------
+// The popup's metric list, through the ONE rule: the profile's readouts
+// when the placement carries one, the device's TEMPLATE's metrics when
+// it claimed a template but no profile (pressure), the placement's own
+// readings otherwise. The pre-T5 fallback — the placement's readings —
+// is EMPTY for a profile-less device (no profile → no telemetry join),
+// so without the template branch the surface would name "no metrics"
+// for a device the registry fully describes.
+
+test("a template-bound device with no profile renders its template's metrics", () => {
+  // GIVEN a pressure header — NBIRTH claimed the template, the
+  // placement carries NO profile (pressure has none), so the fold's
+  // placed record carries no readings to answer for:
+  const header = placed("SIM-PRESSURE-HEADER", "cut", {}, null);
+  const bound = doc({
+    discovered: [discovered("SIM-PRESSURE-HEADER", {}, "pressure")],
+    placed: [header],
+  });
+
+  // WHEN the readout vocabulary resolves:
+  const metrics = readoutMetricNames(bound, header);
+
+  // THEN the template's metrics answer — the registry's word on what
+  // the device is, unit and all:
+  assert.deepEqual(metrics, ["pressure"]);
+});
+
+test("a profiled placement's vocabulary stays profile-driven even when the device claimed another template", () => {
+  // GIVEN a pressure header placed under the cold-store-temp profile
+  // (the registry knows both — the placement's profile is a human's
+  // binding choice, and it stays the vocabulary):
+  const header = placed("SIM-PRESSURE-HEADER", "cut", {},
+                        "cold-store-temp");
+  const dual = doc({
+    discovered: [discovered("SIM-PRESSURE-HEADER", {}, "pressure")],
+    placed: [header],
+    profiles: [{
+      id: "cold-store-temp",
+      name: "Cold store temperature",
+      readouts: [{ metric: "temp_c", primitive: "sparkline", unit: "°C" }],
+      controls: [],
+    }],
+  });
+
+  // WHEN the vocabulary resolves:
+  const metrics = readoutMetricNames(dual, header);
+
+  // THEN the PROFILE's readouts answer — NOT the device's own
+  // template's metrics. The seeded devices render byte-identically to
+  // pre-T5, and a placement's profile is never outvoted by the
+  // registry's identity of the device.
+  assert.deepEqual(metrics, ["temp_c"]);
+});
+
+test("a template-less device with no profile answers its own readings — never a guess", () => {
+  // GIVEN a generic device: no profile, no template claim (the honest
+  // null), and a reading on its own placement record:
+  const orphan = placed(
+    "SIM-GENERIC", "pack",
+    { generic_flow: { value: 3, ts: "2027-01-01T12:00:00Z",
+                      inputs_used: [{ line: 42 }] } },
+    null);
+  const bare = doc({
+    discovered: [discovered("SIM-GENERIC")],
+    placed: [orphan],
+  });
+
+  // THEN the placement's own readings are the vocabulary — the only
+  // word on offer. An empty record answers empty: the caller names it
+  // as such, and nothing is fabricated from nothing.
+  assert.deepEqual(readoutMetricNames(bare, orphan), ["generic_flow"]);
+  assert.deepEqual(
+    readoutMetricNames(bare, placed("SIM-VOID", "pack", {}, null)), []);
 });

@@ -1,0 +1,14 @@
+{
+  "template_id": "energy",
+  "schema_version": "templates/1",
+  "standard_ref": "IEC 62053 (static meters for AC): the accuracy-class naming vocabulary (class 0.2S / 0.5S / 1 / 2, per IEC 62053-21/-22) is borrowed for meter-class naming. The kWh unit and the readout schema are convention. Borrowed schema, not certification of any meter.",
+  "placement_profile": null,
+  "readout": "sparkline",
+  "metrics": [
+    {
+      "id": "energy",
+      "value_type": "float",
+      "unit": "kWh"
+    }
+  ]
+}

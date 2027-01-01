@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+
+# The stack's run artifacts (snapshot dumps, drill transcripts, the
+# findings sidecar) are ignored by the ROOT .gitignore (milestone-9-app/
+# run/*, dev.sh excepted) — same philosophy as m8: the store is a
+# REBUILDABLE projection (m9-migrate replays the record; the recovery
+# drill proves it), so the evidence is the transcript, not the bytes.
+# The broker's dev certs live in deploy/tls/ (root .gitignore) —
+# self-signed, dev-only, never committed.
+
+# .env is ignored by the ROOT .gitignore too — templates carry
+# placeholders only (.env.example); live broker/PG/RO values never
+# enter git.

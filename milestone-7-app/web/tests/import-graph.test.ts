@@ -58,6 +58,28 @@ const ALLOWED_EXTERNAL: string[] = [
   "@babylonjs/core/Culling/ray.js",
 ];
 
+// m9 T4 review: the device template registry (milestone-9-app/
+// templates/) is DATA — the SAME seed JSON files the Python loader
+// (template_registry.py) validates at the stack's two doors — and the
+// surface imports them at BUILD time from src/device-templates.ts.
+// This is the one reviewed escape from the src boundary: the registry
+// is shared vocabulary, not domain logic, and the escape is PER-FILE
+// AND PER-SPECIFIER (the exact strings as written in the source) — a
+// new template file must be added here explicitly, the same friction
+// as ALLOWED_EXTERNAL. The staleness check below keeps the list from
+// rotting: an entry that no longer appears in its file is a violation.
+const DATA_IMPORT_EXCEPTIONS: Record<string, string[]> = {
+  "device-templates.ts": [
+    "../../../milestone-9-app/templates/energy.json",
+    "../../../milestone-9-app/templates/camera.json",
+    "../../../milestone-9-app/templates/generic.json",
+    "../../../milestone-9-app/templates/humidity.json",
+    "../../../milestone-9-app/templates/pressure.json",
+    "../../../milestone-9-app/templates/temperature.json",
+    "../../../milestone-9-app/templates/vibration.json",
+  ],
+};
+
 function tsFilesUnder(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
@@ -118,12 +140,41 @@ test("no file in src imports a bare (node_modules) specifier", () => {
 test("every relative import resolves inside src (no escaping the boundary)", () => {
   const violations: string[] = [];
   for (const file of tsFilesUnder(SRC)) {
+    const relFile = relative(SRC, file);
     for (const spec of specifiersIn(file)) {
       if (!spec.startsWith(".")) continue;
+      // The reviewed data imports (m9 T4): the registry's JSON files,
+      // exact specifiers only — see DATA_IMPORT_EXCEPTIONS above.
+      if (DATA_IMPORT_EXCEPTIONS[relFile]?.includes(spec)) continue;
       const resolved = join(dirname(file), spec);
       const rel = relative(SRC, resolved);
       if (rel.startsWith("..") || rel === "") {
-        violations.push(`${relative(SRC, file)} -> "${spec}" escapes src`);
+        violations.push(`${relFile} -> "${spec}" escapes src`);
+      }
+    }
+  }
+  // The list cannot rot: every exception must still be a specifier the
+  // file actually imports — a stale entry is a violation (the friction
+  // is the point: edits to the imports are edits to the review).
+  for (const [relFile, specs] of Object.entries(DATA_IMPORT_EXCEPTIONS)) {
+    const file = join(SRC, relFile);
+    let exists = false;
+    try {
+      exists = statSync(file).isFile();
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      violations.push(`DATA_IMPORT_EXCEPTIONS names ${relFile}, which is gone`);
+      continue;
+    }
+    const present = new Set(specifiersIn(file));
+    for (const spec of specs) {
+      if (!present.has(spec)) {
+        violations.push(
+          `DATA_IMPORT_EXCEPTIONS[${relFile}] carries "${spec}", which ` +
+            "the file no longer imports — remove the stale entry",
+        );
       }
     }
   }

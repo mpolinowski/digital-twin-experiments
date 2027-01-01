@@ -52,8 +52,10 @@ import {
   fmtReadingValue,
   getDevices,
   onDevicesChange,
+  readoutMetricNames,
   resolvePlacedReading,
   setPendingPlacement,
+  templateForDevice,
   type DevicesDoc,
 } from "../../devices.ts";
 import { replay } from "../floor/state.ts";
@@ -190,8 +192,12 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
   }
   // The render closure below re-resolves the placement on every paint,
   // and closures see declared types — the guard's fact rides as its own
-  // const (the announced id: what NBIRTH said the device is).
+  // const (the announced id: what NBIRTH said the device is). The
+  // profile rides the same way: a placement's profile is FIXED for its
+  // life (a move keeps it — the gateway records profile_id on place
+  // only), so the open-time read IS the fact.
   const announcedId = device.device_id;
+  const profileId = device.profile_id;
   // The title carries the OVERRIDE-first name (#11) — the announced id
   // stays in the meta section below, verbatim from the record.
   setTitle(ctx, `${deviceDisplayName(doc, device)} · ${t("devices.p10.title")}`);
@@ -229,10 +235,22 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
   sectionTitle(body, t("devices.p10.readouts"));
   const readoutHost = el("div");
   body.appendChild(readoutHost);
-  const metricNames =
-    profile !== null
-      ? profile.readouts.map((r) => r.metric)
-      : Object.keys(device.readings);
+  // The device template (m9 T4/T5) — the registry's word on what this
+  // device IS, through the ONE rule (templateForDevice): the device's
+  // own validated binding first, the profile as the fallback for the
+  // devices that never claimed one. The per-metric value_type and unit
+  // render template-first, the profile answers for everything the
+  // template doesn't declare. The metric vocabulary itself rides the
+  // ONE rule (readoutMetricNames): the profile's readouts when the
+  // placement carries one (the seeded devices render byte-identically
+  // — the template covers the profile's metrics, pinned by the parity
+  // tests), otherwise the TEMPLATE's metrics — the registry's word on
+  // what the device is, for the devices that never claimed a placement
+  // profile (pressure). Resolved at OPEN time: a placement's bindings
+  // can only ever appear, never change (a rebirth's bad or changed
+  // hint is refused BY NAME at the bridge), and the badges below
+  // re-resolve from the FRESH doc on every render anyway.
+  const metricNames = readoutMetricNames(doc, device);
   if (metricNames.length === 0) {
     honestNote(body, t("devices.p10.noMetrics"));
   }
@@ -262,8 +280,10 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
       );
       return;
     }
+    const template = templateForDevice(fresh, announcedId, profileId);
     for (const metric of metricNames) {
       const readout = profile?.readouts.find((r) => r.metric === metric);
+      const tplMetric = template?.metrics.find((m) => m.id === metric);
       const reading = resolvePlacedReading(fresh, placedNow, metric);
       const row = el("div", "devices-reading-row");
       const head = el("div", "devices-reading-head");
@@ -276,15 +296,35 @@ const deviceDetailOpener: PopupOpener = (args, ctx) => {
             readout.primitive + (readout.unit !== undefined ? ` · ${readout.unit}` : ""),
           ),
         );
+      } else if (tplMetric !== undefined) {
+        // T5: no profile readout for this metric — the device never
+        // claimed a placement profile (pressure) — so the TEMPLATE's
+        // own vocabulary answers for the badge: the wire's unit, and
+        // the declared range when it has one (the honest absence names
+        // itself with a missing key, never a fabricated bound). The
+        // profile branch above is untouched: every seeded device
+        // renders byte-identically.
+        const unit = tplMetric.unit !== undefined ? ` · ${tplMetric.unit}` : "";
+        const range = tplMetric.range !== undefined
+          ? ` · ${tplMetric.range.min}–${tplMetric.range.max}`
+          : "";
+        head.appendChild(
+          el("span", "devices-reading-kind", tplMetric.value_type + unit + range),
+        );
       }
       row.appendChild(head);
 
       if (reading === undefined) {
         // A missing reading is NOT a zero — the row says so.
         row.appendChild(el("div", "devices-reading-value", t("devices.p10.missing")));
-      } else if (readout?.primitive === "snapshot") {
+      } else if ((tplMetric?.value_type ?? readout?.primitive) ===
+        "snapshot") {
         // The camera's own vocabulary: base64 JPEG rides as an image or
         // not at all. No frame is rendered as the dash, never as a box.
+        // The branch is TEMPLATE-FIRST (m9 T4): the template's
+        // value_type names the branch when it knows the metric; the
+        // profile's primitive answers when it doesn't — the same bytes
+        // for every seeded device (the parity tests pin that).
         if (typeof reading.value === "string" && reading.value !== "") {
           let img = frameImg;
           if (img === null || lastFrameValue !== reading.value) {

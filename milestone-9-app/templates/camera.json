@@ -1,0 +1,12 @@
+{
+  "template_id": "camera",
+  "schema_version": "templates/1",
+  "standard_ref": "No external standard: the camera's OWN vocabulary — the INSTAR wire's own (base64/JPEG snapshot frames, alarm state, detection trigger counter; the m4 vision-cam profile's note names it). m8's fixture rides this template unchanged. The device's own vocabulary is its standard — honest absence, not certification.",
+  "placement_profile": "vision-cam",
+  "readout": "jpeg",
+  "metrics": [
+    {"id": "trigger_count", "value_type": "int", "range": {"min": 0, "max": 4095}},
+    {"id": "alarm_state", "value_type": "int"},
+    {"id": "snapshot", "value_type": "snapshot"}
+  ]
+}

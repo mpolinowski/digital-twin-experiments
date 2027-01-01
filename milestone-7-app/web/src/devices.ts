@@ -30,8 +30,63 @@
 //      fallback second, nothing re-derived.
 
 import type { DevicesResponse, PlacedDevice } from "./api/client.ts";
+import {
+  templateForId,
+  templateForProfile,
+  type DeviceTemplate,
+} from "./device-templates.ts";
 
 export type DevicesDoc = DevicesResponse["devices"];
+
+/** The template a device renders through — the ONE rule every surface
+ * consumes (T5's identity-first discipline): the device's OWN validated
+ * binding first (the discovered row's template_id — what NBIRTH
+ * claimed, the bridge checked against the registry before the device
+ * existed anywhere), the placement's profile as the fallback for
+ * devices that never claimed a template (the seeded three). A claimed
+ * template the registry does not know answers undefined — never a
+ * guess, never a silent fall-through to the profile's vocabulary. */
+export function templateForDevice(
+  doc: DevicesDoc | null,
+  deviceId: string | null,
+  profileId: string | null,
+): DeviceTemplate | undefined {
+  const row = doc !== null && deviceId !== null
+    ? doc.discovered.find((d) => d.device_id === deviceId)
+    : undefined;
+  if (row !== undefined && row.template_id !== null) {
+    return templateForId(row.template_id);
+  }
+  return profileId !== null ? templateForProfile(profileId) : undefined;
+}
+
+/** The readout vocabulary a placed device renders (T5) — the ONE rule
+ * the P10 popup (and any future readout surface) consumes. A
+ * placement's profile answers when it carries one: the seeded devices
+ * render byte-identically to pre-T5, because the template covers the
+ * profile's metrics (the parity tests pin that). A device that claimed
+ * a template but never a placement profile (pressure) renders through
+ * its TEMPLATE's metrics — the registry's word on what it is, unit and
+ * range and all. A device that claimed neither answers the placement
+ * record's own readings — honest, and usually empty, which the caller
+ * names as such; nothing is ever fabricated from nothing. */
+export function readoutMetricNames(
+  doc: DevicesDoc | null,
+  device: PlacedDevice,
+): string[] {
+  const profile = doc !== null && device.profile_id !== null
+    ? doc.profiles.find((p) => p.id === device.profile_id)
+    : undefined;
+  if (profile !== undefined) {
+    return profile.readouts.map((r) => r.metric);
+  }
+  const template = templateForDevice(doc, device.device_id,
+                                     device.profile_id);
+  if (template !== undefined) {
+    return template.metrics.map((m) => m.id);
+  }
+  return Object.keys(device.readings);
+}
 
 /** The sidebar's minimal room shape — id + label, nothing else. The
  * floor package validates the FULL layout for the scene; the nav only

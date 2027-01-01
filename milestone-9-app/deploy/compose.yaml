@@ -1,0 +1,451 @@
+# The one-command stack (m9 T2): broker + store + gateway + twin + sim +
+# surface, with config in .env, not in code.
+#
+#   cd milestone-9-app
+#   cp .env.example .env                 # then FILL IT IN — tokens, creds, DSN
+#   docker compose --env-file .env -f deploy/compose.yaml up -d --build
+#   docker compose --env-file .env -f deploy/compose.yaml ps   # every service healthy
+#   docker compose --env-file .env -f deploy/compose.yaml logs gateway
+#   docker compose --env-file .env -f deploy/compose.yaml down
+#
+# (--env-file is NOT optional decoration: this file lives in deploy/, so
+#  compose's DEFAULT .env lookup — the compose file's own directory —
+#  would miss the milestone root's .env. run/dev.sh --compose is the
+#  same surface with the preflight + healthy-wait baked in.)
+#
+# Hardening over the laptop stack (m6's discipline, lifted and extended):
+#   - credentials on EVERY broker listener — anonymous is REFUSED (the
+#     m8 named seam, discharged HERE; a test pins the refusal);
+#   - healthcheck on every long-running service; the one-shot bootstrap's
+#     exit code IS its health (m6's consumer precedent);
+#   - depends_on conditions are the REAL ones: twin/gateway need the
+#     store healthy AND built; gateway needs the broker healthy; web needs
+#     the gateway healthy; the sim needs the gateway's lane ANSWERING
+#     (wait-lane.py — the NBIRTH-lost race, m8's documented coin toss);
+#   - resource limits + bounded logs + cap_drop ALL / no-new-privileges
+#     wherever the service allows — TWO NAMED exceptions carry root
+#     entrypoints that need caps to init and then drop (timescale: the
+#     stock postgres entrypoint + gosu; broker: the passwd/cert
+#     generator); web keeps the drop and re-adds exactly the four caps
+#     nginx's privilege model needs (its block names them);
+#   - loopback binds for EVERY published port — dev stack; LAN exposure
+#     is the deliberate TLS seam, named not built;
+#   - the canonical log mounts READ-ONLY: the stack serves the plant,
+#     it never rewrites the record (the sha256 pin across the drill is
+#     the proof, and the bridge's SQL is the only write path).
+#
+# Lanes the stack deliberately does NOT feed (named, honest — each
+# answers 503/degrades BY NAME, never a silent empty doc):
+#   --sim-root    m5's run artifacts are untracked; a clean clone has
+#                 nothing to serve (O6's lane answers 503 by name);
+#   --energy-log  m4's run artifact, uncommitted; the KPI energy section
+#                 degrades to unavailable (no stream, no number);
+#   --live-log    m9's live telemetry rides the bridge into the STORE —
+#                 the canonical log is history, never a live lane;
+#   grafana       D6, DEFERRED (Mike, 2027-01-01) — the seam below.
+
+name: m9-twin
+
+x-logging: &logging            # bounded logs: predictable disk, no surprises
+  logging:
+    driver: json-file
+    options:
+      max-size: "1m"
+      max-file: "2"
+
+# ONE image, four roles (m6's precedent): migrate / twin / gateway / sim
+# all run the same build — the repo root is the context (the three
+# sibling packages pip-install from source), the role is the command.
+# Compose builds it once; every service below shares the result.
+# (The logging anchor rides INSIDE this one — a service mapping may
+# carry only ONE `<<` merge key, so the two anchors can't both attach.)
+x-app-image: &app-image
+  <<: *logging
+  build:
+    context: ../..
+    dockerfile: milestone-9-app/deploy/Dockerfile
+  image: m9-app:dev
+
+services:
+  timescale:
+    # The self-built Timescale image (T1's D8): Docker Hub unreachable,
+    # the cached official image is apache-only (no continuous aggregates);
+    # digest-pinned postgres:18 + packagecloud timescaledb 2.32.3. The
+    # build section means a clean clone needs no manual image step.
+    build:
+      context: .
+      dockerfile: timescale.Dockerfile
+    image: m9-timescale:dev
+    # shared_preload_libraries at RUNTIME (T1's contract): the store's
+    # init_schema runs CREATE EXTENSION IF NOT EXISTS timescaledb, and
+    # the extension loads into a server that preloaded it.
+    command: ["-c", "shared_preload_libraries=timescaledb"]
+    environment:
+      # PGDATA MUST equal the volume mount below. postgres:18 moved its
+      # data dir to /var/lib/postgresql/<ver>/docker, so the conventional
+      # /var/lib/postgresql/data mount would shadow NOTHING — the image's
+      # own entrypoint flags it "unused mount/volume" (docker-library
+      # PR #1259) — and the store would live in the container's writable
+      # layer, wiped on any recreate. Pinning PGDATA to the mount point
+      # is version-independent: it survives a base re-pin (18 -> 19) and
+      # keeps the operator-expected /var/lib/postgresql/data path.
+      PGDATA: /var/lib/postgresql/data
+      POSTGRES_USER: ${PG_USER:?set PG_USER in .env}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?set PG_PASSWORD in .env}
+      POSTGRES_DB: ${PG_DB:?set PG_DB in .env}
+    ports:
+      # Loopback-only. 5432 belongs to the host's own postgres; 5433 is
+      # the dev container's (the test suite's substrate). The stack's
+      # operator handle lives on 5436 — psql in from there.
+      - "127.0.0.1:${PG_HOST_PORT:-5436}:5432"
+    volumes:
+      - timescale-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    security_opt: ["no-new-privileges:true"]
+    # cap_drop ALL is the NAMED exception-free here: the stock
+    # docker-entrypoint.sh (initdb, chowns, gosu to postgres) needs its
+    # caps. Every application service below runs cap_drop ALL.
+    <<: *logging
+
+  broker:
+    build:
+      context: .
+      dockerfile: broker.Dockerfile
+    image: m9-broker:dev
+    environment:
+      # The SAME knobs the gateway/sim's load_mqtt_config() reads — one
+      # credential, both sides. The entrypoint generates the password
+      # file from them at startup; none is baked into the image.
+      MQTT_USER: ${MQTT_USER:?set MQTT_USER in .env}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD in .env}
+    volumes:
+      - ./mosquitto.conf:/mosquitto.conf:ro
+      # The dev self-signed certs: GENERATED at startup (broker-entrypoint.py)
+      # into this gitignored dir. A restart reuses them; a clean clone
+      # regenerates. The real-device CA/cert trust story is NAMED, not
+      # built — real certificates are Mike's infrastructure.
+      - ./tls:/tls
+    ports:
+      # 18883 is the laptop dev broker's; the stack's wire lives on
+      # 18884. The TLS listener (8883 -> 18885) proves the seam works;
+      # nothing in the stack rides it (loopback plaintext + creds is the
+      # honest dev shape).
+      - "127.0.0.1:${BROKER_HOST_PORT:-18884}:1883"
+      - "127.0.0.1:${BROKER_TLS_HOST_PORT:-18885}:8883"
+    healthcheck:
+      # Authenticated ON PURPOSE: the probe carries the real credential —
+      # a broker that answers the healthcheck is a broker that works.
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -u \"$$MQTT_USER\" -P \"$$MQTT_PASSWORD\" -t m9/healthcheck -m ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    # NO cap_drop — the NAMED exception, same class as timescale above:
+    # the root entrypoint (broker-entrypoint.py) generates the password
+    # file + dev TLS certs, then drops to the mosquitto user; that init
+    # needs DAC_OVERRIDE/CHOWN/SETUID/SETGID, which cap_drop ALL strips
+    # (the first live drill caught it: "Permission denied" writing the
+    # passwd file — the offline smoke test ran with default caps and
+    # never saw it). The mosquitto daemon itself runs UNPRIVILEGED: the
+    # root caps do not survive the setuid drop, and no-new-privileges
+    # holds (the drop is a privilege LOSS, which NNP permits).
+    security_opt: ["no-new-privileges:true"]
+    <<: *logging
+
+  migrate:
+    # The one-shot store bootstrap (T1's explicit import step, made
+    # idempotent): built -> exit 0, not built -> m9-migrate runs. The
+    # exit code IS the health; restart "no" — a retry loop would mask a
+    # refusal (m6's consumer precedent).
+    <<: *app-image
+    depends_on:
+      timescale:
+        condition: service_healthy
+    environment:
+      TWIN_PG_DSN: postgresql://${PG_USER}:${PG_PASSWORD}@timescale:5432/${PG_DB}
+      # The read-only consumer role (T3) — the declared knob is
+      # authoritative: migrate (build path) and bootstrap (every up)
+      # converge twin_ro to it. Empty = a named note, never a guessed
+      # password (the .env.example gotcha: alphanumeric only — compose
+      # substitutes it into DSN strings un-escaped).
+      TWIN_RO_PASSWORD: ${TWIN_RO_PASSWORD:-}
+    command:
+      - python
+      - /opt/bootstrap.py
+      # The seeds COPY'd into the image — explicit paths, never a
+      # package-relative rediscovery inside site-packages.
+      - --placements
+      - /opt/seeds/placements.json
+      - --users
+      - /opt/seeds/users.json
+      - --names
+      - /opt/seeds/names.json
+    restart: "no"
+    mem_limit: 256m
+    cpus: 0.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  twin:
+    # m4's /v1/ surface over the PG store — the injection seam (twin.py).
+    # NO published port: the gateway is the only public surface (m6's
+    # Ditto pattern); the twin is a pure reader behind the edge.
+    <<: *app-image
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      # The ONE token list: twin (M4_API_TOKENS) and gateway
+      # (GATEWAY_TOKENS) read the same pairs. The gateway forwards the
+      # client's bearer as-is; the twin authenticates it.
+      M4_API_TOKENS: ${GATEWAY_TOKENS:?set GATEWAY_TOKENS in .env}
+      TWIN_PG_DSN: postgresql://${PG_USER}:${PG_PASSWORD}@timescale:5432/${PG_DB}
+      # The device template registry (T4) — the image's explicit COPY,
+      # hardcoded: container env WINS over any host carry, and there is
+      # no .env inside the image (the same discipline as the MQTT knobs
+      # below). The twin's door validates it at startup — a malformed
+      # template refuses the stack BY NAME.
+      TEMPLATE_REGISTRY_PATH: /opt/templates
+    command:
+      - m9-twin
+      - --events
+      - /data/events.jsonl
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8799"
+      - --policies
+      - /opt/m4-policies.json
+      - --findings
+      - /data/state/findings.jsonl
+      # The committed m3 artifact — perception health reads it FRESH;
+      # without it the route answers 503 (unknown is not healthy).
+      - --ingest-log
+      - /data/ingest/ingest.jsonl
+      # The gateway's audit lane — the twin only reads.
+      - --audit-log
+      - /data/lanes/audit.jsonl
+    volumes:
+      # MOUNT COUPLING: 2 levels up from deploy/ into the repo root. The
+      # canonical log is committed and READ-ONLY — the stack serves it,
+      # it never writes what it serves (the drill's sha256 pin proves it).
+      - ../../milestone-1-app/run/events.jsonl:/data/events.jsonl:ro
+      - ../../milestone-3-app/run/ingest.jsonl:/data/ingest/ingest.jsonl:ro
+      - twin-state:/data/state
+      - lanes:/data/lanes
+    healthcheck:
+      # Authenticated: m4's every route — health included — needs a token.
+      # A healthy answer proves authn + fold + store all stand.
+      test: ["CMD", "python", "/opt/healthcheck.py", "--url", "http://127.0.0.1:8799/v1/health", "--tokens-env", "M4_API_TOKENS"]
+      interval: 5s
+      timeout: 10s
+      retries: 6
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 1.0
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  gateway:
+    # The stack's ONLY public surface (m6's Ditto pattern): authn/RBAC
+    # terminate HERE, stateless, policy-as-data; the store mirror, the
+    # session layer, and the MQTT bridge are INJECTED (stack.py) — the
+    # gateway's source never names psycopg or the store.
+    <<: *app-image
+    depends_on:
+      timescale:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      # Container env WINS over any .env (config.py's discipline) — and
+      # there is NO .env inside the image: these are the only knobs.
+      GATEWAY_TOKENS: ${GATEWAY_TOKENS:?set GATEWAY_TOKENS in .env}
+      TWIN_PG_DSN: postgresql://${PG_USER}:${PG_PASSWORD}@timescale:5432/${PG_DB}
+      # The device template registry (T4) — the image's explicit COPY,
+      # hardcoded (the container's env is the only knob; a host carry
+      # never wins). The gateway's door validates it at startup.
+      TEMPLATE_REGISTRY_PATH: /opt/templates
+      MQTT_BROKER: broker
+      MQTT_PORT: "1883"
+      MQTT_USER: ${MQTT_USER:?set MQTT_USER in .env}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD in .env}
+      # The T6 flush cadence: the console exporter prints metrics AT
+      # flush, and the gateway flushes on THIS timer (m6's periodic
+      # reader interval is deliberately long for short runs; a server
+      # owns its own cadence). OTLP is the named swap — m6's module.
+      M9_TELEMETRY_FLUSH_S: ${M9_TELEMETRY_FLUSH_S:-60}
+    ports:
+      # Loopback-only: dev stack. Off-machine exposure is the deliberate
+      # TLS+creds seam, named not built.
+      - "127.0.0.1:${GATEWAY_HOST_PORT:-8798}:8798"
+    command:
+      - m9-gateway
+      - --upstream
+      - http://twin:8799
+      - --policy
+      - /opt/policies.json
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8798"
+      # The audit lane: gateway WRITES, twin READS — the shared volume.
+      - --audit-log
+      - /data/lanes/audit.jsonl
+      # The login records: a SIDECAR in the state volume, never the
+      # roster (a hash in append-only-forever could never be removed).
+      - --credentials
+      - /data/state/credentials.json
+      # The transport lane's findings sidecar (T6): the bridge WRITES
+      # (broker-down, deduped against the sidecar's own history), the
+      # twin READS (--findings), the edge proxies /v1/findings — the
+      # same shared state volume as the credentials.
+      - --findings
+      - /data/state/findings.jsonl
+      # NAMED omissions: --sim-root (m5 artifacts untracked — the sim
+      # lane answers 503 by name), --llm-url (O5's local model — the
+      # default stands until Mike's infra names one).
+    volumes:
+      - lanes:/data/lanes
+      - twin-state:/data/state
+    healthcheck:
+      # Authenticated ON PURPOSE — this probe proves the WHOLE path:
+      # gateway authn -> policy -> forward -> twin -> response. If it is
+      # healthy, the edge works; if it is not, nothing else can hide it.
+      test: ["CMD", "python", "/opt/healthcheck.py", "--url", "http://127.0.0.1:8798/v1/health", "--tokens-env", "GATEWAY_TOKENS"]
+      interval: 5s
+      timeout: 10s
+      retries: 6
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  sim:
+    # The SIM- sensor emitter (T2's credentialed wire client). Gated on
+    # the lane ANSWERING (wait-lane.py): a birth published before the
+    # bridge's subscribe lands is lost — no retained messages, by design
+    # (m8's documented coin toss). The gate removes the coin toss.
+    <<: *app-image
+    depends_on:
+      broker:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    environment:
+      # wait-lane's probe bearer — the same ONE token list.
+      GATEWAY_TOKENS: ${GATEWAY_TOKENS:?set GATEWAY_TOKENS in .env}
+      MQTT_BROKER: broker
+      MQTT_PORT: "1883"
+      MQTT_USER: ${MQTT_USER:?set MQTT_USER in .env}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD in .env}
+    command:
+      - sh
+      - -c
+      - python /opt/wait-lane.py && exec m9-sim --interval ${SIM_INTERVAL:-2} --snapshot /opt/assets/camera_snapshot.jpg
+    healthcheck:
+      # The sim is healthy while it is EMITTING: wire-probe.py subscribes
+      # with the sim's OWN credential and waits for the first PUBLISH
+      # (the window covers SIM_INTERVAL with room for a quiet walk). A
+      # dead wire, a dead sim, or a refused credential fails BY NAME.
+      # Stdlib only — the app image carries no apt layer.
+      test: ["CMD", "python", "/opt/wire-probe.py"]
+      interval: 30s
+      timeout: 50s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  web:
+    # The m7 operator surface, built in-image (web.Dockerfile — the full
+    # build: tests + tsc + vite; a red test fails the image) and served
+    # by nginx, same-origin, /v1/ proxied to the gateway SSE-safe.
+    build:
+      context: ../..
+      dockerfile: milestone-9-app/deploy/web.Dockerfile
+    image: m9-web:dev
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      # The browser's front door — loopback-only, like every other bind.
+      - "127.0.0.1:${WEB_HOST_PORT:-8800}:80"
+    healthcheck:
+      # The surface is served. The /v1/ path through nginx is proven by
+      # the drill (curl through this port), not by this probe — the probe
+      # stays token-free (least privilege: nginx holds no credentials).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: 0.25
+    # cap_drop ALL STAYS — but nginx's privilege model needs FOUR caps
+    # the drop strips (drill #2 caught it: the master's chown of the
+    # cache dirs to the worker user fails EPERM -> crash-loop). Unlike
+    # broker/timescale, the needed set is exactly knowable here, so
+    # re-add the minimum instead of waiving the drop:
+    #   NET_BIND_SERVICE — the master binds :80 as root;
+    #   CHOWN            — chown cache/run dirs to the worker user;
+    #   SETGID, SETUID   — drop the workers to that user. A privilege
+    #                      LOSS, which no-new-privileges permits (stays on).
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, CHOWN, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    <<: *logging
+
+  # --- The observability seam (D6, DEFERRED — Mike, 2027-01-01) -----------
+  # grafana joins at the later attach step; this seam exists so adding it
+  # never means rediscovery. What it will need, named:
+  #   - the grafana image + a loopback bind (127.0.0.1:3000 or wherever
+  #     Mike's infra wants it),
+  #   - the store as its data source (postgresql @ timescale:5432),
+  #   - the continuous aggregates T1 built — the caggs ARE the
+  #     dashboards' substrate (and the apache-only image physically
+  #     lacks them: T1's D8),
+  #   - m6's hardening block, lifted verbatim,
+  #   - NO public surface of its own until the attach step says so.
+  # Until then the API seam is PREPARED: every number a dashboard would
+  # ask for is already served on /v1/ — and queryable straight against
+  # the store. The compose file carries the seam; the stack ships
+  # without it.
+
+volumes:
+  timescale-data:
+  twin-state:
+  lanes:

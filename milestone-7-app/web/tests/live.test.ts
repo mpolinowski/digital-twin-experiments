@@ -146,6 +146,7 @@ function docWithDevice(deviceId: string): DevicesDoc {
         metrics: [],
         profile: null,
         unbound: [],
+        template_id: null,
         state: "unknown",
         last_seen: null,
         readings: {},

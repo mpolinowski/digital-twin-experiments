@@ -438,6 +438,12 @@ export interface DiscoveredDevice {
   profile: string | null;
   /** Metric names that bound to nothing — named, not guessed. */
   unbound: string[];
+  /** T5's template binding: the template_id the device's NBIRTH hint
+   * claimed — validated at the bridge against the registry BEFORE the
+   * device existed anywhere — or null: pre-T5 devices and hintless
+   * births never claim a template (the honest absence, never a
+   * guess). Identical fields in BOTH fold modes. */
+  template_id: string | null;
   /** The lifecycle lane's verdict (m8 T2): "online" / "offline" from
    * the store's devices table, or "unknown" for a device no wire has
    * ever announced (a historical import — the store never guesses

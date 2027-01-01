@@ -1,0 +1,25 @@
+{
+  "template_id": "vibration",
+  "schema_version": "templates/1",
+  "standard_ref": "Zone bands A/B/C/D per ISO 20816-1; boundaries borrowed from ISO 20816-3:2022 Table A.2 (Group 2, 15-300 kW machines, rigid support): A/B = 1.4, B/C = 2.8, C/D = 4.5 mm/s RMS (velocity, overall, 10-1000 Hz). The standard itself disclaims these boundaries as acceptance specifications — borrowed schema, not certification of any machine.",
+  "placement_profile": "work-center-vibration",
+  "readout": "sparkline",
+  "metrics": [
+    {
+      "id": "vibration",
+      "value_type": "float",
+      "unit": "mm/s",
+      "range": {"min": 0.0, "max": 50.0},
+      "zones": [
+        {"id": "A", "from": 0.0, "to": 1.4, "label": "A — newly commissioned"},
+        {"id": "B", "from": 1.4, "to": 2.8, "label": "B — unrestricted long-term operation"},
+        {"id": "C", "from": 2.8, "to": 4.5, "label": "C — restricted long-term operation"},
+        {"id": "D", "from": 4.5, "to": null, "label": "D — damage occurring"}
+      ]
+    },
+    {
+      "id": "status",
+      "value_type": "str"
+    }
+  ]
+}

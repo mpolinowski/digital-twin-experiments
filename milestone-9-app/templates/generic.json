@@ -1,0 +1,8 @@
+{
+  "template_id": "generic",
+  "schema_version": "templates/1",
+  "standard_ref": "None — the honest fallback. A generic device's metrics arrive on the wire, named at birth; no standard pre-declares them, and this template declares none either. The emptiness IS the schema: nothing is borrowed because nothing is known yet.",
+  "placement_profile": null,
+  "readout": "table",
+  "metrics": []
+}

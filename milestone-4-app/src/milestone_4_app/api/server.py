@@ -598,7 +598,63 @@ def read_audit(audit_path: Path, args: dict) -> dict:
     return {"entries": rows, "truncated": truncated, "limit": limit}
 
 
-def read_telemetry(records: list, args: dict) -> dict:
+# The window lane's vocabulary (m9 T3): the params that ask for
+# HISTORY — a window, a device, a grain. zone is NOT here: zone is the
+# canonical log's own vocabulary (the store's readings carry no zone
+# column), and a zone query stays on the log lane, always.
+_WINDOW_KEYS = ("from", "to", "device", "bucket")
+
+
+def _history_wanted(args: dict) -> bool:
+    """Does this query ask the history lane?
+
+    Window keys, device, bucket, or metric — anything the hypertable
+    and the continuous aggregates answer. zone pins the query to the
+    log lane (the store cannot serve it). Without an injected store the
+    window keys are a named 400 (read_telemetry refuses); metric alone
+    stays on the log lane — the pre-T3 contract, byte-identical."""
+    if args.get("zone") is not None:
+        return False
+    return any(args.get(k) is not None
+               for k in (*_WINDOW_KEYS, "metric"))
+
+
+def read_telemetry(records: list, args: dict, store=None) -> dict:
+    """The telemetry lane — two surfaces, one name.
+
+    The LOG lane (default): telemetry_read records folded from the
+    canonical log, zone/metric/since filters, tail-capped. Byte-
+    identical to the pre-T3 contract — the caller stamps its evidence;
+    this lane never changes shape.
+
+    The HISTORY lane (m9 T3, when a history-capable store is
+    injected): from/to/device/bucket/metric queries answered from the
+    hypertable and its continuous aggregates — the app's own history
+    charts read through the edge. The rows are a NEW surface with
+    their own shape (no line, no zone — the store carries neither),
+    and the payload stamps its own source: canonical-log evidence on
+    hypertable rows would mix two streams (the perception_health /
+    read_layout precedent). The "source" key IS the marker — its
+    presence tells the caller the answer came from the store.
+
+    Window params WITHOUT a store are a named 400: the log's telemetry
+    rows carry no device id and no buckets — a silent log scan would
+    answer a question the log cannot answer."""
+    if args.get("zone") is not None and any(
+            args.get(k) is not None for k in _WINDOW_KEYS):
+        raise ApiError(
+            "zone and from/to/device/bucket cannot ride together — zone "
+            "is the canonical log's vocabulary (the store's readings "
+            "carry no zone column); filter the log lane by zone, or the "
+            "history lane by device/metric")
+    if store is not None and _history_wanted(args):
+        return _read_telemetry_history(store, args)
+    if store is None and any(args.get(k) is not None for k in _WINDOW_KEYS):
+        raise ApiError(
+            "the history lane (from/to/device/bucket) needs a history "
+            "store — the canonical log's telemetry rows carry no device "
+            "id and no buckets; inject one (m9's LiveStore) or drop the "
+            "window params")
     zone = args.get("zone")
     metric = args.get("metric")
     since = _parse_time_arg(args.get("since"), "since")
@@ -628,6 +684,51 @@ def read_telemetry(records: list, args: dict) -> dict:
     limit = _limit(args)
     rows, truncated = _cap(rows, limit)
     return {"telemetry": rows, "truncated": truncated, "limit": limit}
+
+
+def _read_telemetry_history(store, args: dict) -> dict:
+    """The history lane's answer — raw window or folded buckets.
+
+    One store call, one payload: the rows say what they are, ``source``
+    says where they came from, ``query`` echoes what was asked. Both
+    grains probe with limit+1 so ``truncated`` is honest (the same tail
+    discipline the log lane's _cap carries). A store refusal (unknown
+    grain, broken projection) propagates — the edge maps it to a named
+    500, never to a 400 that blames the caller."""
+    metric = args.get("metric")
+    device = args.get("device")
+    ts_from = _parse_time_arg(args.get("from"), "from")
+    ts_to = _parse_time_arg(args.get("to"), "to")
+    limit = _limit(args)
+    query = {"from": args.get("from"), "to": args.get("to"),
+             "device": device, "metric": metric}
+    bucket = args.get("bucket")
+    if bucket is not None:
+        rows = store.read_buckets(bucket, device_id=device, metric=metric,
+                                  ts_from=ts_from, ts_to=ts_to,
+                                  limit=limit + 1)
+        truncated = len(rows) > limit
+        rows = rows[-limit:]
+        buckets = [{"bucket": r["bucket"].isoformat(),
+                    "device_id": r["device_id"], "metric": r["metric"],
+                    "n": r["n"], "avg_value": r["avg_value"],
+                    "min_value": r["min_value"],
+                    "max_value": r["max_value"],
+                    "last_value": json.loads(r["last_value"])}
+                   for r in rows]
+        return {"buckets": buckets, "truncated": truncated,
+                "limit": limit, "source": f"readings_{bucket}",
+                "bucket": bucket, "query": query}
+    rows = store.read_window(device_id=device, metric=metric,
+                             ts_from=ts_from, ts_to=ts_to,
+                             limit=limit + 1)
+    truncated = len(rows) > limit
+    rows = rows[-limit:]
+    telemetry = [{"ts": r["ts_text"], "metric": r["metric"],
+                  "value": json.loads(r["value"]),
+                  "device_id": r["device_id"]} for r in rows]
+    return {"telemetry": telemetry, "truncated": truncated,
+            "limit": limit, "source": "hypertable", "query": query}
 
 
 # ---------------------------------------------------------------------------
@@ -959,8 +1060,19 @@ class TwinAPI:
                                             audit_path=self.audit_path,
                                             store=self.store))
             else:  # telemetry
-                payload = with_evidence(self.records, self.events_path,
-                                        read_telemetry(self.records, args))
+                # Two surfaces, one name (m9 T3): read_telemetry decides
+                # — window/device/bucket/metric queries ride the injected
+                # store's hypertable and caggs when one is present, and
+                # the log lane answers everything else (byte-identical
+                # to the pre-T3 contract). The history answer carries
+                # its OWN source stamp; the log's evidence stamp never
+                # rides it. The "source" key IS the marker — one
+                # surface, one payload, no second guess.
+                payload = read_telemetry(self.records, args,
+                                         store=self.store)
+                if "source" not in payload:
+                    payload = with_evidence(self.records,
+                                            self.events_path, payload)
         except KeyError as exc:
             # KeyError SUBCLASSES LookupError, so this clause is load-
             # bearing: a record missing a field the readers index is
@@ -975,6 +1087,15 @@ class TwinAPI:
             return 404, {"error": "not found", "detail": str(exc)}
         except ApiError as exc:
             return 400, {"error": "bad request", "detail": str(exc)}
+        except ValueError as exc:
+            # The injected store's refusals ride as a plain ValueError
+            # (m4 never imports the store package — the devices lane's
+            # duck-typed precedent, where the store's own error class
+            # subclasses ValueError): a projection that cannot answer is
+            # a named 500, never a dropped connection and never a 400
+            # that blames the caller. ApiError is caught above, so the
+            # caller's own bad params still land on 400.
+            return 500, {"error": "refused", "detail": str(exc)}
         except (kpi.KpiError, StateError,
                 hierarchy.HierarchyError, alarms.AlarmError,
                 devices.DevicesError) as exc:

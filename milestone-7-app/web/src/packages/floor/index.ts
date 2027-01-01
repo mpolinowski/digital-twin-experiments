@@ -78,9 +78,15 @@ import {
   placedDeviceForProfile,
   resolvePlacedReading,
   setPendingPlacement,
+  templateForDevice,
   type DevicesDoc,
   type PendingPlacement,
 } from "../../devices.ts";
+import {
+  unitFor,
+  zoneFor,
+  type TemplateZone,
+} from "../../device-templates.ts";
 import { SensorHistory } from "./sensor-history.ts";
 import { snapToGrid } from "../devices/folds.ts";
 
@@ -103,6 +109,25 @@ const BADGE_KEY: Record<BadgeState, string> = {
  * what the backend's quality fold already means). */
 const COLD_BAND_MIN = 2.0;
 const COLD_BAND_MAX = 6.0;
+
+/** The zone paint vocabulary (m9 T4) — the vibration template carries
+ * the THRESHOLDS (data); these colors are the renderer's
+ * (presentation). The palette stays inside the floor's existing one:
+ * the band wash's own green, through amber and orange, to the
+ * out-of-band red. An id outside the vocabulary washes and dots
+ * green — a missing color is a data absence, never a crash. */
+const ZONE_WASH: Record<string, string> = {
+  A: "rgba(127, 191, 127, 0.12)",
+  B: "rgba(217, 196, 127, 0.12)",
+  C: "rgba(217, 154, 102, 0.12)",
+  D: "rgba(217, 127, 127, 0.12)",
+};
+const ZONE_DOT: Record<string, string> = {
+  A: "#7fbf7f",
+  B: "#d9c47f",
+  C: "#d99a66",
+  D: "#d97f7f",
+};
 
 /** The profile the cold-store tile is ABOUT (profiles.json declares it:
  * id "cold-store-temp", readout temp_c). The tile's readout rides the
@@ -229,7 +254,14 @@ function rebuildList(host: HTMLElement, note: string | null, build: () => HTMLEl
 }
 
 /** Cold-store sparkline — m2's pure canvas, lifted byte-faithful: the
- * band wash, the limit strokes, the series, the red/green last dot. */
+ * band wash, the limit strokes, the series, the red/green last dot.
+ *
+ * m9 T4 adds the zones vocabulary (the vibration template's ISO 20816
+ * A/B/C/D): the template carries the THRESHOLDS (data), this renderer
+ * owns the colors (presentation). The band path is UNCHANGED byte for
+ * byte — zones ride alongside, never through: cold keeps its band,
+ * vibration keeps its zones, and the last dot takes the zone's solid
+ * color when zones are declared. */
 function drawSparkline(
   canvas: HTMLCanvasElement,
   series: { at: number; value: number }[],
@@ -239,16 +271,38 @@ function drawSparkline(
    * own data and no dot can be "out of band" — an honest empty, never
    * a fabricated threshold. */
   band: { lo: number; hi: number } | null = null,
+  /** The coded zones, when the template declares them (T4): each band
+   * washes in its own color, the boundaries between bands stroke, and
+   * the last dot takes the zone's solid color. The OPEN zone runs to
+   * the canvas top — it says "beyond", and the scale follows the
+   * data. Null = no zones declared: the honest empty, never
+   * fabricated. */
+  zones: TemplateZone[] | null = null,
 ): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const W = canvas.width;
   const H = canvas.height;
   ctx.clearRect(0, 0, W, H);
-  if (series.length === 0 && band === null) return;
+  if (series.length === 0 && band === null && zones === null) return;
   const values = series.map((p) => p.value);
-  const lo = (band !== null ? Math.min(band.lo, ...values) : Math.min(...values)) - 0.5;
-  const hi = (band !== null ? Math.max(band.hi, ...values) : Math.max(...values)) + 0.5;
+  // The zone boundaries join the scale — all four bands always
+  // visible (the open zone contributes no top: the scale follows the
+  // data, and the band paints to the canvas top).
+  const zoneFroms = zones !== null ? zones.map((z) => z.from) : [];
+  const zoneTos = zones !== null
+    ? zones.flatMap((z) => (z.to !== null ? [z.to] : []))
+    : [];
+  const lo = Math.min(
+    band !== null ? band.lo : Infinity,
+    ...values,
+    ...zoneFroms,
+  ) - 0.5;
+  const hi = Math.max(
+    band !== null ? band.hi : -Infinity,
+    ...values,
+    ...zoneTos,
+  ) + 0.5;
   const y = (v: number) => H - ((v - lo) / (hi - lo)) * H;
   if (band !== null) {
     ctx.fillStyle = "rgba(127, 191, 127, 0.12)";
@@ -259,6 +313,22 @@ function drawSparkline(
     ctx.lineTo(W, y(band.lo));
     ctx.moveTo(0, y(band.hi));
     ctx.lineTo(W, y(band.hi));
+    ctx.stroke();
+  }
+  if (zones !== null) {
+    for (const z of zones) {
+      // The open zone paints to the canvas top — "beyond" has no line.
+      const top = z.to !== null ? y(z.to) : 0;
+      ctx.fillStyle = ZONE_WASH[z.id] ?? "rgba(127, 191, 127, 0.12)";
+      ctx.fillRect(0, top, W, y(z.from) - top);
+    }
+    ctx.strokeStyle = "#3a4150";
+    ctx.beginPath();
+    for (const z of zones) {
+      if (z.to === null) continue; // the open end has no boundary line
+      ctx.moveTo(0, y(z.to));
+      ctx.lineTo(W, y(z.to));
+    }
     ctx.stroke();
   }
   if (series.length === 0) return;
@@ -276,10 +346,14 @@ function drawSparkline(
   });
   ctx.stroke();
   const last = series.at(-1)!;
+  // The zone's solid color when zones are declared (T4); the band's
+  // red/green check otherwise — byte-identical for the cold tile.
+  const lastZone = zones !== null ? zoneFor(zones, last.value) : undefined;
   ctx.fillStyle =
-    band !== null && (last.value < band.lo || last.value > band.hi)
-      ? "#d97f7f"
-      : "#7fbf7f";
+    lastZone !== undefined ? ZONE_DOT[lastZone.id] ?? "#7fbf7f"
+      : band !== null && (last.value < band.lo || last.value > band.hi)
+        ? "#d97f7f"
+        : "#7fbf7f";
   ctx.beginPath();
   ctx.arc(x(last.at), y(last.value), 2.5, 0, Math.PI * 2);
   ctx.fill();
@@ -692,8 +766,22 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
     // updatePanels (timeline-aware, as it has always been).
     coldBox.hidden = !docPlacesProfile(doc, COLD_PROFILE_ID);
 
-    // Vibration — existence + the accumulated series.
+    // Vibration — existence + the accumulated series. The template
+    // (m9 T4) describes the SAME facts the profile declares: the unit
+    // rides template-first (the profile answers as the fallback —
+    // byte-identical for every seeded device), and the zones come
+    // from the template's own thresholds — the first readout that
+    // paints them (ISO 20816 A/B/C/D; the profile never knew).
     const vib = placedDeviceForProfile(doc, VIB_PROFILE_ID);
+    // T5's identity-first rule (templateForDevice — ONE rule, every
+    // surface): a placement whose device claimed a template renders
+    // through it; the seeded hintless devices fall through to the
+    // profile's template exactly as before (byte-identical).
+    const vibTemplate = templateForDevice(doc,
+                                          vib?.device_id ?? null,
+                                          VIB_PROFILE_ID);
+    const vibZones =
+      vibTemplate?.metrics.find((m) => m.id === VIB_METRIC)?.zones ?? null;
     vibBox.hidden = vib === null;
     if (vib !== null && doc !== null) {
       if (vibWasHidden) {
@@ -706,11 +794,12 @@ function mountFloorPanel(host: HTMLElement, ctx: PanelCtx): PanelHandle {
       vibWasHidden = false;
       const reading = resolvePlacedReading(doc, vib, VIB_METRIC);
       if (reading !== undefined && typeof reading.value === "number") {
-        const unit = profileUnit(doc, VIB_PROFILE_ID, VIB_METRIC);
+        const unit = unitFor(vibTemplate, VIB_METRIC,
+                             profileUnit(doc, VIB_PROFILE_ID, VIB_METRIC));
         if (vibHistory.push(Date.parse(reading.ts), reading.value)) {
           vibValue.textContent =
             `${fmtReadingValue(reading.value)}${unit === "" ? "" : ` ${unit}`}`;
-          drawSparkline(vibSpark, vibHistory.snapshot());
+          drawSparkline(vibSpark, vibHistory.snapshot(), null, vibZones);
         }
       }
     } else {

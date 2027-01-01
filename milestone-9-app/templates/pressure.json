@@ -1,0 +1,14 @@
+{
+  "template_id": "pressure",
+  "schema_version": "templates/1",
+  "standard_ref": "bar is a unit convention (1 bar = 100 kPa); no standard fixes the readout schema for general plant pressure. The honest absence — a named unit, no claimed standard. Not certification.",
+  "placement_profile": null,
+  "readout": "gauge",
+  "metrics": [
+    {
+      "id": "pressure",
+      "value_type": "float",
+      "unit": "bar"
+    }
+  ]
+}

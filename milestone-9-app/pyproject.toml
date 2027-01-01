@@ -1,0 +1,79 @@
+[project]
+name = "milestone-9-app"
+version = "0.1.0"
+description = "Deployable: TimescaleDB live store, one-command compose stack, hardened broker, telemetry API, device templates, dynamic onboarding, observability + recovery"
+readme = "README.md"
+authors = [
+    { name = "Mike Polinowski", email = "mpolinowski@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    # Inherited from m8: the sim MQTT publisher + the gateway's broker
+    # bridge (the CLIENT discipline rides m6's adapter pattern).
+    "paho-mqtt>=2,<3",
+    # The ONE new runtime dep (T1): the PG/Timescale driver for the
+    # live store. It rides in the STORE module and is INJECTED into
+    # gateway.serve() by the stack — the gateway's source never names
+    # psycopg (m6's AST gate scans the whole tree, lazy imports
+    # included). The binary extra bundles libpq: no system dep.
+    "psycopg[binary]>=3.2",
+]
+
+[project.scripts]
+milestone-9-app = "milestone_9_app:main"
+# The explicit import step (T1): seeds + sidecars -> the PG store,
+# reconciled row-for-row against the fold oracles. A step that reports,
+# never a magic side effect.
+m9-migrate = "milestone_9_app.migrate:main"
+# The stack's gateway (T1): the stdlib-only edge + the PG live store,
+# joined HERE by injection — the gateway's source never names this
+# package or psycopg.
+m9-gateway = "milestone_9_app.stack:main"
+# The stack's twin (T2): m4's /v1/ surface over the PG live store —
+# the injection seam m4's --db branch cannot serve (it hard-codes
+# m8's store; m4 never names m9's, same mirror discipline as the
+# gateway).
+m9-twin = "milestone_9_app.twin:main"
+# The T2 sim client (inherited from m8): SIM- sensors on the wire
+# under the Sparkplug convention (JSON PoC), NBIRTH/NDATA/NDEATH
+# lifecycle, rebirth on reconnect. Named lane on the wire, never in
+# the canonical log.
+m9-sim = "milestone_9_app.sim:main"
+# Retention policy enforcement (T3): the policy FILE is data
+# (policies/retention.json), the dry report is the default, --apply is
+# explicit (m6's discipline). The canonical log is never touched — its
+# class is forever, and the bytes-pin test carries the enforcement.
+m9-retention = "milestone_9_app.retention:main"
+# The recovery drill (T6): snapshot the store + sidecars -> simulated
+# loss (volume removed) -> restore -> rebuild via the record ->
+# reconcile against the oracle -> health shows recovery. Every phase
+# cites its evidence (shas, row counts); a failed phase names itself;
+# a corrupted snapshot refuses loudly and names the fallback (full
+# replay from the log) instead of guessing — m6's refuse-loudly
+# discipline, re-pinned on the m9 substrate.
+m9-recover = "milestone_9_app.recovery:main"
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    # The stack's integration leg: m9's gates prove twin + gateway +
+    # store TOGETHER (the wire contracts re-run against the new
+    # store), so the test env composes the siblings — path-sourced,
+    # editable, dev-only. Runtime stays stdlib gateway + psycopg
+    # store + paho bridge. milestone-8-app rides along as the PARITY
+    # oracle: m8's SQLite store is the reference the m9 store is
+    # pinned against on a shared corpus (a test-only reference, never
+    # a runtime fallback — one store implementation ships).
+    "milestone-4-app",
+    "milestone-6-app",
+    "milestone-8-app",
+]
+
+[tool.uv.sources]
+milestone-4-app = { path = "../milestone-4-app", editable = true }
+milestone-6-app = { path = "../milestone-6-app", editable = true }
+milestone-8-app = { path = "../milestone-8-app", editable = true }

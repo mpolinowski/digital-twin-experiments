@@ -1,0 +1,15 @@
+{
+  "template_id": "humidity",
+  "schema_version": "templates/1",
+  "standard_ref": "None to borrow: relative humidity is %RH by definition and its 0-100 scale is the physical scale, but no plant-pressure standard defines a readout schema for it here. The honest absence — a named unit, no claimed standard. Not certification.",
+  "placement_profile": null,
+  "readout": "gauge",
+  "metrics": [
+    {
+      "id": "humidity",
+      "value_type": "float",
+      "unit": "%RH",
+      "range": {"min": 0.0, "max": 100.0}
+    }
+  ]
+}

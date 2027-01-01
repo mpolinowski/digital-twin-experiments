@@ -1,0 +1,13 @@
+# The m9 stack images build from the REPO ROOT as context (the app image
+# pip-installs the three sibling packages; the web image builds the m7
+# surface). Keep the context small and honest — none of this belongs in
+# an image layer:
+.git
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.pyc
+**/run
+**/.env
+milestone-9-app/deploy/tls
+**/dist

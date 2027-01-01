@@ -9,3 +9,9 @@ milestone-7-app/TODO.md
 # the canonical log + audit sidecars). dev.sh rides the exception.
 milestone-8-app/run/*
 !milestone-8-app/run/dev.sh
+# m9 T2: the broker's dev certs (generated at startup into a gitignored
+# dir — self-signed, dev-only, never committed) and the stack's run
+# artifacts (dev.sh rides the exception, m8's rule).
+milestone-9-app/deploy/tls/
+milestone-9-app/run/*
+!milestone-9-app/run/dev.sh

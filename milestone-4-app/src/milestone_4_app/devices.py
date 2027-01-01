@@ -741,6 +741,14 @@ def read_devices(records: list, args: dict, *,
                            "metrics": binding["metrics"],
                            "profile": binding["profile"],
                            "unbound": binding["unbound"],
+                           # T5's template binding (additive): the
+                           # store carries the bridge's validated
+                           # template_id, or null — pre-T5 devices and
+                           # hintless births never claim a template.
+                           # Fold-mode records carry no such key:
+                           # .get() answers the honest null there too.
+                           # Identical fields in BOTH modes, as above.
+                           "template_id": device.get("template_id"),
                            # The bridge's verdict: online/offline, or
                            # "unknown" for a device no wire has ever
                            # announced (a historical import — the store
