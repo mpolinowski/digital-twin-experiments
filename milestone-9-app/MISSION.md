@@ -306,8 +306,8 @@ Grafana on this system; the dashboard attaches later).
     join at the attach step; the interface above is what they will
     consume, and it is proven WITHOUT them.
 - **Retention (m3's policy, enforced on the new substrate):** chunk
-  compression after a named hot window; retention policy per event
-  class on the TELEMETRY side only (the log side stays `forever` —
+  compression after the named `compress_after` window; retention
+  policy per event class on the TELEMETRY side only (the log side stays `forever` —
   enforced by the same "log bytes pinned" test m6 carries); blob expiry
   (camera JPEGs) keeps m3/m6's recorded-never-silent rule. The policy
   file is data; applying it is explicit (dry report by default, as m6).

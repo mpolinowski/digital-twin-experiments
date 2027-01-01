@@ -56,6 +56,14 @@ POLICY_SCHEMA = "milestone-9-retention/1"
 # (fail-closed); the two known ones have declared shapes (below).
 _CLASSES = ("telemetry", "log")
 
+# The telemetry class's full key vocabulary — every key the CLI reads.
+# A key outside it names no decision, and a key that names no decision
+# is a trap: it looks authoritative, reports itself as active, and
+# does nothing (the dead hot_window knob is the precedent). Refused,
+# never ignored — a stale policy must fail loudly, not quietly.
+_TELEMETRY_KEYS = frozenset({"class", "target", "compress_after",
+                             "drop_after"})
+
 # Where the policy file lives. Order: an explicit --policy (the
 # operator's word, always wins) > $TWIN_RETENTION_POLICY > the image's
 # explicit COPY (/opt/policies/, the Dockerfile's discipline — a wheel
@@ -81,8 +89,9 @@ def load_policy(path: str | Path) -> dict:
 
     The checks are the shape of the decision: the schema marker, the
     class vocabulary, and — for the telemetry class — a target this
-    store actually owns plus two named intervals in Timescale
-    grammar. For the log class, exactly one honest answer exists:
+    store actually owns, two named intervals in Timescale grammar, and
+    no key beyond them (a stale knob is refused, never ignored). For
+    the log class, exactly one honest answer exists:
     ``forever``. A policy that says otherwise is not enforced, not
     even parsed into meaning — it is refused, by name."""
     path = Path(path)
@@ -129,6 +138,13 @@ def load_policy(path: str | Path) -> dict:
             f"{telemetry.get('target')!r}, not 'readings' — this store "
             "owns exactly that hypertable; a policy naming another "
             "target is refused, not redirected")
+    unknown = sorted(set(telemetry) - _TELEMETRY_KEYS)
+    if unknown:
+        raise RetentionError(
+            f"{path}: the telemetry class carries unknown key(s) "
+            f"{', '.join(unknown)} — the vocabulary is "
+            f"{', '.join(sorted(_TELEMETRY_KEYS))}; a key that names "
+            "no decision is refused, never ignored")
     for field in ("compress_after", "drop_after"):
         interval = telemetry.get(field)
         if not isinstance(interval, str) or not _INTERVAL_RE.match(interval):

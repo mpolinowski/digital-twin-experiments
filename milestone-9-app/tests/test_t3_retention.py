@@ -210,6 +210,7 @@ def test_cli_dry_is_the_default_apply_is_explicit(built, capsys):
     ("target_redirected", "not 'readings'"),
     ("bad_interval", "Timescale grammar"),
     ("unknown_class", "unknown class"),
+    ("stale_knob", "unknown key"),
 ])
 def test_malformed_policies_are_refused_by_name(case, expect, tmp_path):
     # Every refusal below is a decision the policy file tried to make
@@ -239,6 +240,11 @@ def test_malformed_policies_are_refused_by_name(case, expect, tmp_path):
                  if c["class"] == "telemetry")["compress_after"] = "soon"
         elif case == "unknown_class":
             doc["classes"].append({"class": "video", "policy": "forever"})
+        elif case == "stale_knob":
+            # The dead hot_window precedent: a key the CLI never reads
+            # must fail loudly at load, not ride along silently.
+            next(c for c in doc["classes"]
+                 if c["class"] == "telemetry")["hot_window"] = "7 days"
         path.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(retention.RetentionError, match=expect):
         retention.load_policy(path)
