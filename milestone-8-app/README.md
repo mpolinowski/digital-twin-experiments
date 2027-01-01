@@ -17,6 +17,20 @@ truth. Cluster T1 (SQL) → T2 (broker) → T3 (login); T4 (KPI) independent;
 T5 (bundle split) rides infrastructure touches. Every gate closes against
 explicit criteria — tool output or Mike's sign-off, never self-certified.
 
+## Architecture
+
+One data path in, one identity at the edge: `sim → broker → bridge → the
+SQL live store`, with the m8 gateway as the only edge the browser talks
+to — login replaces the role switcher, every decision lands against a
+username, and writes land twice, into the SQLite live store
+(`run/twin.db`) and the audit sidecar. The twin folds the run lanes under
+one contract and serves `/v1/devices` off the same store; the canonical
+log stays sacred, and the store is a regenerable projection of it.
+Editable source: `src/milestone_8_app/` — `store.py`, `bridge.py`,
+`session.py`, `live.py`, `sim.py`, `stack.py`, `migrate.py`, `config.py`.
+
+![milestone-8-app architecture — SIM- devices publish NBIRTH/NDEATH/NDATA to a loopback broker, the paho bridge rides inside the m8 gateway (the only edge), writes land in the SQLite live store and the audit sidecar, the twin folds the run lanes under one contract](./assets/milestone-8-app_architecture.png)
+
 ## Status
 
 **Signed off (2027-01-01, Mike).** The scaffold is `pyproject.toml` (uv, py ≥ 3.14,
