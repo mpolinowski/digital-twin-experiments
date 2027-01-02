@@ -22,7 +22,10 @@
 > ([milestone-7-app](milestone-7-app/)), and on to production readiness
 > ([milestone-8-app](milestone-8-app/)): the live store becomes SQLite,
 > ingestion rides a real broker, and every decision lands against a
-> username. The hello-world stages share one
+> username — and on to deployable ([milestone-9-app](milestone-9-app/)):
+> the stack becomes one `docker compose` command over TimescaleDB, devices
+> join by publishing, and the grounded ask rides behind a tool boundary,
+> traced end to end. The hello-world stages share one
 > zone layout (receiving, cold_store, process, pack, ship — meters, Z-up)
 > so recordings compare directly; the milestone apps share the **canonical
 > event log + data contract** instead.
@@ -57,6 +60,7 @@ How it fits together: a fake ERP feeds a source-agnostic adapter that normalizes
 | **Boring & recoverable** | `milestone-6-app` (R1–R5) | Production hardening, earned: gateway auth, observability, chaos suite, recovery drills, schema versioning — where the build stops being a demo and starts being infrastructure (ROADMAP Stage 5) |
 | **The operator surface** | `milestone-7-app` (O1–O7) | The twin becomes what operators watch: a role-scoped web surface over the same `/v1/` stack — alarms as the only writes (audit lane, canonical log sha256-identical), cited insights, named sim lanes, device onboarding by a human (P10–P13) |
 | **Production readiness** | `milestone-8-app` (T1–T5) | The stack out of PoC shape: the live store becomes SQLite (the canonical log stays sacred — a regenerable projection), ingestion rides a real broker under Sparkplug discipline, and login replaces the role switcher — every decision lands against a username, in the store and the audit sidecar |
+| **Deployable** | `milestone-9-app` (T1–T6) | The stack out of the dev loop and into one `docker compose` command: TimescaleDB live store, hardened broker, telemetry with retention, dynamic device onboarding, Grafana + Langfuse at both ends — and the grounded ask behind a tool boundary, traced end to end |
 
 # Just Imagine
 
@@ -116,6 +120,7 @@ The building blocks, in the order they earn their place:
 🛡️ milestone-6-app        R1–R5: hardened stack + gateway auth, observability, chaos suite, recovery drills, schema versioning   (boring & recoverable)
 👷 milestone-7-app        O1–O7: operator surface over /v1/ — role-scoped shell, Babylon floor, alarm ack/resolve, cited insights, named sim lanes, device onboarding   (the operator surface)
 🚀 milestone-8-app        T1–T5: production readiness — SQLite live store + explicit migration, broker ingestion (NBIRTH/NDEATH/NDATA), login replaces the role switcher, fulfillment KPI, bundle split   (production readiness)
+🏗️ milestone-9-app        T1–T6: deployable — TimescaleDB live store + caggs, one-command compose stack, telemetry + retention, device templates + dynamic onboarding, ask tool + Langfuse mirror   (deployable)
 ```
 
 ### 📁 [rerun-hello-world](rerun-hello-world/)
@@ -505,6 +510,44 @@ edge's refusals render verbatim.
 
 → [README](milestone-8-app/README.md) · [MISSION](milestone-8-app/MISSION.md)
 
+### 📁 [milestone-9-app](milestone-9-app/)
+
+The deployable leg: the stack stops being a dev loop and becomes **one
+`docker compose` command** — TimescaleDB underfoot (the canonical log
+stays sacred; the store is a regenerable projection), a hardened broker,
+telemetry with retention that never touches the log, devices that join
+**dynamically** (publish the right payload to the right topic →
+placeable automatically, readouts rendered from a coded device template),
+and Grafana + Langfuse watching both ends. The grounded ask moves
+**behind a tool boundary** — a stdio MCP server that owns grounding →
+model call → citation validation — with every ask mirrored to Langfuse
+as one 4-span trace, fail-soft. Signed off (2027-01-02, Mike): T1–T6 +
+Exit + the post-Exit rows.
+
+| Gate | What's inside | 🎯 Takeaway |
+| :-- | :-- | :-- |
+| **T1 — Store swap** | `store.py` — TimescaleDB hypertable + three continuous aggregates; m8's tables ported 1:1; `m9-migrate` reconciles row-for-row against the fold oracles | The store becomes SQL-at-scale; the wire contract is byte-identical — m8's suite green, UNMODIFIED, as the drift oracle |
+| **T2 — One-command stack** | `deploy/compose.yaml` — seven services, every bind loopback-only, health-gated; `run/dev.sh` the same surface with a port preflight | Clean clone → `.env` → up, zero manual steps; the broker-kill drill names FEED DOWN and windows the gap — never backfills |
+| **T3 — Telemetry into the TSDB** | Retention policy + the time-window lane (`read_telemetry`/`read_buckets`) behind the edge | History answers through the edge with its source named (hypertable vs cagg); `twin_ro` is SELECT-only, refused on writes |
+| **T4 — Template registry** | `templates/` — what a device IS, as data: metrics, units, ranges, coded zones (IEC 60751 / ISO 20816-1 bands borrowed, the boundary named) | The registry is data, never code — fail-closed at the door; standards cited as schemas, not certification |
+| **T5 — Dynamic onboarding** | NBIRTH template hint → discovered pool → scripted human placement → readouts per template | A new device type joins without hand-registration; the room is derived by the fold, never guessed |
+| **T6 — Observability + recovery** | Structured JSON from all three services, deduped findings, the recovery drill (snapshot → disk loss → restore → rebuild) | The projection can die and be born again — the corrupt variant names its fallback, and the fallback ACTUALLY RUNS |
+| **Post-Exit — Ask tool + Langfuse** | `ask_tool.py` — stdio MCP, `grounded_ask(question)` owns the whole ask; stdlib OTLP-JSON mirror, one trace per ask | The model call sits behind a named, securable seam; a dead tool degrades to a named 502, never a crash; keys never ride in a trace |
+
+![The compose stack, whole — twin, gateway, sim, web, Timescale, broker and Grafana, with the Langfuse side beside them; every container Up and healthy](milestone-9-app/assets/milestone-9-docker-deploy.png)
+
+The stack as one command: seven containers Up and healthy, every bind loopback-only — the deployable shape the milestone's name promises.
+
+![The grounded ask answered — FND-TL-001 named open, the bundle's gaps stated plainly, the latest packing pinned to EV-000246](milestone-9-app/assets/milestone-9-ask-popup.png)
+
+The grounded ask on the operator surface: the answer cites the events it derives from — the open finding, the gap, the packing event — or it doesn't render.
+
+![The never-guess contract rendered — "I can't answer that one from this bundle — there is no temperature data in it"](milestone-9-app/assets/milestone-9-ask-popup-never-guess.png)
+
+And the refusal, rendered verbatim: no temperature data in the bundle, so the answer says so, names the specific gap, and points at the one plausible lead. A refusal is information, not an outage.
+
+→ [README](milestone-9-app/README.md) · [MISSION](milestone-9-app/MISSION.md)
+
 ---
 
 ## 🧬 Twin identity & source grounding
@@ -563,6 +606,7 @@ standalone detector [13].
 | **R1–R5** | milestone-6-app: hardened stack + gateway auth, observability, chaos suite, recovery drills, schema versioning | ✅ done |
 | **O1–O7** | milestone-7-app: operator surface over /v1/ — role-scoped shell, Babylon floor, alarm ack/resolve (audit lane), cited insights, named sim lanes, device onboarding (P10–P13) | ✅ done — all gates + Exit signed off; superseded by milestone-8-app |
 | **T1–T5** | milestone-8-app: SQLite live store + explicit migration, broker ingestion (NBIRTH/NDEATH/NDATA) behind the gateway, login replaces the role switcher (scrypt sessions, 12 h TTL), fulfillment KPI + windowed chart, Babylon bundle split | ✅ done — signed off 2027-01-01 |
+| **T1–T6** | milestone-9-app: deployable — TimescaleDB live store + caggs, one-command compose stack (hardened broker, loopback-only), telemetry + retention, device template registry + dynamic onboarding, Grafana + Langfuse, grounded ask behind a tool boundary | ✅ done — signed off 2027-01-02 |
 
 Phase numbers follow each repo's `MISSION.md` (build order), not the
 generic P0–P4 list — when in doubt, the MISSION wins. Maturity rungs:
@@ -580,7 +624,9 @@ replayable); O1–O7 = **the operator surface** (the twin becomes what
 operators watch: roles at the edge, alarms as the only writes, cited
 insights, named lanes); T1–T5 = **production readiness** (the stack out
 of PoC shape: SQL live store, broker lane at the edge, login
-accountability).
+accountability); T1–T6 (milestone-9) = **deployable** (the stack as one
+compose command: TSDB underfoot, telemetry with retention, devices that
+join by publishing, observability at both ends).
 
 **P4 — the AI-native ladder** (ranked from the digests):
 
@@ -625,7 +671,10 @@ made surface — the operator surface over the same stack, O1–O7 + Exit
 all signed off; milestone-8-app is that
 stack out of PoC shape — the live store becomes SQL, the broker lane
 rides inside the gateway, and login replaces the role switcher, so every
-decision lands against a username.
+decision lands against a username; milestone-9-app makes it
+**deployable** — one compose command over TimescaleDB, devices that join
+by publishing, and the grounded ask behind a tool boundary, traced end
+to end.
 Outcome framing (directional [13],
 [17]): unplanned-downtime reduction, planning-time reduction, early
 quality warning — the named high-value use cases (predictive
@@ -844,3 +893,23 @@ mosquitto, the paho bridge rides inside the gateway, and the SQL live
 store (`run/twin.db`) is rebuilt from the record at any time via
 `m8-migrate`. Login replaces the role switcher — the stack's one edge,
 the stack's one identity.
+
+### milestone-9-app
+
+```sh
+cd milestone-9-app && uv sync --group dev
+
+cp -n .env.example .env                        # never clobbers — placeholders only;
+                                               # live values stay in the gitignored .env
+.venv/bin/python -m pytest tests/ -q           # all green (the store tests need the 5433
+                                               # test store — its docker run is pinned in
+                                               # compose.yaml's timescale ports comment)
+run/dev.sh                                     # the whole stack as ONE compose command:
+                                               # Timescale :5436 + hardened broker :18884 +
+                                               # gateway :8798 + sim + web + Grafana :8801
+```
+
+The front door is http://127.0.0.1:8802 — not 8800, which the Langfuse
+stack holds for its own web. The roster starts empty on purpose
+("names are the operator's, not ours"); the README names the exact
+first-user curl through the write:users lane.
