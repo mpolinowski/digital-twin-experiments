@@ -1756,6 +1756,16 @@ def decide(method: str, auth_header: str | None, path: str,
     #     endpoint's defining truth, and a 400 against a closed door
     #     would invite a retry that can never land.
     #
+    #     PRECONDITION — loopback-only bind. This door is unauthenticated
+    #     BY DESIGN while the roster is empty, which makes it a
+    #     first-past-the-post race for root: whoever reaches the edge
+    #     first becomes the Full-rung super admin. Every bind in
+    #     deploy/compose.yaml is 127.0.0.1 for exactly that reason. If
+    #     this edge ever binds beyond loopback, THIS handler becomes a
+    #     privilege-escalation door — put a real authn or a network
+    #     boundary in front of it before widening any bind. Mike ruled
+    #     the behaviour; this paragraph is the warning label.
+    #
     #     The CHECK is decide()'s; the check-and-CREATE is ONE atomic
     #     step in the handler: the caller holds _WRITE_LOCK across
     #     roster-fetch -> this decide -> the record's landing, and the

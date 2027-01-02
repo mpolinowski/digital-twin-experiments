@@ -366,9 +366,16 @@ services:
     volumes:
       - lanes:/data/lanes
       - twin-state:/data/state
-      # The sim lane's artifacts: read-only, repo-side, UNTRACKED —
-      # absent on a clean clone, which the gateway answers 503 by name.
-      - ../../milestone-5-app:/opt/sim-root:ro
+      # The sim lane's artifacts — ONLY the artifacts dir, not the
+      # whole m5 tree: the gateway container's read breadth should be
+      # exactly what the lane reads (scan_sim_scenarios, events.jsonl,
+      # the whatif reports — all under sim-run/). A tree-wide mount
+      # would let the container read anything m5 ever grows (a
+      # credential today, a surprise tomorrow). UNTRACKED and absent on
+      # a clean clone: Docker creates the empty mount point, the
+      # scanner degrades to an empty list, and the lane answers 503 BY
+      # NAME — the same contract, a narrower door.
+      - ../../milestone-5-app/sim-run:/opt/sim-root/sim-run:ro
     healthcheck:
       # Authenticated ON PURPOSE — this probe proves the WHOLE path:
       # gateway authn -> policy -> forward -> twin -> response. If it is
@@ -378,7 +385,16 @@ services:
       timeout: 10s
       retries: 6
     restart: unless-stopped
-    mem_limit: 128m
+    # 256m, NOT 128m: the resident ask-tool child lives in THIS cgroup
+    # (stack.py spawns it into the gateway's own container) — ~117MB
+    # gateway + ~25MB child = ~142MB, and 128m OOMKilled it on startup
+    # (exit 137, crash-loop, the whole stack gated behind its
+    # healthcheck — the one-command promise died on a clean checkout).
+    # 256m is this file's established value (twin/migrate/grafana);
+    # the headroom is the point — 11MB of slack was always going to
+    # break on the next feature. Broker and sim stay at 128m: they
+    # never OOMed, and this cap exists for the child, not for them.
+    mem_limit: 256m
     cpus: 0.5
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -495,7 +511,10 @@ services:
       # Dev-stack admin (explicit so .env can override without a rebuild).
       # Sign-up off: the stack has one user.
       GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      # REQUIRED — no :-admin fallback: a forgotten knob must fail at
+      # the door (compose refuses an unset required variable), never
+      # hand admin/admin silently at the login screen.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?set GRAFANA_PASSWORD in .env}
       GF_USERS_ALLOW_SIGN_UP: "false"
     ports:
       # Loopback-only: dev stack. The browser's front door for the

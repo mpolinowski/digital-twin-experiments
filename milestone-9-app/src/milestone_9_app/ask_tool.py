@@ -81,8 +81,12 @@ TWIN_READ_TIMEOUT_S = 10
 
 # The client-side wait for one whole ask: the model gets LLM_TIMEOUT_S
 # (90), the grounding reads at most 3x10, and the slack is for the JSON
-# round-trips and a queued ask. A wait past this is named, never
-# indefinite: the handler thread that asked gets its 502 and moves on.
+# round-trips. A wait past this is named, never indefinite: the handler
+# thread that asked gets its 502 and moves on. The QUEUE wait keeps the
+# same promise — a second concurrent ask waits at most ONE timeout for
+# the first to clear, then gets its own named 502, so no handler thread
+# ever waits two deadlines back to back (the additive worst case the
+# review caught: unbounded lock wait, THEN a fresh 150s on top).
 ASK_TIMEOUT_S = 150
 
 # The twin's routes, verbatim — the grounding reads and nothing else.
@@ -710,8 +714,10 @@ class AskToolClient:
 
     Concurrency: asks are serialized through ``_call_lock`` (the model
     is one GPU — parallel asks would only queue somewhere anyway), and
-    a reader thread dispatches responses by request id, so a caller
-    waiting on its own id can time out independently of the pipe.
+    the queue wait is BOUNDED — one timeout, then a named 502, so the
+    promise above holds for the queued ask too — while a reader thread
+    dispatches responses by request id, so a caller waiting on its own
+    id can time out independently of the pipe.
     """
 
     def __init__(self, twin_base_url: str, llm_url: str, llm_model: str,
@@ -797,10 +803,23 @@ class AskToolClient:
             "llm_url": self._llm_url,
             "llm_model": self._llm_model,
         }
-        with self._call_lock:
+        # The QUEUE wait is bounded too — the module's promise covers
+        # it: a second concurrent ask waits at most ONE timeout for the
+        # first to clear, then gets its own named 502. An open-ended
+        # `with` here was additive (unbounded lock wait, THEN a fresh
+        # deadline on top — the ~300s worst case the review caught).
+        if not self._call_lock.acquire(timeout=self._timeout_s):
+            return 502, {"error": "bad gateway",
+                         "detail": f"another ask is in flight — the tool "
+                                   f"serializes asks (one model), and this "
+                                   f"one waited {self._timeout_s:g}s for "
+                                   f"the queue to clear"}
+        try:
             msg = self._request("tools/call",
                                 {"name": TOOL_NAME, "arguments": args},
                                 timeout_s=self._timeout_s)
+        finally:
+            self._call_lock.release()
         if msg is _TOOL_DEAD:
             return 502, {"error": "bad gateway",
                          "detail": "the ask tool is not running — it died; "
