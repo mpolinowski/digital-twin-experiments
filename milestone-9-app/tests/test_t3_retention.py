@@ -210,7 +210,8 @@ def test_cli_dry_is_the_default_apply_is_explicit(built, capsys):
     ("target_redirected", "not 'readings'"),
     ("bad_interval", "Timescale grammar"),
     ("unknown_class", "unknown class"),
-    ("stale_knob", "unknown key"),
+    ("stale_knob", "telemetry class carries unknown key"),
+    ("stale_log_key", "log class carries unknown key"),
 ])
 def test_malformed_policies_are_refused_by_name(case, expect, tmp_path):
     # Every refusal below is a decision the policy file tried to make
@@ -245,6 +246,11 @@ def test_malformed_policies_are_refused_by_name(case, expect, tmp_path):
             # must fail loudly at load, not ride along silently.
             next(c for c in doc["classes"]
                  if c["class"] == "telemetry")["hot_window"] = "7 days"
+        elif case == "stale_log_key":
+            # Same trap, log side: the class makes one decision, and
+            # a key that names no decision fails at load, not silently.
+            next(c for c in doc["classes"]
+                 if c["class"] == "log")["prune_after"] = "30 days"
         path.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(retention.RetentionError, match=expect):
         retention.load_policy(path)

@@ -64,6 +64,12 @@ _CLASSES = ("telemetry", "log")
 _TELEMETRY_KEYS = frozenset({"class", "target", "compress_after",
                              "drop_after"})
 
+# The log class's key vocabulary — same rule, same reason: the class
+# makes exactly one decision (policy: forever); the rest is
+# description, and a key that names no decision is refused, never
+# ignored.
+_LOG_KEYS = frozenset({"class", "target", "policy"})
+
 # Where the policy file lives. Order: an explicit --policy (the
 # operator's word, always wins) > $TWIN_RETENTION_POLICY > the image's
 # explicit COPY (/opt/policies/, the Dockerfile's discipline — a wheel
@@ -89,11 +95,12 @@ def load_policy(path: str | Path) -> dict:
 
     The checks are the shape of the decision: the schema marker, the
     class vocabulary, and — for the telemetry class — a target this
-    store actually owns, two named intervals in Timescale grammar, and
-    no key beyond them (a stale knob is refused, never ignored). For
-    the log class, exactly one honest answer exists:
+    store actually owns plus two named intervals in Timescale
+    grammar. For the log class, exactly one honest answer exists:
     ``forever``. A policy that says otherwise is not enforced, not
-    even parsed into meaning — it is refused, by name."""
+    even parsed into meaning — it is refused, by name. Both classes
+    refuse keys beyond their vocabulary: a stale knob is refused,
+    never ignored."""
     path = Path(path)
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -153,6 +160,13 @@ def load_policy(path: str | Path) -> dict:
                 "Timescale grammar 'N unit' (seconds/minutes/hours/"
                 "days/weeks)")
     log = by_class["log"]
+    unknown = sorted(set(log) - _LOG_KEYS)
+    if unknown:
+        raise RetentionError(
+            f"{path}: the log class carries unknown key(s) "
+            f"{', '.join(unknown)} — the vocabulary is "
+            f"{', '.join(sorted(_LOG_KEYS))}; a key that names "
+            "no decision is refused, never ignored")
     if log.get("policy") != "forever":
         raise RetentionError(
             f"{path}: the log class policy is {log.get('policy')!r} — "
