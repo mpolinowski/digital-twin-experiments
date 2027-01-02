@@ -35,12 +35,15 @@ Decision order per request — fail-closed at every step:
    O5 (Mike-approved LLM scope) extends the O4 lane's vocabulary:
    ``approve`` on a ``recommendation`` target (the ADVISORY-approval
    rule — approval lands in the audit lane, nothing executes).
-2b. the edge-owned grounded ask (O5): POST ``/v1/ask`` — authn, method,
-   authz (``read:ask``), body validation all happen in decide() like
-   every other route; the handler then does the I/O decide() must not:
-   grounding from the twin (events + findings + kpis), one call to the
-   local model (``--llm-url``), citation validation against the real
-   log. An answer that could not be grounded is a 502, never a guess.
+2b. the edge-owned grounded ask (O5, m9 Q1): POST ``/v1/ask`` — authn,
+   method, authz (``read:ask``), body validation all happen in decide()
+   like every other route; the handler then hands the question (and the
+   twin bearer) to the INJECTED ask tool, which owns the WHOLE ask:
+   grounding from the twin (events + findings + kpis), the model call,
+   citation validation against the real log — all of it lives THERE,
+   while the pure contract (build_grounding, citations, prompts) stays
+   HERE, test-pinned and single-source. An answer that could not be
+   grounded is a 502, never a guess; no tool injected -> 503 by name.
 3. action: path -> policy action via ACTION_MAP (mirrors the twin's
    ROUTES; a test asserts the two never drift). Unknown path -> no
    action -> step 4's default.
@@ -2247,9 +2250,19 @@ class _GatewayHandler(BaseHTTPRequestHandler):
     # silent empty stream.
     live: object | None = None
     # O5: the local model's address — deployment data, never hard-coded
-    # (set by serve() from --llm-url / --llm-model).
+    # (set by serve() from --llm-url / --llm-model). m9 Q1: the gateway
+    # no longer calls the model itself — the injected ask tool owns the
+    # model call and carries these as per-call data. They stay on the
+    # handler because serve()'s call surface keeps them (m8's stack
+    # passes them) and the CLI still accepts them.
     llm_url: str = LLM_URL_DEFAULT
     llm_model: str = LLM_MODEL_DEFAULT
+    # m9 Q1: the grounded-ask tool (duck-typed — anything with an
+    # answer(question, auth_header) -> (status, payload) surface).
+    # INJECTED, never imported: the tool owns the WHOLE ask (grounding
+    # reads, model call, citation validation). None = no tool: /v1/ask
+    # answers 503 by name — the edge never guesses without its tool.
+    ask_tool: object | None = None
     # O6: the m5 artifact root — deployment data (set by serve() from
     # --sim-root). None = the sim lane is not configured; every sim
     # request then answers 503 by name, never a silent physical fold.
@@ -2437,12 +2450,13 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                               sort_keys=True).encode("utf-8")
             ctype = "application/json"
         elif status == 200 and parsed.path == ASK_PATH:
-            # O5: the edge's OWN answer — grounded from the twin, spoken
-            # by the local model, citations validated against the real
-            # log. decide() already said allow; everything past this
-            # point is I/O, and a failure here is a 502, never a guess.
-            # The grounding reads carry the TWIN's credential (m8 T3
-            # bearer swap) — a session token never rides toward it.
+            # O5 (m9 Q1): the edge's OWN decision, the tool's WHOLE
+            # answer — decide() already said allow; everything past
+            # this point is the injected ask tool's I/O (grounding,
+            # model call, citation validation), and a failure there is
+            # a 502, never a guess. The grounding reads carry the
+            # TWIN's credential (m8 T3 bearer swap) — a session token
+            # never rides toward it; the tool passes it through.
             twin_auth, swap = self._twin_auth_header(
                 log_row.get("username"), log_row["subject"])
             if swap is not None:
@@ -2758,85 +2772,31 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             return None, {"error": "unavailable", "detail": detail}
         return f"Bearer {token}", None
 
-    def _twin_json(self, path: str,
-                   auth_header: str | None) -> tuple[dict | None, int, str]:
-        """One grounding read from the twin. (doc, status, detail).
-
-        The caller's bearer rides along (same credential story as the
-        forward path): the standalone twin re-verifies it, the deployed
-        twin trusts the edge. A non-200 answer is returned, not raised —
-        the caller decides which routes are essential and which are
-        honest gaps.
-        """
-        status, body, _ = forward(self.upstream, "GET", path,
-                                  None, auth_header)
-        if status != 200:
-            try:
-                detail = json.loads(body).get("detail", str(body)[:200])
-            except (json.JSONDecodeError, AttributeError):
-                detail = str(body)[:200]
-            return None, status, detail
-        try:
-            doc = json.loads(body)
-        except json.JSONDecodeError as exc:
-            return None, 502, f"the twin's {path} answer was not JSON: {exc}"
-        if not isinstance(doc, dict):
-            return None, 502, f"the twin's {path} answer was not an object"
-        return doc, 200, ""
-
     def _answer_ask(self, question: str,
                     auth_header: str | None) -> tuple[int, dict]:
-        """Ground, ask, validate, answer. (status, payload).
+        """Hand the ask to the injected tool. (status, payload).
 
-        The whole O5 contract in one place: grounding from the twin is
-        essential (events or the answer is a 502), findings and kpis are
-        honest gaps (the bundle names them), the model's citations are
-        validated against the REAL log, and an answer with no resolving
-        citation is flagged ungrounded — the UI must render it as such,
-        never as a cited claim.
+        m9 Q1: the tool owns the WHOLE grounded ask — grounding from
+        the twin, the model call, citation validation all live THERE.
+        The gateway owns only the decision (decide(): authn, authz,
+        body shape), the twin bearer swap above, and this hand-off.
+        The grounding reads (and the 502-never-guess contract they
+        carry) moved with the tool; the handler's payload handling is
+        unchanged because the tool answers in the SAME shape this
+        method always returned.
+
+        No tool injected (the standalone m6 CLI carries none) -> 503
+        by name: the edge never guesses, and never answers what it
+        cannot ground.
         """
-        events_doc, status, detail = self._twin_json("/v1/events?limit=1000",
-                                                     auth_header)
-        if events_doc is None:
-            return 502, {"error": "bad gateway",
-                         "detail": f"grounding failed — the events route "
-                                   f"did not answer: {detail}"}
-        findings_doc, _, _ = self._twin_json("/v1/findings", auth_header)
-        if findings_doc is None:
-            # The findings route failing is a GAP, not a refusal: the
-            # bundle says so (an empty findings lane renders its own
-            # note). Only the events route is essential to grounding.
-            findings_doc = {"findings": [],
-                            "note": f"the findings route did not answer "
-                                    f"({detail}) — the lane is unknown, "
-                                    f"not empty"}
-        kpis_doc, _, _ = self._twin_json("/v1/kpis", auth_header)
-
-        try:
-            bundle = build_grounding(events_doc, findings_doc, kpis_doc)
-            answer = llm_answer(self.llm_url, self.llm_model,
-                                ASK_SYSTEM_PROMPT,
-                                build_ask_prompt(bundle, question))
-        except AskError as exc:
-            return 502, {"error": "bad gateway", "detail": str(exc)}
-
-        known_ids = {str(e.get("event_id")) for e in events_doc.get("events", [])
-                     if isinstance(e, dict) and e.get("event_id")}
-        cited = extract_citations(answer)
-        valid, unknown = validate_citations(cited, known_ids)
-        return 200, {
-            "answer": answer,
-            "citations": valid,
-            "unknown_citations": unknown,
-            "ungrounded": len(valid) == 0,
-            "model": self.llm_model,
-            "grounded_on": {
-                "events": len(events_doc.get("events", [])),
-                "findings": len(findings_doc.get("findings", [])
-                              if isinstance(findings_doc.get("findings"), list)
-                              else []),
-            },
-        }
+        if self.ask_tool is None:
+            return 503, {"error": "unavailable",
+                         "detail": "the grounded ask is not wired — no "
+                                   "ask tool injected (the standalone "
+                                   "gateway carries none); run the m9 "
+                                   "stack, or inject one via "
+                                   "gateway.serve(ask_tool=...)"}
+        return self.ask_tool.answer(question, auth_header)
 
     def _serve_sim_events(self, scenario: str | None,
                           query: str) -> tuple[int, dict]:
@@ -2991,11 +2951,16 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
           store: object | None = None,
           sessions: object | None = None,
           credentials_path: str | Path | None = None,
-          live: object | None = None) -> ThreadingHTTPServer:
+          live: object | None = None,
+          ask_tool: object | None = None) -> ThreadingHTTPServer:
     _GatewayHandler.policies = policies
     _GatewayHandler.tokens = tokens
     _GatewayHandler.upstream = upstream
     _GatewayHandler.audit_path = Path(audit_path) if audit_path else None
+    # m9 Q1: llm_url/llm_model still ride this surface (m8's stack
+    # passes them; the CLI still accepts them), but the gateway no
+    # longer calls the model itself — the injected ask tool owns the
+    # model call and carries these as per-call data.
     _GatewayHandler.llm_url = llm_url
     _GatewayHandler.llm_model = llm_model
     _GatewayHandler.sim_root = Path(sim_root) if sim_root else None
@@ -3018,6 +2983,11 @@ def serve(policies: dict, tokens: dict[str, str], upstream: str,
     # m8 T2: the live hub, INJECTED — same discipline again. None =
     # the live lane answers 503 by name (nothing to stream).
     _GatewayHandler.live = live
+    # m9 Q1: the grounded-ask tool, INJECTED — same discipline again.
+    # The tool owns the WHOLE ask (grounding reads, model call,
+    # citation validation). None = the ask lane answers 503 by name:
+    # the edge never guesses without its tool.
+    _GatewayHandler.ask_tool = ask_tool
     server = ThreadingHTTPServer((host, port), _GatewayHandler)
     return server
 
@@ -3048,8 +3018,10 @@ def main(argv: list[str] | None = None) -> int:
                              "refuses to record what it cannot write")
     parser.add_argument("--llm-url", default=LLM_URL_DEFAULT,
                         help="the local model's OpenAI-shaped base URL "
-                             "(O5: the grounded ask; default "
-                             f"{LLM_URL_DEFAULT})")
+                             "(O5). m9 Q1: the ask tool owns the model "
+                             "call — the standalone gateway answers "
+                             "/v1/ask 503 by name; this flag is kept "
+                             "for serve()'s call surface")
     parser.add_argument("--llm-model", default=LLM_MODEL_DEFAULT,
                         help="the model name to ask (O5; default "
                              f"{LLM_MODEL_DEFAULT})")

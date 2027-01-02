@@ -1,0 +1,17 @@
+# Dashboards-as-code provider: Grafana loads the JSON in the mounted
+# directory at startup and on interval. The dashboard is a repo artifact —
+# reviewed, diffable, versioned — never hand-built in the UI and lost on
+# recreate. allowUiUpdates is false ON PURPOSE: edits made in the browser
+# are not the source of truth; the JSON in the repo is.
+apiVersion: 1
+providers:
+  - name: twin
+    orgId: 1
+    folder: ""
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /opt/grafana/dashboards
+      foldersFromFilesStructure: false

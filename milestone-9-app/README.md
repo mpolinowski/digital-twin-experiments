@@ -125,9 +125,136 @@ pinned in `tests/test_t4_templates.py` as a fact about the wire.
   the new DESCRIPTION of the same facts, and the camera/temp/vibration
   readouts re-render byte-identically.
 
+## How to run
+
+With the gates in: `run/dev.sh` brings up the container stack — Timescale
+(host :5436), the hardened broker (host :18884, anonymous refused), a
+one-shot migrate that seeds the schema, the twin (internal :8799), the
+gateway (the only public twin surface, 127.0.0.1:8798), the sim, the web
+surface, and Grafana (127.0.0.1:8801). Every bind is loopback-only and
+every port is an `.env` knob (`PG_HOST_PORT` and friends) — the script
+checks and echoes the SAME knobs compose interpolates, so the preflight
+and the up-banner never lie about where things live. The browser's front
+door is **http://127.0.0.1:8802** — not 8800, which the Langfuse stack
+(a separate compose) holds for its own web. Broker/session config rides
+`.env.example` (placeholders only; live values in the gitignored `.env`,
+never in git). The store is Timescale, not a file: `run/dev.sh --down`
+keeps the volumes (the store is the plant's memory); the `down -v` it
+prints on the way out drops them, and the next up rebuilds via migrate.
+
+**Login — the roster starts empty, on purpose.** The seed roster carries
+no names ("names are the operator's, not ours") and nothing bootstraps
+one, so a fresh stack answers `no roster user` to every attempt — that
+is the gate working, not a misconfiguration. The UI's users menu manages
+names only AFTER someone can log in, so the FIRST name comes through the
+write:users lane:
+
+    curl -X POST http://127.0.0.1:8798/v1/users \
+      -H "Authorization: Bearer local-dev-token-ops" \
+      -H 'Content-Type: application/json' \
+      -d '{"action": "add", "username": "dev", "level": "engineer",
+           "subject": "ops", "base_version": 1,
+           "password": "local-dev-password"}'
+
+Two shapes trip people up: the bearer is the TOKEN alone — `subject:token`
+is the env-list shape, not the wire shape — and `base_version` is the
+users doc's version you just read (the seed IS version 1). The roster
+record lands in the audit lane; the password lands ONLY in the
+credentials sidecar (`/data/state/credentials.json`) as a scrypt hash —
+never in the lane, the store, or any log. Then **`dev` /
+`local-dev-password`** logs in (engineer, bound to ops) — a loopback
+placeholder like the dev tokens, never a secret. Proven end-to-end
+2027-01-02: lane → 201, login → 200, session token in hand.
+
+## The grounded Ask — a tool boundary, and its Langfuse mirror
+
+The Twin answers an operator's question about the Food Processing Plant
+— *"any open findings, and what is the latest packing event?"* — from
+the twin's own events, findings and KPIs, with citations back to real
+event ids. That grounded ask (`POST /v1/ask`) now runs **behind a tool
+boundary**, and every ask is **mirrored to Langfuse**.
+
+### Why a tool boundary
+
+A later milestone has to **secure** the model call — policy, budget,
+audit between the twin and the model. That seam only exists if the call
+sits behind a named interface the gateway reaches through, not inline in
+the gateway's source. So a new module, `ask_tool.py`, owns the **whole**
+grounded ask: grounding reads → model call → citation validation. The
+gateway's `_answer_ask` does one thing — hand the ask to the injected
+tool — and **no tool injected is a named 503**, never a guess.
+
+The tool is a hand-rolled **stdio MCP server** (JSON-RPC 2.0, protocol
+`2024-11-05`, stdlib only) exposing one tool, `grounded_ask(question)`.
+It is **ungated** — the AST whitelist scans `gateway.py` + `consumer.py`
+and nothing else, so the gateway stays stdlib-only while the tool
+carries the subprocess/JSON-RPC machinery. It is injected from
+`stack.py`, never imported into the gateway.
+
+**The contract did not move, only the owner.** The 502-never-guess rule
+(a grounding failure is a 502, never a guessed answer), the citation
+validation, and every error string are test-pinned and unchanged; the
+tool answers in the exact payload shape the gateway always returned.
+
+### The Langfuse mirror (fail-soft, no image change)
+
+One ask = one trace: a root `grounded_ask` span plus three children —
+`grounding`, `model_call` (a generation carrying the prompt and the
+answer), `citation_validation`. It is **stdlib OTLP-JSON** — no SDK, no
+exporter package, no image change — POSTed to Langfuse's OTLP traces
+endpoint (`/api/public/otel/v1/traces`) with Basic auth from the
+`LANGFUSE_*` keys (in `.env`; inert placeholders in `.env.example`).
+**Fail-soft by construction:**
+exports are fire-and-forget on daemon threads, the first failure is
+named to stderr and then quiet — an ask never waits on, or fails because
+of, its own mirror. **Keys ride only in the Authorization header; no
+credential ever lands in a trace.**
+
+One gotcha worth knowing: under Langfuse v4's `events_only` write mode a
+trace's input/output are read off its **root observation** row, not the
+canonical `langfuse.trace.*` pair — so the root span carries both
+families, or the UI shows an empty ask. It is pinned in `ask_tool.py`.
+
+### Seeing it
+
+Bring the stack up (`./run/dev.sh`), ask a question through the surface
+(or `curl` the edge), then open the trace in Langfuse. The gate and the
+live `POST /v1/ask` are the mechanical proof; the visual look in the
+Langfuse UI was Mike's (D10 — discharged 2027-01-02, shots below). The
+full evidence is `MISSION.md`'s verification-log row "Ask tool +
+Langfuse (post-Exit)".
+
+## Shots from the run
+
+*Mike's own screenshots — the run never regenerates them (D2's rule,
+inherited). The Twin UI's front door is `127.0.0.1:8802` (8800 belongs
+to Langfuse's web, D6).*
+
+![The compose stack, whole — twin, gateway, sim, web, Timescale, broker and Grafana, with the Langfuse side (web, worker, ClickHouse, Postgres, Redis, MinIO) beside them; every container Up and healthy](./assets/milestone-9-docker-deploy.png)
+
+![The Grafana dashboard with data — live telemetry per device+metric, 1-hour aggregates across 24h, and the per-bucket detail table, all read through the read-only twin_ro role](./assets/milestone-9-grafana-dashboard.png)
+
+![The grounded ask answered — "Any open findings, and what is the latest packing event?" comes back with FND-TL-001 named open (nothing in the 263 events resolves it), the bundle's own gaps stated plainly (no telemetry_read details in it), and the latest packing pinned to EV-000246 at 08:37:00 — the answer cites, or it doesn't render](./assets/milestone-9-ask-popup.png)
+
+![The never-guess contract rendered — "What is the current temperature in the PACKING room?" comes back "I can't answer that one from this bundle — there is no temperature data in it": the refusal names what the log actually covers, the specific gap (the telemetry_read payloads are absent), and the one plausible lead (FND-TL-001's transport outage) — a refusal is information, not an outage](./assets/milestone-9-ask-popup-never-guess.png)
+
+![The Langfuse tracing list — every grounded ask lands as a trace with its spans, input, output and metadata; the mirror the ask tool writes is fail-soft, and the list shows it landed](./assets/milestone-9-langfuse-tracing.png)
+
+![One ask, open — the 4-span tree (grounding, the generation, citation validation) with the question in and the grounded answer out; the answer names its own caveats (stale timestamp, no lifecycle event) because the edge grounds, never guesses](./assets/milestone-9-langfuse-tracing-details.png)
+
+![The ask's latency shape in Langfuse's own dashboards — P95 ~8.7s per trace, the model call dominating while grounding runs in 0.02s](./assets/milestone-9-langfuse-dashboard-latency.png)
+
+![The engine behind the model call — strata monitor: decode 152 tok/s, prefill 3,769 tok/s; the bridge the tool's llm_answer rides](./assets/milestone-9-strata-monitor.png)
+
 ## Status
 
 Gates close against `MISSION.md`'s verification log — mechanically,
-or with Mike's sign-off, never self-certified. T1–T4 closed
-mechanically (sign-off deferred); T5 (dynamic onboarding) and T6
-(observability + recovery) follow.
+or with Mike's sign-off, never self-certified. **T1–T6, the Exit, and
+the post-Exit rows are signed off (Mike, 2027-01-02)** — every row
+closed mechanically first, then re-read at sign-off; the evidence
+stands, nothing erased. What sign-off does NOT answer stays open as
+named seams: D3 (invoice/bill source) · D4 (ack-triggers-mitigation) ·
+D5 (broker certificates) · D7 (retention numbers before `--apply`) ·
+D8 (Timescale image re-pin once Docker Hub recovers). The grounded-ask
+tool boundary + Langfuse mirror and the stack-usability fixes ride the
+same sign-off — see MISSION.md's verification log and the section above.

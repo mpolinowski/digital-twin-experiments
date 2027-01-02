@@ -190,10 +190,12 @@ def pg_dsn():
                     ).format(psycopg.sql.Identifier(dbname)))
     except psycopg.Error as exc:
         pytest.skip(
-            f"store tests need the PG/Timescale stack: cannot reach "
-            f"{dsn} ({exc.__class__.__name__}: {exc}) — bring it up "
-            f"(docker compose up -d timescale) or set ${DSN_ENV}; "
-            f"nothing here skips silently")
+            f"store tests need the PG/Timescale test substrate: cannot "
+            f"reach {dsn} ({exc.__class__.__name__}: {exc}) — bring the "
+            f"5433 test store up (the docker run command is pinned in "
+            f"deploy/compose.yaml's timescale ports comment) or set "
+            f"${DSN_ENV} to a reachable store; nothing here skips "
+            f"silently")
     return dsn
 
 

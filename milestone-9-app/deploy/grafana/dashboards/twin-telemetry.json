@@ -1,0 +1,63 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 0,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "postgres", "uid": "twin-tsdb" },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT device_id, metric, value, ts FROM readings_latest ORDER BY ts DESC LIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "title": "Live telemetry — latest reading per device+metric",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "postgres", "uid": "twin-tsdb" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        {
+          "format": "time_series",
+          "rawSql": "SELECT bucket AS \"time\", avg_value AS \"value\", metric FROM readings_1h WHERE $__timeFilter(bucket) ORDER BY bucket",
+          "refId": "A"
+        }
+      ],
+      "title": "History — 1-hour aggregates (all metrics)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "postgres", "uid": "twin-tsdb" },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 9 },
+      "id": 3,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT device_id, metric, count(*) AS n, min_value, max_value, avg_value, last_value FROM readings_1h WHERE $__timeFilter(bucket) GROUP BY device_id, metric, min_value, max_value, avg_value, last_value, bucket ORDER BY bucket DESC LIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "title": "Aggregate detail — 1h buckets (device x metric)",
+      "type": "table"
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": ["twin", "telemetry", "food-processing-plant"],
+  "templating": { "list": [] },
+  "time": { "from": "now-24h", "to": "now" },
+  "title": "Food Processing Plant — Telemetry & History",
+  "uid": "twin-telemetry",
+  "version": 0
+}

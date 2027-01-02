@@ -34,6 +34,7 @@ from pathlib import Path
 from milestone_6_app.deploy.gateway import gateway
 from milestone_6_app.observability import setup_telemetry
 
+from milestone_9_app.ask_tool import AskToolClient
 from milestone_9_app.bridge import MqttBridge
 from milestone_9_app.config import ConfigError, load_mqtt_config
 from milestone_9_app.live import LiveHub
@@ -75,9 +76,13 @@ def main(argv: list[str] | None = None) -> int:
                              "/v1/findings. Default: NOT CONFIGURED — "
                              "the bridge names the omission (compose "
                              "passes /data/state/findings.jsonl)")
-    parser.add_argument("--llm-url", default=gateway.LLM_URL_DEFAULT,
+    parser.add_argument("--llm-url",
+                        default=os.environ.get("TWIN_LLM_URL",
+                                               gateway.LLM_URL_DEFAULT),
                         help="the local model's OpenAI-shaped base URL "
-                             "(O5)")
+                             "(O5). Env TWIN_LLM_URL is the deployment "
+                             "knob: the gateway runs in a container, so "
+                             "the host's loopback is NOT its loopback")
     parser.add_argument("--llm-model", default=gateway.LLM_MODEL_DEFAULT,
                         help="the model name to ask (O5)")
     parser.add_argument("--sim-root", default=None,
@@ -196,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
 
     hub: LiveHub | None = None
     bridge: MqttBridge | None = None
+    ask_client: AskToolClient | None = None
     try:
         if mqtt_config is not None:
             hub = LiveHub()
@@ -211,6 +217,25 @@ def main(argv: list[str] | None = None) -> int:
                       f"unreachable at startup: {exc}", file=sys.stderr)
                 return 1
 
+        # The grounded-ask tool (m9 Q1): the WHOLE ask — grounding
+        # reads, model call, citation validation — lives in a stdio MCP
+        # child this process spawns and injects. A child that cannot
+        # spawn (or will not hand-shake) is a NAMED REFUSAL here: the
+        # stack's ask lane is configured or it is not, and a broken
+        # deployment must not hide behind honest-but-useless 502s. A
+        # child that dies LATER is a per-request 502 (the client
+        # answers in the gateway's shape, never raising) — the edge
+        # that serves everything else does not crash with it.
+        ask_client = AskToolClient(twin_base_url=args.upstream,
+                                   llm_url=args.llm_url,
+                                   llm_model=args.llm_model)
+        try:
+            ask_client.start()
+        except (OSError, RuntimeError) as exc:
+            print(f"refused to serve: the grounded-ask tool could not "
+                  f"start: {exc}", file=sys.stderr)
+            return 1
+
         server = gateway.serve(policies, tokens, args.upstream,
                                host=args.host, port=args.port,
                                audit_path=args.audit_log,
@@ -219,7 +244,8 @@ def main(argv: list[str] | None = None) -> int:
                                sim_root=args.sim_root,
                                store=store, sessions=sessions,
                                credentials_path=credentials_path,
-                               live=hub if bridge is not None else None)
+                               live=hub if bridge is not None else None,
+                               ask_tool=ask_client)
         lane = (f"live lane on {mqtt_config.describe()}"
                 if bridge is not None else
                 "live lane NOT CONFIGURED (no MQTT config — /v1/live "
@@ -230,7 +256,8 @@ def main(argv: list[str] | None = None) -> int:
               f"live-store mirror on {dsn_handle(dsn)}, "
               f"credential sidecar on "
               f"{credentials_path}, session layer (login/logout/me) "
-              f"on /v1/auth/, {lane}", file=sys.stderr)
+              f"on /v1/auth/, ask tool {ask_client.describe()} (m9 Q1), "
+              f"{lane}", file=sys.stderr)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -243,12 +270,15 @@ def main(argv: list[str] | None = None) -> int:
                       f"{json.dumps(bridge.summary(), sort_keys=True)}",
                       file=sys.stderr)
     finally:
-        # The final dump, then the providers close (m6's CLI does the
-        # same dance on the way out): the console exporters print what
-        # the lane recorded — on the flush timer AND on the way down.
-        # Every exit path (served, interrupted, refused) pays for its
-        # own telemetry; a refused startup flushes nothing and closes
-        # everything, never silently.
+        # The ask tool goes down with the edge that spawned it (the
+        # child outlives nothing it serves). Then the final dump, and
+        # the providers close (m6's CLI does the same dance on the way
+        # out): the console exporters print what the lane recorded — on
+        # the flush timer AND on the way down. Every exit path (served,
+        # interrupted, refused) pays for its own telemetry; a refused
+        # startup flushes nothing and closes everything, never silently.
+        if ask_client is not None:
+            ask_client.close()
         meter_provider.force_flush()
         tracer_provider.shutdown()
         meter_provider.shutdown()

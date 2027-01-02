@@ -1,0 +1,30 @@
+# Datasource TEMPLATE — the twin_ro read-only role against TimescaleDB.
+# Placeholder tokens are substituted at container
+# startup (deploy/grafana/start.sh) from the .env-fed environment. This
+# file is never committed with a real password; the placeholder is inert
+# until the stack templates it. twin_ro is SELECT-only on the store, so
+# this datasource can read telemetry + history but can never write.
+apiVersion: 1
+datasources:
+  - name: TimescaleDB
+    type: postgres
+    uid: twin-tsdb
+    access: proxy
+    url: timescale:5432
+    user: twin_ro
+    secureJsonData:
+      password: __TWIN_RO_PASSWORD__
+    jsonData:
+      # Grafana >= 12.2 IGNORES a top-level `database:` key when
+      # connecting (grafana/grafana#112418) — the runtime reads it from
+      # jsonData or every panel dies with "no default database". So the
+      # database lives HERE, nowhere else.
+      database: __PG_DB__
+      sslmode: disable
+      postgresVersion: 1800
+      maxOpenConns: 5
+      maxIdleConns: 2
+      connMaxLifetime: 14400
+    isDefault: true
+    editable: false
+    readOnly: true

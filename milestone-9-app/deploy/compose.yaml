@@ -23,11 +23,12 @@
 #     the gateway healthy; the sim needs the gateway's lane ANSWERING
 #     (wait-lane.py — the NBIRTH-lost race, m8's documented coin toss);
 #   - resource limits + bounded logs + cap_drop ALL / no-new-privileges
-#     wherever the service allows — TWO NAMED exceptions carry root
-#     entrypoints that need caps to init and then drop (timescale: the
-#     stock postgres entrypoint + gosu; broker: the passwd/cert
-#     generator); web keeps the drop and re-adds exactly the four caps
-#     nginx's privilege model needs (its block names them);
+#     wherever the service allows — ONE NAMED exception carries a root
+#     entrypoint that needs caps to init and then drop (timescale: the
+#     stock postgres entrypoint + gosu); the broker runs as the
+#     unprivileged mosquitto user (official image) and keeps the drop;
+#     web keeps the drop and re-adds exactly the four caps nginx's
+#     privilege model needs (its block names them);
 #   - loopback binds for EVERY published port — dev stack; LAN exposure
 #     is the deliberate TLS seam, named not built;
 #   - the canonical log mounts READ-ONLY: the stack serves the plant,
@@ -36,13 +37,19 @@
 #
 # Lanes the stack deliberately does NOT feed (named, honest — each
 # answers 503/degrades BY NAME, never a silent empty doc):
-#   --sim-root    m5's run artifacts are untracked; a clean clone has
-#                 nothing to serve (O6's lane answers 503 by name);
 #   --energy-log  m4's run artifact, uncommitted; the KPI energy section
 #                 degrades to unavailable (no stream, no number);
 #   --live-log    m9's live telemetry rides the bridge into the STORE —
-#                 the canonical log is history, never a live lane;
-#   grafana       D6, DEFERRED (Mike, 2027-01-01) — the seam below.
+#                 the canonical log is history, never a live lane.
+#
+# The sim lane IS fed — conditionally, and named: the gateway takes
+# m5's run artifacts through a read-only mount of the m5 root
+# (--sim-root /opt/sim-root, see the gateway service). The artifacts
+# are UNTRACKED (gitignored), so a clean clone's mount carries no
+# sim-run/ and O6's lane answers 503 BY NAME there — the same honest
+# refusal as an unconfigured gateway, no crash, no silent empty doc.
+# Hosts that carry the m5 artifacts get the working lane, no compose
+# edit and no rebuild.
 
 name: m9-twin
 
@@ -95,8 +102,16 @@ services:
       POSTGRES_DB: ${PG_DB:?set PG_DB in .env}
     ports:
       # Loopback-only. 5432 belongs to the host's own postgres; 5433 is
-      # the dev container's (the test suite's substrate). The stack's
-      # operator handle lives on 5436 — psql in from there.
+      # the test suite's substrate — a SEPARATE container, not this one
+      # (this service's host handle is 5436). If the suite skips ~109
+      # store tests, bring the substrate up:
+      #   docker run -d --name m9-test-pg --restart unless-stopped \
+      #     -p 127.0.0.1:5433:5432 \
+      #     -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
+      #     m9-timescale:dev -c shared_preload_libraries=timescaledb
+      # The restart policy is pinned on purpose — the container once died
+      # with a host restart and silently cost the gate 109 tests. The
+      # stack's operator handle lives on 5436 — psql in from there.
       - "127.0.0.1:${PG_HOST_PORT:-5436}:5432"
     volumes:
       - timescale-data:/var/lib/postgresql/data
@@ -116,10 +131,8 @@ services:
     <<: *logging
 
   broker:
-    build:
-      context: .
-      dockerfile: broker.Dockerfile
-    image: m9-broker:dev
+    image: eclipse-mosquitto:2-openssl
+    user: mosquitto
     environment:
       # The SAME knobs the gateway/sim's load_mqtt_config() reads — one
       # credential, both sides. The entrypoint generates the password
@@ -127,19 +140,22 @@ services:
       MQTT_USER: ${MQTT_USER:?set MQTT_USER in .env}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD in .env}
     volumes:
-      - ./mosquitto.conf:/mosquitto.conf:ro
-      # The dev self-signed certs: GENERATED at startup (broker-entrypoint.py)
-      # into this gitignored dir. A restart reuses them; a clean clone
-      # regenerates. The real-device CA/cert trust story is NAMED, not
-      # built — real certificates are Mike's infrastructure.
-      - ./tls:/tls
+      # The repo's config, mounted at the image's own config path. The
+      # TLS listener is GONE: the image ships no openssl to generate the
+      # dev cert, and nothing in the stack rode it — named future work.
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
     ports:
       # 18883 is the laptop dev broker's; the stack's wire lives on
-      # 18884. The TLS listener (8883 -> 18885) proves the seam works;
-      # nothing in the stack rides it (loopback plaintext + creds is the
-      # honest dev shape).
+      # 18884. Loopback plaintext + credentials is the honest dev shape.
       - "127.0.0.1:${BROKER_HOST_PORT:-18884}:1883"
-      - "127.0.0.1:${BROKER_TLS_HOST_PORT:-18885}:8883"
+    # Generate the password file from the env creds, then exec mosquitto.
+    # (The image's entrypoint chowns /mosquitto only when root; as the
+    # mosquitto user it just execs this.) mosquitto_passwd -b -c writes a
+    # fresh file every startup — ephemeral, regenerated, never stored.
+    command:
+      - sh
+      - -c
+      - mosquitto_passwd -b -c /mosquitto/config/mosquitto.passwd "$$MQTT_USER" "$$MQTT_PASSWORD" && exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf
     healthcheck:
       # Authenticated ON PURPOSE: the probe carries the real credential —
       # a broker that answers the healthcheck is a broker that works.
@@ -150,15 +166,11 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     cpus: 0.5
-    # NO cap_drop — the NAMED exception, same class as timescale above:
-    # the root entrypoint (broker-entrypoint.py) generates the password
-    # file + dev TLS certs, then drops to the mosquitto user; that init
-    # needs DAC_OVERRIDE/CHOWN/SETUID/SETGID, which cap_drop ALL strips
-    # (the first live drill caught it: "Permission denied" writing the
-    # passwd file — the offline smoke test ran with default caps and
-    # never saw it). The mosquitto daemon itself runs UNPRIVILEGED: the
-    # root caps do not survive the setuid drop, and no-new-privileges
-    # holds (the drop is a privilege LOSS, which NNP permits).
+    # cap_drop ALL is BACK (the old self-built broker's named exception is
+    # retired): the container runs as the unprivileged mosquitto user, the
+    # password file is written by its owner, and :1883 is unprivileged —
+    # no root init, no caps needed.
+    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     <<: *logging
 
@@ -293,10 +305,32 @@ services:
       # reader interval is deliberately long for short runs; a server
       # owns its own cadence). OTLP is the named swap — m6's module.
       M9_TELEMETRY_FLUSH_S: ${M9_TELEMETRY_FLUSH_S:-60}
+      # O5's grounded Ask names its model now that Mike's infra provides
+      # one (strata-bridge). The gateway runs in a container, so the
+      # host's 127.0.0.1 is NOT its loopback — the seam is
+      # host.docker.internal (extra_hosts below), which the host-side
+      # relay forwards to strata-bridge's 127.0.0.1:18600. stack.py
+      # reads TWIN_LLM_URL as the --llm-url deployment knob.
+      TWIN_LLM_URL: http://host.docker.internal:18600
+      # The ask tool's Langfuse trace mirror (m9 Q2, Option A(b)):
+      # stdlib OTLP-JSON POSTs, fail-soft — missing keys mean tracing
+      # OFF (named at startup), an unreachable Langfuse never touches
+      # an ask. The BASE URL is container ADDRESSING: .env's
+      # localhost:3000 is the host's view of Langfuse and wrong in
+      # here; host.docker.internal:3000 (extra_hosts below) is the
+      # container's. The keys themselves are never hardcoded.
+      LANGFUSE_BASE_URL: http://host.docker.internal:3000
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
     ports:
       # Loopback-only: dev stack. Off-machine exposure is the deliberate
       # TLS+creds seam, named not built.
       - "127.0.0.1:${GATEWAY_HOST_PORT:-8798}:8798"
+    # The model-call host seam: host.docker.internal resolves to the
+    # docker bridge gateway, which the host-side relay forwards to
+    # strata-bridge on the host's loopback. LAN-unreachable by design.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command:
       - m9-gateway
       - --upstream
@@ -320,12 +354,21 @@ services:
       # same shared state volume as the credentials.
       - --findings
       - /data/state/findings.jsonl
-      # NAMED omissions: --sim-root (m5 artifacts untracked — the sim
-      # lane answers 503 by name), --llm-url (O5's local model — the
-      # default stands until Mike's infra names one).
+      # The sim lane (O6): m5's run artifacts ride the read-only mount
+      # below. They are UNTRACKED (gitignored), so a clean clone's mount
+      # carries no sim-run/ and the lane answers 503 BY NAME — the
+      # documented clean-clone behavior, never a crash, never a silent
+      # empty doc. Hosts with the artifacts get the working lane.
+      # --llm-url is no longer omitted: it is named via TWIN_LLM_URL
+      # above (stack.py's env knob), pointed at the host-side relay.
+      - --sim-root
+      - /opt/sim-root
     volumes:
       - lanes:/data/lanes
       - twin-state:/data/state
+      # The sim lane's artifacts: read-only, repo-side, UNTRACKED —
+      # absent on a clean clone, which the gateway answers 503 by name.
+      - ../../milestone-5-app:/opt/sim-root:ro
     healthcheck:
       # Authenticated ON PURPOSE — this probe proves the WHOLE path:
       # gateway authn -> policy -> forward -> twin -> response. If it is
@@ -429,23 +472,65 @@ services:
       - /tmp
     <<: *logging
 
-  # --- The observability seam (D6, DEFERRED — Mike, 2027-01-01) -----------
-  # grafana joins at the later attach step; this seam exists so adding it
-  # never means rediscovery. What it will need, named:
-  #   - the grafana image + a loopback bind (127.0.0.1:3000 or wherever
-  #     Mike's infra wants it),
-  #   - the store as its data source (postgresql @ timescale:5432),
-  #   - the continuous aggregates T1 built — the caggs ARE the
-  #     dashboards' substrate (and the apache-only image physically
-  #     lacks them: T1's D8),
-  #   - m6's hardening block, lifted verbatim,
-  #   - NO public surface of its own until the attach step says so.
-  # Until then the API seam is PREPARED: every number a dashboard would
-  # ask for is already served on /v1/ — and queryable straight against
-  # the store. The compose file carries the seam; the stack ships
-  # without it.
+  grafana:
+    # The observability surface (D6 — discharged 2027-01-02, superseding
+    # the 2027-01-01 deferral). Dashboard-as-code: provisioned from the
+    # repo, pointed at the store through the READ-ONLY twin_ro role — the
+    # API seam T3 built, consumed by a second consumer with ZERO backend
+    # change. The caggs T1 built are the dashboards' substrate. Loopback
+    # bind: no public surface until the attach step says so.
+    image: grafana/grafana:13.0-slim
+    depends_on:
+      timescale:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      # The twin_ro password + DB name, templated into the datasource by
+      # start.sh at startup (never committed — the provisioning YAML
+      # carries inert placeholders). TWIN_RO_PASSWORD is alphanumeric-only
+      # by contract, so the sed substitution is safe.
+      TWIN_RO_PASSWORD: ${TWIN_RO_PASSWORD}
+      PG_DB: ${PG_DB:-twin}
+      # Dev-stack admin (explicit so .env can override without a rebuild).
+      # Sign-up off: the stack has one user.
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      # Loopback-only: dev stack. The browser's front door for the
+      # dashboards. Off-machine exposure is the deliberate seam.
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-8801}:3000"
+    volumes:
+      # Dashboards-as-code, mounted READ-ONLY: a dashboard is a reviewed,
+      # diffable artifact like every other in the repo — never hand-built
+      # in the UI and lost on recreate. start.sh templates the datasource
+      # into Grafana's provisioning path; the JSON is served as-is.
+      - ./grafana/provisioning:/etc/grafana/provisioning-src:ro
+      - ./grafana/dashboards:/opt/grafana/dashboards:ro
+      - ./grafana/start.sh:/opt/grafana/start.sh:ro
+      # Grafana's sqlite (users, prefs, dashboard versions) — the only
+      # writable state; survives a recreate.
+      - grafana-data:/var/lib/grafana
+    # Override the image entrypoint: template the datasource, then exec
+    # the image's own /run.sh. Runs as the unprivileged grafana user.
+    entrypoint: ["/bin/sh", "/opt/grafana/start.sh"]
+    healthcheck:
+      # The surface answers. /api/health is Grafana's own liveness.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    <<: *logging
 
 volumes:
   timescale-data:
   twin-state:
   lanes:
+  grafana-data:
