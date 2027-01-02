@@ -21,10 +21,16 @@ this registry is the session/authn layer on top of it:
 - ``revoke_for_user`` — the roster moves, the sessions die with it:
                 remove/rename tombstones every live token under the
                 affected username (the closed seam, below).
-- ``lockout`` — the Engineer-protection rule (Mike-approved scope
-                addition): removing the LAST engineer-level user is
+- ``lockout`` — the configure-rung-protection rule (Mike-approved scope
+                addition, extended 2027-01-02 when signup made the first
+                user a full-rung super admin): removing the LAST
+                configure-rung-or-above user (engineer, or full) is
                 refused by name. The stack must never lose its only
-                configure-rung person.
+                configure-rung person — the ladder's inclusion chain
+                (roles.ts) says a higher rung carries the lower, so a
+                rule that guards the last engineer but lets the last
+                full user delete themselves strands the stack just as
+                well.
 
 In-memory BY DECISION, and the limit is named: sessions die with the
 gateway (every restart re-logs-in). Production session persistence is a
@@ -78,10 +84,17 @@ import time
 from datetime import datetime, timezone
 
 # The ladder's configure rung (roles.ts: engineer -> Configure). The
-# lockout rule protects this level by NAME — the roster vocabulary is
+# lockout rule protects this rung by NAME — the roster vocabulary is
 # data ("level is recorded as given"), but the protection is the edge's
 # own rule, and "engineer" is the name the whole repo uses for it.
 ENGINEER_LEVEL = "engineer"
+
+# The protected levels: the configure rung AND ABOVE. "full" joined when
+# signup (Mike's 2027-01-02 ruling) made the first user a full-rung
+# super admin — the inclusion chain (roles.ts: a higher rung carries the
+# rungs below it) says the rule's intent ("the stack keeps at least one
+# configure-rung person") covers full exactly as it covers engineer.
+PROTECTED_LEVELS = frozenset((ENGINEER_LEVEL, "full"))
 
 # Token prefix: a reader of the audit log or an access log can tell a
 # session token from a static config token at a glance. Never carries
@@ -295,7 +308,7 @@ class SessionRegistry:
         Returns ``(verdict, detail)``:
         - ``("allow", None)``      — the write cannot strand the stack.
         - ``("refused", detail)``  — named refusal: this is the LAST
-          engineer-level user on the roster.
+          configure-rung-or-above user on the roster.
         - ``("unverifiable", detail)`` — no roster to check against;
           the remove is refused like any unverifiable write (503),
           never allowed blind.
@@ -320,20 +333,20 @@ class SessionRegistry:
                        and u.get("username") == username), None)
         if target is None:
             return "allow", None  # not on the roster — the fold names it
-        if self._level_of(target) != ENGINEER_LEVEL:
+        if self._level_of(target) not in PROTECTED_LEVELS:
             return "allow", None
         others = [u for u in roster
                   if isinstance(u, dict)
                   and u.get("username") != username
-                  and self._level_of(u) == ENGINEER_LEVEL]
+                  and self._level_of(u) in PROTECTED_LEVELS]
         if others:
-            return "allow", None  # another engineer remains — safe
+            return "allow", None  # another configure-rung person remains
         return "refused", (
-            f"refused: {username!r} is the last engineer-level user on "
-            "the roster — the stack must keep at least one "
+            f"refused: {username!r} is the last configure-rung-or-above "
+            "user on the roster — the stack must keep at least one "
             "configure-rung person (the lockout rule). Add another "
-            "engineer first, then remove; the edge records no stranded "
-            "roster")
+            "configure-rung user first, then remove; the edge records "
+            "no stranded roster")
 
     @staticmethod
     def _level_of(user: dict) -> str | None:

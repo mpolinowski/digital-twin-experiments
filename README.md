@@ -911,5 +911,7 @@ run/dev.sh                                     # the whole stack as ONE compose 
 
 The front door is http://127.0.0.1:8802 — not 8800, which the Langfuse
 stack holds for its own web. The roster starts empty on purpose
-("names are the operator's, not ours"); the README names the exact
-first-user curl through the write:users lane.
+("names are the operator's, not ours"): the sign-in card carries a
+sign-up entry for the FIRST user — the edge opens it once, on an empty
+roster, and closes it for good after (Mike's 2027-01-02 ruling) — and
+later names ride the write:users lane, curl and all in the README.

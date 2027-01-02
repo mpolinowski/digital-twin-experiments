@@ -68,6 +68,39 @@ export async function login(username: string, password: string): Promise<Session
   return session;
 }
 
+/** The signup answer: the first user's lane record — the edge lands the
+ * record and answers 201 WITH it. The identity fields are checked the
+ * same way login()'s are: the transport is a boundary, and a malformed
+ * 201 is a named failure, never a success the UI cannot explain. */
+interface SignupResponse {
+  username: string;
+  level: string;
+  subject: string;
+}
+
+/** The signup POST — THE first user's door (Mike's 2027-01-02 ruling).
+ * Fires only while the roster is empty; once the first user exists the
+ * edge refuses with a permanent 403 whose detail IS the message (a
+ * verdict no retry can change — the card renders it verbatim, the same
+ * discipline as every other refusal here). NO session is stored and NO
+ * token rides the answer: the new name bounces to the login card and
+ * proves its own credential. The password is used once — never stored,
+ * logged, or re-sent by this client. */
+export async function signUp(username: string, password: string): Promise<void> {
+  const res = await postJson<SignupResponse>("/v1/auth/signup", {
+    username,
+    password,
+  });
+  for (const field of ["username", "level", "subject"] as const) {
+    const value = res[field];
+    if (typeof value !== "string" || value === "") {
+      throw new Error(
+        `signup answer is malformed — "${field}" is missing or empty`,
+      );
+    }
+  }
+}
+
 /** The logout POST, with three honest arms:
  *   200 — the edge revoked the token; the local store clears.
  *   401 — already dead at the edge (revoked, or the gateway restarted

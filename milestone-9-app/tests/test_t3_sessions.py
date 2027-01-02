@@ -147,6 +147,22 @@ def _login(url: str, username: str, password: str):
         return exc.code, json.loads(exc.read())
 
 
+def _signup(url: str, username: str, password: str):
+    """The first user's door (Mike's 2027-01-02 ruling) — bearer-FREE
+    like login: there is no bearer to answer to yet. The answer is 201
+    with the landed record, or the edge's named refusal."""
+    request = urllib.request.Request(
+        f"{url}/v1/auth/signup", method="POST",
+        data=json.dumps({"username": username,
+                         "password": password}).encode("utf-8"),
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
 def _lane_records(lane: Path) -> list[dict]:
     return [json.loads(line) for line in lane.read_text(encoding="utf-8")
             .splitlines() if line.strip()]
@@ -225,7 +241,7 @@ def test_lockout_removing_the_last_engineer_is_refused_by_name():
         [{"username": "jo", "level": "engineer", "subject": "ops"}],
         {"action": "remove", "username": "jo"})
     assert verdict == "refused"
-    assert "last engineer-level user" in detail and "jo" in detail
+    assert "last configure-rung-or-above user" in detail and "jo" in detail
 
 
 def test_lockout_removing_an_engineer_when_another_remains_allows():
@@ -257,6 +273,41 @@ def test_lockout_padded_engineer_level_does_not_dodge_the_guard():
     roster = [{"username": "jo", "level": " engineer ", "subject": "ops"}]
     verdict, _ = reg.lockout(roster, {"action": "remove", "username": "jo"})
     assert verdict == "refused"
+
+
+def test_lockout_removing_the_last_full_user_is_refused_by_name():
+    # The first user signup creates is a full-rung super admin — the
+    # rule guards the configure rung AND ABOVE, so the last full user
+    # cannot delete themselves and strand the stack's only configure-
+    # rung person
+    reg = _registry(ROSTER)
+    roster = [{"username": "mia", "level": "full", "subject": "ops"}]
+    verdict, detail = reg.lockout(roster, {"action": "remove",
+                                           "username": "mia"})
+    assert verdict == "refused"
+    assert "last configure-rung-or-above user" in detail and "mia" in detail
+
+
+def test_lockout_removing_full_when_an_engineer_remains_allows():
+    # The guard is about the ROSTER, not the level: another
+    # configure-rung person remains, so removing the full user strands
+    # nobody
+    reg = _registry(ROSTER)
+    roster = [{"username": "mia", "level": "full", "subject": "ops"},
+              {"username": "jo", "level": "engineer", "subject": "ops"}]
+    assert reg.lockout(roster, {"action": "remove",
+                                "username": "mia"}) == ("allow", None)
+
+
+def test_lockout_removing_engineer_when_only_full_remains_allows():
+    # The inclusion chain runs downward (roles.ts: a higher rung
+    # carries the rungs below) — a full user IS the configure rung and
+    # above, so the last engineer may go while one remains
+    reg = _registry(ROSTER)
+    roster = [{"username": "mia", "level": "full", "subject": "ops"},
+              {"username": "jo", "level": "engineer", "subject": "ops"}]
+    assert reg.lockout(roster, {"action": "remove",
+                                "username": "jo"}) == ("allow", None)
 
 
 def test_lockout_without_a_roster_is_unverifiable_never_allowed():
@@ -330,7 +381,7 @@ def test_casefolded_level_does_not_dodge_the_lockout_guard():
     # THEN the guard catches it — casefold is part of the vocabulary,
     # the same way strip() is:
     assert verdict == "refused"
-    assert "last engineer-level user" in detail
+    assert "last configure-rung-or-above user" in detail
 
 
 def test_tombstones_older_than_a_lifespan_sweep_to_unknown():
@@ -465,7 +516,8 @@ def test_auth_family_without_a_session_layer_is_503_by_name(policies,
                                                             tokens):
     for path, method in (("/v1/auth/login", "POST"),
                          ("/v1/auth/logout", "POST"),
-                         ("/v1/auth/me", "GET")):
+                         ("/v1/auth/me", "GET"),
+                         ("/v1/auth/signup", "POST")):
         out = gateway.decide(method, None, path, policies, tokens)
         assert out["status"] == 503
         assert "no session layer" in out["payload"]["detail"]
@@ -620,6 +672,187 @@ def test_login_with_an_unreadable_credential_store_is_503(policies,
     # read — same discipline as the blind roster:
     assert out["status"] == 503
     assert "cannot read" in out["payload"]["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 2b. the signup brain — the first user's door (Mike's 2027-01-02 ruling)
+# ---------------------------------------------------------------------------
+# The users doc sits at its seed version on a fresh lane — the record's
+# arithmetic starts there (base 1, version 2).
+SIGNUP_VERSIONS = {"devices": {}, "users": 1, "names": 1}
+
+
+def test_signup_get_is_405_and_a_bad_body_is_400(policies, tokens):
+    reg = _registry([])
+    creds = _creds()
+    out = gateway.decide("GET", None, "/v1/auth/signup", policies, tokens,
+                         sessions=reg, roster=[], credentials=creds,
+                         versions=SIGNUP_VERSIONS)
+    assert out["status"] == 405
+
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=b"{not json", sessions=reg, roster=[],
+                         credentials=creds, versions=SIGNUP_VERSIONS)
+    assert out["status"] == 400
+    assert "not valid JSON" in out["payload"]["detail"]
+
+    # a username WITHOUT a password is not a credential — 400 by name
+    # (the same shape validator login rides, parameterized to its door)
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=json.dumps({"username": "mia"}),
+                         sessions=reg, roster=[], credentials=creds,
+                         versions=SIGNUP_VERSIONS)
+    assert out["status"] == 400
+    assert "password" in out["payload"]["detail"]
+
+    # and the no-body error speaks SIGNUP's name — ONE validator, two
+    # doors, chrome that agrees with the edge:
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         sessions=reg, roster=[], credentials=creds,
+                         versions=SIGNUP_VERSIONS)
+    assert out["status"] == 400
+    assert "a signup needs a JSON body" in out["payload"]["detail"]
+
+
+def test_signup_on_an_empty_roster_allows_with_the_add_shaped_record(
+        policies, tokens):
+    # GIVEN a fresh stack: the roster is EMPTY and the users doc sits
+    # at its seed version:
+    reg = _registry([])
+    creds = _creds()
+
+    # WHEN the first user signs up:
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=[], credentials=creds,
+                         versions=SIGNUP_VERSIONS)
+
+    # THEN the decision is a 201 carrying the record the handler lands —
+    # the user-write 'add' shape, self-registration (the actor IS the
+    # new name), honest version arithmetic, and NO token (ruling 2: the
+    # new name bounces to login and proves its own credential there):
+    assert out["status"] == 201
+    assert out["payload"] == {
+        "at": out["log"]["at"], "actor": "mia", "action": "add",
+        "username": "mia", "level": "full", "subject": "ops",
+        "base_version": 1, "version": 2, "origin": "ui",
+    }
+    # the log carries the new name (accountability — the same the login
+    # row gives the caller), and the PASSWORD rides neither payload nor
+    # log: the secret stays in the request until the handler hashes it
+    # into the sidecar.
+    assert out["log"]["username"] == "mia"
+    assert out["log"]["decision"] == "allow"
+    assert PW["mia"] not in json.dumps(out)
+
+
+def test_signup_on_a_non_empty_roster_is_a_named_403(policies, tokens):
+    # GIVEN a roster that already carries a user:
+    reg = _registry(ROSTER)
+    creds = _creds()
+
+    # WHEN anyone tries to sign up:
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=ROSTER, credentials=creds,
+                         versions=SIGNUP_VERSIONS)
+
+    # THEN the door is CLOSED by name — 403, NOT 409: the lockout rule's
+    # own lesson, a verdict no retry can change is never one a UI should
+    # hammer:
+    assert out["status"] == 403
+    assert "signup is closed" in out["payload"]["detail"]
+    assert out["log"]["decision"] == "forbidden"
+
+
+def test_signup_closed_check_precedes_body_validation(policies, tokens):
+    # The door's permanence is the endpoint's defining truth: a closed
+    # roster answers 403 even against a malformed body — a 400 there
+    # would invite a retry that can never land.
+    reg = _registry(ROSTER)
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=b"{not json", sessions=reg, roster=ROSTER,
+                         credentials=_creds(), versions=SIGNUP_VERSIONS)
+    assert out["status"] == 403
+    assert "signup is closed" in out["payload"]["detail"]
+
+
+def test_signup_against_a_blind_roster_is_503(policies, tokens):
+    # The edge refuses to create a first user against a roster it
+    # cannot read — the same discipline as the login gate.
+    reg = _registry(None)
+    roster, roster_error = reg.roster()
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=roster,
+                         roster_error=roster_error,
+                         credentials=_creds(), versions=SIGNUP_VERSIONS)
+    assert out["status"] == 503
+    assert "blind roster" in out["payload"]["detail"]
+
+
+def test_signup_without_a_credential_store_is_503_by_name(policies,
+                                                          tokens):
+    # Signup creates a user who MUST be able to log in — an edge with
+    # no credential store cannot honour that, and refuses by name
+    # rather than create a user locked out of their own account.
+    reg = _registry([])
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=[],
+                         versions=SIGNUP_VERSIONS)
+    assert out["status"] == 503
+    assert "no credential store" in out["payload"]["detail"]
+
+
+def test_signup_with_an_unreadable_credential_store_is_503(policies,
+                                                           tokens):
+    reg = _registry([])
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=[],
+                         credentials_error="the credential store is not "
+                                           "valid JSON: boom",
+                         versions=SIGNUP_VERSIONS)
+    assert out["status"] == 503
+    assert "cannot read" in out["payload"]["detail"]
+
+
+def test_signup_without_versions_is_503(policies, tokens):
+    # The record's version arithmetic is the LANE's — an edge that
+    # cannot fold the lane refuses the write rather than guesses a
+    # version (the O7 discipline, kept).
+    reg = _registry([])
+    out = gateway.decide("POST", None, "/v1/auth/signup", policies, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=[], credentials=_creds(),
+                         versions=None)
+    assert out["status"] == 503
+    assert "audit sidecar" in out["payload"]["detail"]
+
+
+def test_signup_binding_to_an_unknown_subject_is_503(policies, tokens):
+    # The first user binds to SIGNUP_SUBJECT — a subject the policy
+    # file does not carry would be a ghost binding (grants nothing,
+    # forever). The edge refuses rather than create a first user that
+    # can do nothing.
+    ghost = {**policies,
+             "subjects": {k: v for k, v in policies["subjects"].items()
+                          if k != gateway.SIGNUP_SUBJECT}}
+    reg = _registry([])
+    out = gateway.decide("POST", None, "/v1/auth/signup", ghost, tokens,
+                         body=json.dumps({"username": "mia",
+                                          "password": PW["mia"]}),
+                         sessions=reg, roster=[], credentials=_creds(),
+                         versions=SIGNUP_VERSIONS)
+    assert out["status"] == 503
+    assert "ghost" in out["payload"]["detail"]
 
 
 def test_revoked_session_token_is_a_named_401_and_never_falls_through(
@@ -839,7 +1072,7 @@ def test_last_engineer_remove_through_a_session_is_403_not_409(
     # 403, NOT 409: a UI that retries on 409 would hammer a verdict no
     # retry can change
     assert out["status"] == 403
-    assert "last engineer-level user" in out["payload"]["detail"]
+    assert "last configure-rung-or-above user" in out["payload"]["detail"]
     assert out["log"]["username"] == "mia"
 
 
@@ -1290,7 +1523,7 @@ def test_two_users_two_levels_lockout_and_revocation_end_to_end(
                  "base_version": 5}))
         # THEN the lockout rule refuses by NAME — 403, not 409:
         assert status == 403
-        assert "last engineer-level user" in payload["detail"]
+        assert "last configure-rung-or-above user" in payload["detail"]
         assert "jo" in payload["detail"]
         # and the lane holds no stranded-roster record:
         assert len(_lane_records(lane)) == 4
@@ -1318,6 +1551,150 @@ def test_two_users_two_levels_lockout_and_revocation_end_to_end(
         # AND the canonical log never moved:
         assert hashlib.sha256(M1_LOG.read_bytes()).hexdigest() == \
             canonical_before
+    finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+
+# ---------------------------------------------------------------------------
+# 4. first-user signup — the sockets (Mike's 2027-01-02 ruling)
+# ---------------------------------------------------------------------------
+def test_first_user_signup_ends_to_end(policies, tokens, tmp_path,
+                                       clean_dsn):
+    # The m9 first-start story over real sockets: a FRESH stack (empty
+    # roster, empty lane, no sidecar) signs its first user up through
+    # the door the surface shows, the record lands add-shaped with the
+    # hash in the sidecar (plaintext nowhere on disk), the new name
+    # bounces to login and proves its own credential — at the FULL rung
+    # — and the door closes for good: a second signup is refused by
+    # name, verbatim.
+    canonical_before = hashlib.sha256(M1_LOG.read_bytes()).hexdigest()
+    base, lane, servers = _stack(clean_dsn, tmp_path, tokens, policies)
+    creds_path = tmp_path / "credentials.json"
+    try:
+        # GIVEN the fresh stack: no roster user, no lane record, no
+        # credential sidecar yet:
+        assert _lane_records(lane) == []
+        assert not creds_path.exists()
+
+        # WHEN the first user signs up (bearer-free — there is no
+        # bearer to answer to yet):
+        status, rec = _signup(base, "mia", PW["mia"])
+
+        # THEN the record lands — the user-write 'add' shape, self-
+        # registration (the actor IS the new name), the reserved Full
+        # rung, honest version arithmetic, and NO password (the lane is
+        # append-only forever):
+        assert status == 201
+        line1 = _lane_records(lane)[0]
+        assert line1 == rec  # the 201 answers WITH the landed record
+        assert line1["actor"] == "mia"
+        assert line1["action"] == "add"
+        assert line1["username"] == "mia"
+        assert line1["level"] == "full"
+        assert line1["subject"] == "ops"
+        assert line1["base_version"] == 1
+        assert line1["version"] == 2
+        assert line1["origin"] == "ui"
+        assert "password" not in line1
+
+        # AND the sidecar holds the HASHED record — the same discipline
+        # a static add follows:
+        doc, err = gateway.load_credentials_doc(creds_path)
+        assert err is None
+        assert set(doc["credentials"]) == {"mia"}
+        assert gateway.verify_password(PW["mia"],
+                                       doc["credentials"]["mia"])
+        assert PW["mia"] not in creds_path.read_text(encoding="utf-8")
+        assert PW["mia"] not in lane.read_text(encoding="utf-8")
+
+        # WHEN mia bounces to login and proves her own credential
+        # (ruling 2 — signup minted NO token):
+        status, mia = _login(base, "mia", PW["mia"])
+        assert status == 200
+        assert mia["username"] == "mia"
+        assert mia["subject"] == "ops"
+        # the FULL rung rides the binding — the roster (the store's
+        # projection of the lane) recorded it as given:
+        assert mia["level"] == "full"
+        status, _ = _get(f"{base}/v1/health", mia["token"])
+        assert status == 200
+
+        # WHEN a second user tries to sign up:
+        status, payload = _signup(base, "jo", PW["jo"])
+
+        # THEN the door is CLOSED — 403 BY NAME, the edge's words
+        # verbatim (the surface renders exactly this):
+        assert status == 403
+        assert "signup is closed" in payload["detail"]
+
+        # AND the lane holds exactly one record — the refusal landed
+        # nothing:
+        assert len(_lane_records(lane)) == 1
+
+        # AND the canonical log never moved:
+        assert hashlib.sha256(M1_LOG.read_bytes()).hexdigest() == \
+            canonical_before
+    finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+
+
+def test_two_racing_signups_exactly_one_lands(policies, tokens, tmp_path,
+                                              clean_dsn):
+    # Mike's ruling 0, over real sockets: two signups race the empty
+    # roster; the check-and-create is ONE atomic step under _WRITE_LOCK
+    # (roster-fetch -> decide -> record landing -> store mirror, all
+    # under the same hold), so exactly one wins. The loser's 403 is the
+    # closed-door refusal — a verdict no retry can change.
+    base, lane, servers = _stack(clean_dsn, tmp_path, tokens, policies)
+    creds_path = tmp_path / "credentials.json"
+    barrier = threading.Barrier(2)
+    results: list[tuple[int, dict]] = []
+    result_lock = threading.Lock()
+
+    def racer(username: str):
+        barrier.wait()
+        out = _signup(base, username, PW[username])
+        with result_lock:
+            results.append(out)
+
+    threads = [threading.Thread(target=racer, args=(name,))
+               for name in ("mia", "jo")]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        # THEN exactly one 201 and one 403 — never two winners, never
+        # two refusals:
+        assert len(results) == 2
+        statuses = sorted(status for status, _ in results)
+        assert statuses == [201, 403]
+        winner = next(payload for status, payload in results
+                      if status == 201)
+        loser_name = "jo" if winner["username"] == "mia" else "mia"
+
+        # the lane holds exactly ONE add record — the loser's never
+        # landed:
+        records = _lane_records(lane)
+        assert len(records) == 1
+        assert records[0]["username"] == winner["username"]
+        assert records[0]["action"] == "add"
+
+        # the sidecar holds exactly ONE credential:
+        doc, err = gateway.load_credentials_doc(creds_path)
+        assert err is None
+        assert set(doc["credentials"]) == {winner["username"]}
+
+        # the winner logs in; the loser is not on the roster at all:
+        status, _ = _login(base, winner["username"], PW[winner["username"]])
+        assert status == 200
+        status, payload = _login(base, loser_name, PW[loser_name])
+        assert status == 401
+        assert "no roster user" in payload["detail"]
     finally:
         for s in servers:
             s.shutdown()

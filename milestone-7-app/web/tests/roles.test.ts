@@ -38,11 +38,12 @@ test("Service is named as reserved — outside the inclusion chain, not forgotte
   }
 });
 
-test("Q1 defaults: Viewer=View, Operator=Control, Engineer=Configure", () => {
+test("the shipped roles sit on the ladder — Full included (Mike's signup ruling)", () => {
   assert.deepEqual(ROLE_RUNG, {
     viewer: "view",
     operator: "control",
     engineer: "configure",
+    full: "full",
   });
 });
 
@@ -89,8 +90,8 @@ test("a rung carries the rungs below it — can() is monotone up the ladder", ()
     let previous = false;
     for (const role of ROLES) {
       const now = can(role, cap);
-      // ROLES is ordered viewer < operator < engineer by rung; a granted
-      // capability never un-grants going up.
+      // ROLES is ordered viewer < operator < engineer < full by rung;
+      // a granted capability never un-grants going up.
       assert.ok(now >= previous, `${role}/${cap}`);
       previous = now;
     }

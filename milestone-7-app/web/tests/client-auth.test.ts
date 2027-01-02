@@ -14,7 +14,7 @@ import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
 import { getJson, postJson, ApiError } from "../src/api/client.ts";
-import { login, me, logout } from "../src/api/auth.ts";
+import { login, me, logout, signUp } from "../src/api/auth.ts";
 import {
   currentSession,
   signIn,
@@ -156,6 +156,57 @@ test("login validates the answer field by field — a malformed 200 is a named f
     username: "mia", subject: "ops", level: "operator",
   }));
   await assert.rejects(() => login("mia", "pw-mia"), /"token" is missing or empty/);
+  assert.equal(currentSession(), null);
+});
+
+// --- the signup wire: the first user's door (Mike's 2027-01-02 ----------
+// --- ruling) -------------------------------------------------------------
+
+test("signUp carries the pair to the edge and stores NO session — the bounce to login is real", async () => {
+  // GIVEN no session (the door is pre-auth, like login):
+  resetSession();
+  stubFetch(201, JSON.stringify({
+    at: "2027-01-02T00:00:00Z", actor: "mia", action: "add",
+    username: "mia", level: "full", subject: "ops",
+    base_version: 1, version: 2, origin: "ui",
+  }));
+
+  // WHEN the card submits the first user:
+  await signUp("mia", "pw-mia");
+
+  // THEN the wire carries the pair — and nothing else:
+  assert.equal(captured.length, 1);
+  assert.ok(captured[0]!.url.endsWith("/v1/auth/signup"));
+  assert.deepEqual(JSON.parse(captured[0]!.body ?? ""),
+                   { username: "mia", password: "pw-mia" });
+  assert.equal(captured[0]!.headers["Authorization"], undefined);
+
+  // AND NOTHING is stored — ruling 2: no auto-login, no token rides the
+  // answer. The new name bounces to the login card and proves its own
+  // credential there.
+  assert.equal(currentSession(), null);
+});
+
+test("signup against a closed roster is the edge's 403, verbatim — the surface never rewrites it", async () => {
+  // The closed-door refusal is PERMANENT (a verdict no retry can
+  // change) — the card renders the edge's own words, same discipline
+  // as every other refusal here.
+  const detail = "signup is closed — the roster already carries a user";
+  stubFetch(403, JSON.stringify({ detail }));
+  await assert.rejects(
+    () => signUp("mia", "pw-mia"),
+    (err: unknown) =>
+      err instanceof ApiError && err.status === 403 && err.detail === detail,
+  );
+  assert.equal(currentSession(), null, "a refused signup stores nothing");
+});
+
+test("signUp validates the answer field by field — a malformed 201 is a named failure", async () => {
+  // Same boundary discipline as login()/me(): the lane record the edge
+  // answers with must carry the identity fields, or the success the UI
+  // renders is a promise the wire did not make.
+  stubFetch(201, JSON.stringify({ username: "mia", subject: "ops" }));
+  await assert.rejects(() => signUp("mia", "pw-mia"), /"level" is missing or empty/);
   assert.equal(currentSession(), null);
 });
 

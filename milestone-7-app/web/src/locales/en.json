@@ -11,6 +11,7 @@
     "roleViewer": "Viewer",
     "roleOperator": "Operator",
     "roleEngineer": "Engineer",
+    "roleFull": "Full",
     "identityHint": "Signed in as this user — the edge makes the real decisions",
     "logout": "Sign out",
     "alerts": "Alerts",
@@ -37,7 +38,12 @@
     "usernamePlaceholder": "username",
     "passwordPlaceholder": "password",
     "signIn": "Sign in",
-    "signingIn": "Signing in…"
+    "signingIn": "Signing in…",
+    "signupTitle": "Create the first user",
+    "signupHint": "This door opens once — while the roster is empty. Once the first user exists, sign in from above.",
+    "signUp": "Create the first user",
+    "signingUp": "Creating…",
+    "signedUp": "The first user is created. Sign in with that username and password to continue."
   },
   "kpi": {
     "oee": "OEE",

@@ -10,15 +10,20 @@
 //   Viewer   -> View      the read-only shell — what arrives, renders
 //   Operator -> Control   + alarm ack/resolve (O4's only writes)
 //   Engineer -> Configure + sim lane (O6) + future service surfaces
+//   Full     -> Full      the first user signup creates (Mike's
+//                         2027-01-02 ruling) — the whole ladder
 //
 // Inclusion reading (flagged for Mike): a higher rung carries the rungs
 // below it — Engineer can do what Operator can. Full and Service are
-// reserved rungs: nobody holds them without Mike's sign-off.
+// reserved rungs: nobody holds them without Mike's sign-off. FULL IS
+// NOW HELD: Mike's 2027-01-02 sign-off (the first-user signup ruling)
+// binds the first user to the Full rung — the roster's level is "full"
+// exactly as the edge records it. Service stays reserved.
 //
 // No DOM, no fetching, no plant knowledge — wiring only, like the rest
 // of the registry. The role is UI state; it never authorizes anything.
 
-export const ROLES = ["viewer", "operator", "engineer"] as const;
+export const ROLES = ["viewer", "operator", "engineer", "full"] as const;
 export type Role = (typeof ROLES)[number];
 
 /** Inclusion chain: each rung carries the rungs to its left. */
@@ -39,11 +44,14 @@ export const RUNG_TONE: Record<Rung, "white" | "red" | "yellow" | "blue"> = {
   full: "white",
 };
 
-/** The shipped roles on the ladder (Q1 defaults). */
+/** The shipped roles on the ladder. Full joins when signup creates the
+ * first user (Mike's 2027-01-02 ruling) — the reserved rung, spent on
+ * that ONE name, and only while the roster is empty. */
 export const ROLE_RUNG: Record<Role, Rung> = {
   viewer: "view",
   operator: "control",
   engineer: "configure",
+  full: "full",
 };
 
 /** Capabilities gated on the ladder. Reads are the View rung's own
@@ -82,16 +90,17 @@ export function can(role: Role, cap: Capability): boolean {
 }
 
 /** Map a wire-level label onto the ladder (m8 T3). The roster's levels
- * vocabulary ("viewer"/"operator"/"engineer" in users.json) IS the
- * ROLES list — the session's level is the role scope, so there is no
- * second mapping table to keep in sync. An unknown or malformed label
- * FAILS CLOSED to viewer (same spirit as the default above): a roster
- * that grows a fourth level degrades the offered surface until it is
- * mapped here — it never crashes the screen and never guesses a rung
- * upward. Trimming mirrors the edge's own strip (the roster stores
- * levels as given — session.py strips before comparing); case-folding
- * is extra leniency on top, so a capitalized roster label still lands
- * on its rung. Anything unmapped fails closed either way. */
+ * vocabulary ("viewer"/"operator"/"engineer" in users.json, plus "full"
+ * — the level signup records for the first user) IS the ROLES list —
+ * the session's level is the role scope, so there is no second mapping
+ * table to keep in sync. An unknown or malformed label FAILS CLOSED to
+ * viewer (same spirit as the default above): a roster that grows a
+ * fifth level degrades the offered surface until it is mapped here — it
+ * never crashes the screen and never guesses a rung upward. Trimming
+ * mirrors the edge's own strip (the roster stores levels as given —
+ * session.py strips before comparing); case-folding is extra leniency on
+ * top, so a capitalized roster label still lands on its rung. Anything
+ * unmapped fails closed either way. */
 export function roleFromLevel(level: string): Role {
   const normalized = level.trim().toLowerCase();
   return ROLES.find((role) => role === normalized) ?? "viewer";

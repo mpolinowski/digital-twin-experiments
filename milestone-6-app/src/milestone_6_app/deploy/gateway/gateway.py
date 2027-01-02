@@ -153,7 +153,21 @@ WRITE_PATH_NOTES = {
 AUTH_LOGIN_PATH = "/v1/auth/login"
 AUTH_LOGOUT_PATH = "/v1/auth/logout"
 AUTH_ME_PATH = "/v1/auth/me"
-AUTH_PATHS = frozenset((AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH))
+AUTH_SIGNUP_PATH = "/v1/auth/signup"
+AUTH_PATHS = frozenset((AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH,
+                        AUTH_SIGNUP_PATH))
+
+# The first user's binding — Mike's 2027-01-02 ruling on signup. The
+# SUBJECT is policies.json data, never a guess: the strongest subject
+# on the ladder (full read surface + the four narrow writes). The LEVEL
+# is the reserved Full rung — roles.ts reserves it for "nobody holds it
+# without Mike's sign-off", and that ruling IS the sign-off, spent on
+# the FIRST name only, and only while the roster is empty. decide()
+# refuses a first user bound to a subject the policy file does not
+# carry — a ghost binding would grant nothing forever (the write lane's
+# own lesson, kept).
+SIGNUP_SUBJECT = "ops"
+SIGNUP_LEVEL = "full"
 
 # O7: the write vocabularies, mirrored in the twin's devices module
 # (milestone-6 mirror of m4's devices.py — the gateway is standalone by
@@ -704,9 +718,11 @@ def save_credentials_doc(path: str | Path, doc: dict) -> None:
 
 
 def _validate_login(
-        body: str | bytes | None) -> tuple[str | None, str | None,
+        body: str | bytes | None,
+        what: str = "login") -> tuple[str | None, str | None,
                                              str | None]:
-    """Parse and validate a login body. (username, password, error).
+    """Parse and validate a login (or signup) body. (username, password,
+    error).
 
     The ROSTER decides membership (decide(), against the roster the
     handler fetched); this validator checks SHAPE only: a username is a
@@ -714,10 +730,13 @@ def _validate_login(
     credential seam (named in session.py from T3's build) is CLOSED
     (post-review hardening, MISSION.md Open decisions #10): login
     authenticates against the credential sidecar, and an empty or
-    absent password is not a credential.
+    absent password is not a credential. ``what`` names the endpoint in
+    the no-body error — the shape is ONE validator for both doors, and
+    a signup told "a login needs a JSON body" would be a chrome that
+    disagrees with the edge.
     """
     if body is None:
-        return None, None, "a login needs a JSON body"
+        return None, None, f"a {what} needs a JSON body"
     try:
         doc = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -1630,10 +1649,10 @@ def decide(method: str, auth_header: str | None, path: str,
     #    reach the twin. With no session layer injected the family is
     #    UNCONFIGURED — 503 by name, never a silent 404.
     if path in AUTH_PATHS and sessions is None:
-        detail = ("no session layer is configured on this edge — login "
-                  "is not available here (the gateway serves static "
-                  "tokens only; the session layer is injected by the "
-                  "stack)")
+        detail = ("no session layer is configured on this edge — the "
+                  "auth family is not available here (the gateway serves "
+                  "static tokens only; the session layer is injected by "
+                  "the stack)")
         return row(None, None, "refused", 503,
                    {"error": "unavailable", "detail": detail}, detail)
 
@@ -1725,6 +1744,99 @@ def decide(method: str, auth_header: str | None, path: str,
                     "level": level},
                    f"allowed: login as {username!r} "
                    f"(subject {subject!r})")
+
+    # 0b. signup — THE first user's door (Mike's 2027-01-02 ruling).
+    #     Same exception to authn as login: it answers without a bearer
+    #     because there is no bearer to answer to yet. It fires ONLY
+    #     against an EMPTY roster — the first user exists and the door
+    #     is closed for good. A non-empty roster is a named 403, not a
+    #     409: the lockout rule's own lesson — a verdict no retry can
+    #     change is never one a UI should hammer. The closed check runs
+    #     BEFORE body validation: the door's permanence is the
+    #     endpoint's defining truth, and a 400 against a closed door
+    #     would invite a retry that can never land.
+    #
+    #     The CHECK is decide()'s; the check-and-CREATE is ONE atomic
+    #     step in the handler: the caller holds _WRITE_LOCK across
+    #     roster-fetch -> this decide -> the record's landing, and the
+    #     store mirror inside the landing writes the SAME store the
+    #     roster reads — a racer's fetch cannot miss the landed record,
+    #     so exactly one signup lands (Mike's ruling 0, proven over
+    #     sockets in m9's tests). No token is minted here: the new name
+    #     bounces to login and proves its own credential (ruling 2).
+    if path == AUTH_SIGNUP_PATH:
+        if method != "POST":
+            return row(None, None, "method_not_allowed", 405,
+                       {"error": "method not allowed",
+                        "detail": "signup is POST-only — it carries the "
+                                  "username and the password in the "
+                                  "body"},
+                       "signup is POST-only")
+        if roster is None:
+            detail = (f"the roster could not be read: "
+                      f"{roster_error or 'the roster provider returned nothing'} "
+                      f"— the edge refuses to create a first user against "
+                      f"a blind roster")
+            return row(None, None, "refused", 503,
+                       {"error": "unavailable", "detail": detail}, detail)
+        if credentials_error is not None:
+            detail = (f"{credentials_error} — the edge refuses to create "
+                      f"a first user whose credential record it cannot "
+                      f"read or store")
+            return row(None, None, "refused", 503,
+                       {"error": "unavailable", "detail": detail}, detail)
+        if credentials is None:
+            detail = ("no credential store is configured on this edge — "
+                      "signup creates a user who must log in, and the "
+                      "edge refuses to create a user whose credential "
+                      "cannot be stored")
+            return row(None, None, "refused", 503,
+                       {"error": "unavailable", "detail": detail}, detail)
+        if versions is None:
+            detail = ("the audit sidecar could not be folded — signup "
+                      "lands a roster record whose version the edge "
+                      "cannot verify, and the edge refuses a write it "
+                      "cannot verify")
+            return row(None, None, "refused", 503,
+                       {"error": "unavailable", "detail": detail}, detail)
+        if SIGNUP_SUBJECT not in policies.get("subjects", {}):
+            detail = (f"the first user binds to {SIGNUP_SUBJECT!r}, which "
+                      f"is not a policies.json subject — the edge refuses "
+                      f"to create a first user bound to a ghost")
+            return row(None, None, "refused", 503,
+                       {"error": "unavailable", "detail": detail}, detail)
+        if roster:
+            detail = ("signup is closed — the roster already carries a "
+                      "user; the first user's door opens once, on an "
+                      "empty roster, and stays closed after (names are "
+                      "added through the write:users lane)")
+            return row(None, None, "forbidden", 403,
+                       {"error": "forbidden", "detail": detail}, detail)
+        username, password, err = _validate_login(body, what="signup")
+        if err is not None:
+            return row(None, None, "bad_request", 400,
+                       {"error": "bad request", "detail": err}, err)
+        # The log row carries the new name (the same accountability the
+        # login row gives the caller): the closure reads it at row()
+        # time. The SUBJECT stays out of the log — no bearer resolved
+        # to one; the binding the record carries IS the decision's
+        # output, and the why names it.
+        principal_username = username
+        # Empty roster -> allow. The record carries the honest version
+        # arithmetic (the users doc's counter is the lane's per-record
+        # max — a roster emptied by removes still advances it), and the
+        # HANDLER lands it under the same _WRITE_LOCK hold this decision
+        # was made in. The password NEVER rides the record — the lane is
+        # append-only forever; the handler hashes it into the credential
+        # sidecar behind the record (the user write's own discipline).
+        current = versions["users"]
+        record = {"at": at, "actor": username, "action": "add",
+                  "username": username, "level": SIGNUP_LEVEL,
+                  "subject": SIGNUP_SUBJECT, "base_version": current,
+                  "version": current + 1, "origin": "ui"}
+        return row(None, "add", "allow", 201, record,
+                   f"allowed: first-user signup {username!r} "
+                   f"(subject {SIGNUP_SUBJECT!r}, level {SIGNUP_LEVEL!r})")
 
     # 1. authn — bearer token -> principal. A SESSION token resolves
     #    FIRST (m8 T3): the registry is the only authority on it, and a
@@ -2304,7 +2416,11 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         # rides across a socket.) Logout's revoke joins for symmetry.
         # Writes are rare and single-operator: the lock costs nothing
         # measurable. It is released before the response hits the wire.
-        auth_state = parsed.path in (AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH)
+        # Signup joins the lock (Mike's ruling 0): its roster-fetch ->
+        # first-user landing is the check-and-create — one atomic step,
+        # so two racers cannot both find an empty roster and both land.
+        auth_state = parsed.path in (AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH,
+                                     AUTH_SIGNUP_PATH)
         if (parsed.path in WRITE_PATHS and method in WRITE_METHODS
                 or auth_state):
             with _WRITE_LOCK:
@@ -2359,7 +2475,12 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         versions = None
         roster, roster_error = None, None
         credentials, credentials_error = None, None
-        if parsed.path in WRITE_PATHS and method in WRITE_METHODS:
+        # Signup is not a WRITE_PATH, but it LANDS a roster record — the
+        # users doc's version must come from the lane's fold, under the
+        # same lock hold (the record's version arithmetic is the lane's,
+        # and a roster emptied by removes still advances the counter).
+        if (parsed.path in WRITE_PATHS and method in WRITE_METHODS
+                or parsed.path == AUTH_SIGNUP_PATH):
             versions = _sidecar_versions(self.audit_path)
         # m8 T3: the roster the session layer decides against — the
         # login gate and the lockout rule both read it. Fetched HERE
@@ -2369,8 +2490,11 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         # m8 credentials: the sidecar rides the SAME fetch — login
         # verifies against it, and a landed user write's record
         # follows into it (the 201 branch below holds the same doc).
+        # Signup joins both: it decides against the roster's emptiness
+        # and lands a record the sidecar must carry a hash for.
         if self.sessions is not None and (
-                parsed.path == AUTH_LOGIN_PATH or parsed.path == "/v1/users"):
+                parsed.path == AUTH_LOGIN_PATH or parsed.path == "/v1/users"
+                or parsed.path == AUTH_SIGNUP_PATH):
             roster, roster_error = self.sessions.roster()
             if self.credentials_path is not None:
                 credentials, credentials_error = load_credentials_doc(
@@ -2432,6 +2556,44 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                                            payload["subject"],
                                            payload["level"])
                 payload = {**payload, "token": token}
+            elif status == 201 and parsed.path == AUTH_SIGNUP_PATH:
+                # The first user's record lands HERE — and the landing
+                # IS the atomic check-and-create (Mike's ruling 0): the
+                # caller holds _WRITE_LOCK across roster-fetch ->
+                # decide -> this append, decide() decided against the
+                # roster fetched UNDER that hold, and the store mirror
+                # inside _record_decision writes the SAME store the
+                # roster reads — a racer's fetch cannot miss this
+                # record, so exactly one signup lands. The credential
+                # sidecar takes the hash behind the record (the user
+                # write's own discipline — plaintext never rides the
+                # lane). A follow failure is NAMED, never silent: the
+                # roster now carries the name and the signup door is
+                # closed for good, so the 500 points at the one repair
+                # that remains (the static write:users lane still
+                # answers).
+                status, payload = self._record_decision(payload)
+                log_row["status"] = status
+                if status != 201:
+                    log_row["decision"] = "refused"
+                    log_row["why"] = payload["detail"]
+                else:
+                    fail = self._follow_signup_credential(body, payload,
+                                                          credentials)
+                    if fail is not None:
+                        status = 500
+                        payload = {
+                            "error": "internal",
+                            "detail": (f"the first user's record landed "
+                                       f"in the audit lane, but {fail} — "
+                                       f"the roster carries the name and "
+                                       f"the signup door is closed; log "
+                                       f"in is impossible until the "
+                                       f"credential sidecar is repaired "
+                                       f"(the static write:users lane "
+                                       f"still answers)")}
+                        log_row["status"] = 500
+                        log_row["why"] = payload["detail"]
             elif status == 200 and parsed.path == AUTH_LOGOUT_PATH:
                 # Revoke the bearer that logged out. decide() verified
                 # it was ACTIVE (a revoked token died at authn, named);
@@ -2651,6 +2813,36 @@ class _GatewayHandler(BaseHTTPRequestHandler):
                 creds[new] = creds.pop(username)
         elif action == "remove":
             creds.pop(username, None)
+        try:
+            save_credentials_doc(self.credentials_path, doc)
+        except OSError as exc:
+            return f"the credential sidecar could not be written: {exc}"
+        return None
+
+    def _follow_signup_credential(self, body: bytes | None, record: dict,
+                                  doc: dict) -> str | None:
+        """The credential sidecar takes the FIRST user's hash.
+
+        Signup's own follow — the same discipline as a user write's,
+        with the shape signup's body carries: the plaintext rides the
+        request body and NOTHING else, re-extracted from the body HERE
+        (the same validator decide() ran), hashed before it touches
+        disk, never in the decision, the audit lane, the SQL mirror, or
+        any response. The caller holds _WRITE_LOCK and the doc is the
+        one this request loaded — the read-modify-write has no
+        competitor.
+
+        Returns None on success, a NAMED failure otherwise (the caller
+        answers 500: the lane record landed, the derived record did
+        not — the first user exists and cannot log in until it is
+        repaired).
+        """
+        username = record["username"]
+        _, password, err = _validate_login(body, what="signup")
+        if err is not None:  # impossible: decide() ran this body
+            return f"the signup body no longer parses: {err}"
+        creds = doc["credentials"]
+        creds[username] = hash_password(password)
         try:
             save_credentials_doc(self.credentials_path, doc)
         except OSError as exc:

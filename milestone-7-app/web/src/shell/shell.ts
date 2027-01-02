@@ -142,6 +142,7 @@ const ROLE_LABEL_KEY: Record<Role, string> = {
   viewer: "roleViewer",
   operator: "roleOperator",
   engineer: "roleEngineer",
+  full: "roleFull",
 };
 
 // --- per-render registry state (the app has exactly one shell) --------------------------

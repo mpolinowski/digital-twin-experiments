@@ -24,7 +24,7 @@ import {
 } from "./shell/shell.ts";
 import { register } from "./registry/registry.ts";
 import { onRoleChange, setRole, roleFromLevel } from "./registry/roles.ts";
-import { login, logout, me } from "./api/auth.ts";
+import { login, logout, me, signUp } from "./api/auth.ts";
 import { openLiveLane, closeLiveLane } from "./api/live.ts";
 import { currentSession, signOut, onSessionChange } from "./session.ts";
 import { setDevices, toRoomLabels, type RoomLabel } from "./devices.ts";
@@ -162,6 +162,62 @@ function showLogin(root: HTMLElement): void {
     event.preventDefault();
     void doLogin(root, input.value, password.value, button, error);
   });
+
+  // --- the first user's door (Mike's 2027-01-02 ruling) -----------------
+  // The entry renders for EVERY visitor: the surface has no pre-auth
+  // roster endpoint (none was built — a fresh stack is not distinguishable
+  // by probing), so the EDGE decides. An open door creates the first user
+  // and bounces to the login form above; a closed one answers 403 whose
+  // detail IS the message — rendered verbatim, the same discipline as
+  // every refusal on this card.
+  const signup = document.createElement("section");
+  signup.className = "signup-state";
+
+  const signupTitle = document.createElement("h2");
+  signupTitle.textContent = t("auth.signupTitle");
+  signup.appendChild(signupTitle);
+
+  const hint = document.createElement("p");
+  hint.className = "signup-hint";
+  hint.textContent = t("auth.signupHint");
+  signup.appendChild(hint);
+
+  const signupForm = document.createElement("form");
+  signupForm.className = "login-form";
+  const signupInput = document.createElement("input");
+  signupInput.className = "login-input";
+  signupInput.type = "text";
+  signupInput.placeholder = t("auth.usernamePlaceholder");
+  signupInput.autocomplete = "username";
+  signupForm.appendChild(signupInput);
+  // The same credential discipline as the login form: the password
+  // rides the request once, is never stored, logged, or shown back.
+  // autocomplete="new-password" — this credential is being CREATED.
+  const signupPassword = document.createElement("input");
+  signupPassword.className = "login-input";
+  signupPassword.type = "password";
+  signupPassword.placeholder = t("auth.passwordPlaceholder");
+  signupPassword.autocomplete = "new-password";
+  signupForm.appendChild(signupPassword);
+  const signupButton = document.createElement("button");
+  signupButton.className = "login-button";
+  signupButton.type = "submit";
+  signupButton.textContent = t("auth.signUp");
+  signupForm.appendChild(signupButton);
+  signup.appendChild(signupForm);
+
+  const signupError = document.createElement("p");
+  signupError.className = "error-detail";
+  signupError.hidden = true;
+  signup.appendChild(signupError);
+
+  signupForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void doSignup(signup, signupInput.value, signupPassword.value,
+                  signupButton, signupError, input);
+  });
+  card.appendChild(signup);
+
   root.appendChild(card);
   input.focus();
 }
@@ -197,6 +253,46 @@ async function doLogin(
     error.hidden = false;
     button.disabled = false;
     button.textContent = t("auth.signIn");
+  }
+}
+
+/** The first user's door (Mike's 2027-01-02 ruling): the EDGE decides
+ * whether the door is open — this function only carries the attempt and
+ * renders the answer. A closed roster's 403 shows the edge's own words
+ * verbatim (a verdict no retry can change). Success BOUNCES TO LOGIN
+ * (ruling 2 — no auto-login, no token rides the answer): the section
+ * swaps for the confirmation, the new username lands prefilled in the
+ * login input, focus moves there. The password was used once; it is
+ * never kept. */
+async function doSignup(
+  section: HTMLElement,
+  username: string,
+  password: string,
+  button: HTMLButtonElement,
+  error: HTMLElement,
+  loginInput: HTMLInputElement,
+): Promise<void> {
+  button.disabled = true;
+  button.textContent = t("auth.signingUp");
+  error.hidden = true;
+  try {
+    await signUp(username, password);
+    const done = document.createElement("p");
+    done.className = "signup-success";
+    done.textContent = t("auth.signedUp");
+    section.replaceChildren(done);
+    loginInput.value = username;
+    loginInput.focus();
+  } catch (err) {
+    error.textContent =
+      err instanceof ApiError && err.detail !== null
+        ? err.detail
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    error.hidden = false;
+    button.disabled = false;
+    button.textContent = t("auth.signUp");
   }
 }
 

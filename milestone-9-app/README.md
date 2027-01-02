@@ -144,10 +144,25 @@ prints on the way out drops them, and the next up rebuilds via migrate.
 
 **Login — the roster starts empty, on purpose.** The seed roster carries
 no names ("names are the operator's, not ours") and nothing bootstraps
-one, so a fresh stack answers `no roster user` to every attempt — that
-is the gate working, not a misconfiguration. The UI's users menu manages
-names only AFTER someone can log in, so the FIRST name comes through the
-write:users lane:
+one, so a fresh stack answers `no roster user` to every login attempt —
+that is the gate working, not a misconfiguration. The FIRST user has
+their own door (Mike's 2027-01-02 ruling): the sign-in card shows a
+**sign-up entry** to every visitor, and the EDGE decides. On an empty
+roster it creates the first user — the reserved **Full** rung, bound to
+`ops` (the one subject policies.json carries read + all four writes) —
+and answers **201 with the landed record and no token**: the bounce to
+login is real, the new name proves its own credential there. The door
+opens ONCE — after the first user exists, every further signup is a
+**403 naming itself**, a permanent verdict no retry can change, which
+the surface renders verbatim. There is no pre-auth roster probe: a
+fresh stack is not distinguishable by probing, only by asking. Proven
+end-to-end 2027-01-02 on a fresh-volume stack: signup → 201
+(full/ops), login → 200, second signup → 403 verbatim; the credential
+sidecar holds the scrypt hash only — no plaintext in lane, store, or
+log.
+
+After the first user, the UI's users menu (P13) manages names, and the
+write:users lane is the wire path:
 
     curl -X POST http://127.0.0.1:8798/v1/users \
       -H "Authorization: Bearer local-dev-token-ops" \
