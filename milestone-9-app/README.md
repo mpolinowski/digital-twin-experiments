@@ -142,27 +142,28 @@ never in git). The store is Timescale, not a file: `run/dev.sh --down`
 keeps the volumes (the store is the plant's memory); the `down -v` it
 prints on the way out drops them, and the next up rebuilds via migrate.
 
-**Login — the roster starts empty, on purpose.** The seed roster carries
-no names ("names are the operator's, not ours") and nothing bootstraps
-one, so a fresh stack answers `no roster user` to every login attempt —
-that is the gate working, not a misconfiguration. The FIRST user has
-their own door (Mike's 2027-01-02 ruling): the sign-in card shows a
-**sign-up entry** to every visitor, and the EDGE decides. On an empty
-roster it creates the first user — the reserved **Full** rung, bound to
-`ops` (the one subject policies.json carries read + all four writes) —
-and answers **201 with the landed record and no token**: the bounce to
-login is real, the new name proves its own credential there. The door
-opens ONCE — after the first user exists, every further signup is a
-**403 naming itself**, a permanent verdict no retry can change, which
-the surface renders verbatim. There is no pre-auth roster probe: a
-fresh stack is not distinguishable by probing, only by asking. Proven
-end-to-end 2027-01-02 on a fresh-volume stack: signup → 201
-(full/ops), login → 200, second signup → 403 verbatim; the credential
-sidecar holds the scrypt hash only — no plaintext in lane, store, or
-log.
+**First start — the roster starts empty, on purpose.** The seed roster
+carries no names ("names are the operator's, not ours") and nothing
+bootstraps one, so a fresh stack answers `no roster user` to every
+login attempt — that is the gate working, not a misconfiguration. The
+FIRST user has their own door (Mike's 2027-01-02 ruling): the sign-in
+card shows a **sign-up entry** to every visitor, and the EDGE decides.
+On an empty roster it creates the first user — the reserved **Full**
+rung, bound to `ops` (the one subject policies.json carries read + all
+four writes) — and answers **201 with the landed record and no token**:
+the bounce to login is real, the new name proves its own credential
+there. The door opens ONCE — after the first user exists, every further
+signup is a **403 naming itself**, a permanent verdict no retry can
+change, which the surface renders verbatim. There is no pre-auth roster
+probe: a fresh stack is not distinguishable by probing, only by asking.
+Proven end-to-end 2027-01-02 on a fresh-volume stack, walked by Mike
+himself: signup → 201 (full/ops), login → 200, second signup → 403
+verbatim; the credential sidecar holds the scrypt hash only — no
+plaintext in lane, store, or log.
 
 After the first user, the UI's users menu (P13) manages names, and the
-write:users lane is the wire path:
+write:users lane is the wire path for more (this is the shape that used
+to bootstrap the FIRST name — no longer needed for that):
 
     curl -X POST http://127.0.0.1:8798/v1/users \
       -H "Authorization: Bearer local-dev-token-ops" \
@@ -173,13 +174,12 @@ write:users lane is the wire path:
 
 Two shapes trip people up: the bearer is the TOKEN alone — `subject:token`
 is the env-list shape, not the wire shape — and `base_version` is the
-users doc's version you just read (the seed IS version 1). The roster
-record lands in the audit lane; the password lands ONLY in the
-credentials sidecar (`/data/state/credentials.json`) as a scrypt hash —
-never in the lane, the store, or any log. Then **`dev` /
-`local-dev-password`** logs in (engineer, bound to ops) — a loopback
-placeholder like the dev tokens, never a secret. Proven end-to-end
-2027-01-02: lane → 201, login → 200, session token in hand.
+users doc's version you just read. The roster record lands in the audit
+lane; the password lands ONLY in the credentials sidecar
+(`/data/state/credentials.json`) as a scrypt hash — never in the lane,
+the store, or any log. The `dev` name and `local-dev-password` above are
+an EXAMPLE and a loopback placeholder password, like the dev tokens —
+never a secret.
 
 ## The grounded Ask — a tool boundary, and its Langfuse mirror
 
